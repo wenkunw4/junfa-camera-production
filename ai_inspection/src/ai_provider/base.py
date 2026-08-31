@@ -28,7 +28,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
-from openai import OpenAI
+from openai import APIConnectionError, APITimeoutError, OpenAI
 
 from src.config import AIProviderConfig
 from src.rate_limit import TokenBucket
@@ -465,24 +465,87 @@ class BaseAIProvider(AIProvider):
             raise ZhipuError(f"{self._cfg.type} 返回内容为空: {resp}")
         return content
 
+    # ⭐ BUG 46: 关键词兜底用的措辞白名单
+    # 必须是"明确表达该语义"的措辞，不能用裸关键词：
+    # - 裸 "rate" 会命中 "generate"（模型侧 "failed to generate" 被误判为限流）
+    # - 裸 "key"  会命中错误正文里普遍存在的 "api_key" 字段名
+    _RATE_LIMIT_PHRASES = (
+        "rate limit", "ratelimit", "rate_limit",
+        "too many requests", "quota exceeded", "concurrency limit",
+    )
+    _AUTH_PHRASES = (
+        "invalid api key", "incorrect api key", "invalid_api_key",
+        "api key not valid", "invalid authentication",
+        "unauthorized", "authentication", "authorization",
+        "无效的 api key", "鉴权失败",
+    )
+
     @staticmethod
     def _map_exception(e: Exception) -> ZhipuError:
         """把 openai SDK 异常映射到我们的异常层级
 
-        WHY: 不同 SDK 抛的异常类型不一样，但错误信息里通常有 HTTP 状态码
-             关键词。我们用关键词匹配把异常归类，便于上层做差异化处理
-             （5xx/429 重试，401 不可重试）。
+        分类优先级（⭐ BUG 46 修法）：
+          1. SDK 的 status_code / 异常类型 —— 权威，无歧义
+          2. 措辞白名单兜底 —— 仅用于非 openai SDK 抛出的异常
+
+        WHY 要改：旧版是纯子串匹配，有两处会造成生产事故的误判——
+
+        - `"key" in err_str` → 归为 ZhipuAuthError → **不重试、不切 KEY、直接放弃**。
+          而 openai SDK 的 4xx/5xx 错误正文里普遍带 `api_key` 字段名，
+          于是「服务端 500 且正文提到 api_key」会被当成鉴权失败而放弃重试。
+          大模型配置改为从飞书多维表下发后，这条会放大成全网故障：
+          某个 Key 粘贴时多个空格 → 返回的错误必然含 `api_key` 字样 →
+          整个 KEY 池的轮询容错完全失效，日志却写着「鉴权失败」。
+
+        - `"rate" in err_str` → 归为限流。而 "generate" 里就含 "rate"，
+          模型侧 "failed to generate" 会被误判成限流去做退避重试。
+
+        另外旧版把 "500"/"502" 当子串找，"timed out after 500ms" 这类文本
+        也会命中；现在改为按独立数字（\b 边界）提取状态码。
         """
-        err_str = str(e).lower()
-        if "timeout" in err_str or "timed out" in err_str:
+        # ── 1) SDK 权威信息优先 ──────────────────────
+        status = getattr(e, "status_code", None)
+        if isinstance(status, int):
+            return BaseAIProvider._from_status(status, e)
+        if isinstance(e, APITimeoutError):
             return ZhipuTimeoutError(f"请求超时: {e}")
-        if "429" in err_str or "rate" in err_str:
+        if isinstance(e, APIConnectionError):
+            # 连接失败属可重试的临时故障（注意 APITimeoutError 是其子类，已在上面拦截）
+            return ZhipuServerError(f"连接失败: {e}")
+
+        # ── 2) 措辞兜底（非 SDK 异常，如自建 client / 单测桩）──
+        err = str(e).lower()
+        if "timeout" in err or "timed out" in err:
+            return ZhipuTimeoutError(f"请求超时: {e}")
+        m = re.search(r"\b([45]\d\d)\b", err)
+        if m:
+            return BaseAIProvider._from_status(int(m.group(1)), e)
+        if any(p in err for p in BaseAIProvider._RATE_LIMIT_PHRASES):
             return ZhipuRateLimitError(f"限流: {e}")
-        if "401" in err_str or "auth" in err_str or "key" in err_str:
+        if any(p in err for p in BaseAIProvider._AUTH_PHRASES):
             return ZhipuAuthError(f"鉴权失败: {e}")
-        if any(c in err_str for c in ("500", "502", "503", "504")):
-            return ZhipuServerError(f"5xx: {e}")
         return ZhipuError(f"调用异常: {e}")
+
+    @staticmethod
+    def _from_status(status: int, e: Exception) -> ZhipuError:
+        """按 HTTP 状态码归类（⭐ BUG 46）
+
+        重试语义：
+          401/403 → 不重试不切 KEY（KEY 本身错了，换一个也未必对，且切了会掩盖问题）
+          408/429 → 可重试；429 还会触发切 KEY
+          5xx     → 可重试 + 切 KEY
+          其余 4xx → 不可重试（参数错/模型不存在），但**不是鉴权失败**，
+                     不能让它冒充 AuthError 把 KEY 轮询逻辑短路掉
+        """
+        if status in (401, 403):
+            return ZhipuAuthError(f"鉴权失败({status}): {e}")
+        if status == 408:
+            return ZhipuTimeoutError(f"请求超时({status}): {e}")
+        if status == 429:
+            return ZhipuRateLimitError(f"限流({status}): {e}")
+        if 500 <= status < 600:
+            return ZhipuServerError(f"{status}: {e}")
+        return ZhipuError(f"请求错误({status}): {e}")
 
     def _parse_response(self, content: str) -> AIResult:
         """解析 JSON 响应；解析失败抛 AIJSONError
