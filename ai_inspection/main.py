@@ -17,6 +17,7 @@ v2.3 增强（任务 1：频率字段生效 — 每个点位独立调度 Hot Que
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import signal
 import sys
@@ -142,8 +143,17 @@ def resolve_ai_config(
     :raises ConfigError: 三级降级后仍无可用 API KEY
     """
     if not cfg.feishu.tables.models:
-        return cfg.ai_provider              # 未配置该表 → 特性关闭
+        return cfg.local_ai()               # 未配置该表 → 特性关闭（不改基准）
 
+    # ⭐ 一律用本地原始快照做基准与兜底，绝不能用 cfg.ai_provider ——
+    # 热切换后者已被替换成远端配置，会导致"回落本地"退到上次的远端值。
+    #
+    # 在这里自钉而不是靠调用方：本函数的首次调用必然发生在任何热切换之前
+    # （启动时 build_components 调一次），所以此刻的 ai_provider 就是本地值。
+    # 放在调用方钉容易漏 —— 手工构造 AppConfig 的路径就会绕过去。
+    if cfg.local_ai_provider is None:
+        cfg.local_ai_provider = cfg.ai_provider
+    local = cfg.local_ai_provider
     site, src = cfg.resolve_site_name()
     if src != "config.site_name" and site:
         log.warning("v2.6: site_name 未配置，%s → %r", src, site)
@@ -171,7 +181,7 @@ def resolve_ai_config(
             _drop_ai_cache(cache)
             return _local_or_raise(cfg, site, "飞书明确本地块不使用远端配置")
         try:
-            merged = cfg.ai_provider.with_overrides(remote)
+            merged = local.with_overrides(remote)
         except ConfigError as e:
             # 行填错了（缺字段 / 非 https）—— 属失败而非指令，缓存仍是合理兜底
             log.error("v2.6: 地块 %r 的远端配置不合法（%s），尝试本地缓存", site, e)
@@ -189,7 +199,7 @@ def resolve_ai_config(
     # ② 本地缓存（仅用于"读不到"或"填错了"，不用于"明确不用"）
     try:
         if cache.exists():
-            merged = cfg.ai_provider.with_overrides(
+            merged = local.with_overrides(
                 json.loads(cache.read_text(encoding="utf-8")),
             )
             _warn_if_url_off_whitelist(merged)
@@ -211,7 +221,8 @@ def _local_or_raise(cfg: AppConfig, site: str, why: str) -> AIProviderConfig:
     WHY 要 raise：validate() 里为"KEY 可能来自远端"放宽了启动校验，
     校验点后移到这里 —— 是**后移**不是取消。
     """
-    if not cfg.ai_provider.get_all_keys():
+    local = cfg.local_ai()
+    if not local.get_all_keys():
         raise ConfigError(
             f"大模型 API KEY 三级降级后仍为空（{why}）："
             f"飞书 models 表无地块 {site!r} 的可用配置、无可用本地缓存、"
@@ -219,9 +230,9 @@ def _local_or_raise(cfg: AppConfig, site: str, why: str) -> AIProviderConfig:
         )
     log.warning(
         "v2.6: 回落 config.yaml 内置大模型配置（%s）model=%s",
-        why, cfg.ai_provider.model,
+        why, local.model,
     )
-    return cfg.ai_provider
+    return local
 
 
 def _drop_ai_cache(path: Path) -> None:
@@ -260,6 +271,93 @@ def _write_ai_cache(path: Path, remote: dict) -> None:
         log.warning("v2.6: 写大模型配置缓存失败（不影响运行）: %s", e)
 
 
+# ─── v2.6 热切换 ────────────────────────────────────
+#
+# WHY 用 TTL 而不是表 revision：get_table_revision() 是 list_fields +
+# 全表 list_records，而模型配置表只有百来行且几乎不变，直接 list_records
+# 更便宜。600s × 60 进程 = 360 次/小时，飞书配额毫无压力。
+_AI_CFG_TTL_SEC = 600
+
+_ai_swap_lock = threading.Lock()
+_ai_cfg_last_check: float = 0.0
+_ai_cfg_fingerprint: tuple | None = None
+#: main() 里记下配置文件路径，供全局兜底 job 定位缓存文件
+_config_path: str = "config.yaml"
+
+
+def _ai_config_fingerprint(ai_cfg: AIProviderConfig) -> tuple:
+    """配置指纹：任一项变化即需重建 provider
+
+    KEY 用 sha256 前 16 位而非明文 —— 指纹会进日志。
+    """
+    joined = "|".join(sorted(ai_cfg.get_all_keys()))
+    return (
+        ai_cfg.type, ai_cfg.base_url, ai_cfg.model,
+        hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16],
+        ai_cfg.request_timeout_sec, ai_cfg.qpm_limit, ai_cfg.max_concurrency,
+    )
+
+
+def _maybe_swap_ai_provider(inspector: Inspector) -> bool:
+    """按 TTL 复查远端大模型配置，有变化则重建 provider 并原子替换
+
+    :return: 是否真的发生了切换
+
+    为什么必须**重建实例**而不是改字段：BaseAIProvider.__init__ 里就把
+    OpenAI client、每 KEY 的 TokenBucket 与 Semaphore 都建好了，
+    改 cfg 的字段不会让它们生效。
+
+    ⚠️ 已知且可接受的瑕疵：替换的瞬间，正在跑的 pipeline 线程持有的仍是旧
+    引用，会用旧配置跑完当前这批（这正是我们要的"周期边界生效"）；但新旧
+    两个 provider 的令牌桶会并存数秒，此期间实际 QPM 可能短暂翻倍。
+    600 秒才可能发生一次，可接受 —— 排查限流时若看到瞬时超额，先看这里。
+
+    任何一步失败都保持旧 provider 继续跑：热切换失败绝不能让巡检停摆。
+    """
+    global _ai_cfg_last_check, _ai_cfg_fingerprint
+    cfg = inspector._cfg
+    if not cfg.feishu.tables.models:
+        return False
+    with _ai_swap_lock:
+        now = time.monotonic()
+        if _ai_cfg_last_check and now - _ai_cfg_last_check < _AI_CFG_TTL_SEC:
+            return False
+        _ai_cfg_last_check = now
+        try:
+            new_cfg = resolve_ai_config(cfg, inspector._feishu, _config_path)
+        except Exception as e:
+            log.error("v2.6 热切换：解析配置失败，保持现有 provider: %s", e)
+            return False
+        fingerprint = _ai_config_fingerprint(new_cfg)
+        if fingerprint == _ai_cfg_fingerprint:
+            log.debug("v2.6 热切换：配置未变化")
+            return False
+        try:
+            new_ai = get_ai_provider(new_cfg)
+        except Exception as e:
+            log.error(
+                "v2.6 热切换：新配置构造 provider 失败，保持旧实例继续跑: %s", e,
+            )
+            return False
+        old = cfg.ai_provider
+        # 顺序有讲究：先换 AppConfig 那份，再换 provider 实例。
+        # inspector.py 的 max_workers 读的是 cfg.ai_provider.max_concurrency，
+        # 不是 provider 内部值，两处必须一起换。
+        cfg.ai_provider = new_cfg
+        inspector._ai = new_ai          # 引用赋值，原子
+        _ai_cfg_fingerprint = fingerprint
+        log.warning(
+            "v2.6 热切换生效：%s/%s → %s/%s | keys %d→%d "
+            "timeout %d→%d qpm %d→%d conc %d→%d",
+            old.type, old.model, new_cfg.type, new_cfg.model,
+            len(old.get_all_keys()), len(new_cfg.get_all_keys()),
+            old.request_timeout_sec, new_cfg.request_timeout_sec,
+            old.qpm_limit, new_cfg.qpm_limit,
+            old.max_concurrency, new_cfg.max_concurrency,
+        )
+        return True
+
+
 def build_components(
     cfg: AppConfig,
     config_path: str = "config.yaml",
@@ -272,9 +370,15 @@ def build_components(
     v2.6: FeishuAPI 先构造，再用它读远端大模型配置 —— 两者无循环依赖，
           飞书凭证始终来自本地，不受远端影响。
     """
+    global _ai_cfg_last_check, _ai_cfg_fingerprint, _config_path
+    _config_path = config_path
     feishu = FeishuAPI(cfg.feishu)
     cfg.ai_provider = resolve_ai_config(cfg, feishu, config_path)
     ai = get_ai_provider(cfg.ai_provider)
+    # 记下启动时的指纹与时刻，让首次热切换检查发生在一个完整 TTL 之后，
+    # 而不是进程刚起来就再查一次飞书。
+    _ai_cfg_fingerprint = _ai_config_fingerprint(cfg.ai_provider)
+    _ai_cfg_last_check = time.monotonic()
     rtsp = RTSPCapture(cfg.screenshot, feishu=feishu)
     notifier: Notifier | None = None
     if cfg.notifier.enabled:
@@ -507,6 +611,13 @@ def _safe_global_tick(
          → 前 7 个触发, 后 7 个丢调度。首次仅刷缓存, 第二次才允许重建。
     """
     global _global_tick_first_run
+    # v2.6 热切换：放在调度锁**之外**——它要访问飞书，可能耗时数秒，
+    # 不该延长 _scheduler_rebuild_lock 的持有时间。自带 try/except 与
+    # TTL 节流，失败不影响后续的点位热重载。
+    try:
+        _maybe_swap_ai_provider(inspector)
+    except Exception as e:
+        log.exception("v2.6 热切换检查异常（不影响巡检）: %s", e)
     try:
         with _scheduler_rebuild_lock:
             # 1) revision 检查

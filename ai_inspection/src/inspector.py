@@ -570,7 +570,7 @@ class Inspector:
         step_t0 = time.monotonic()
         log.info(
             "[step=2/3] AI 分析中: point=%s (provider=%s)",
-            point_id, self._ai._cfg.type,
+            point_id, getattr(self._ai, "provider_type", "?"),
         )
         ai_status_for_log = ""
         ai_result: AIResult | None = None

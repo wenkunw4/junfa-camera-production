@@ -54,9 +54,11 @@ def _app_cfg(models_table: str = "tblmodels", site_name: str = "",
              keys: list[str] | None = None) -> AppConfig:
     tables = FeishuTables(units="tu", points="tp", rules="tr",
                           records="trec", orders="tord", models=models_table)
+    local = _local_ai(keys)
     return AppConfig(
         feishu=FeishuConfig(app_token="at", app_id="id", app_secret="sec", tables=tables),
-        ai_provider=_local_ai(keys),
+        ai_provider=local,
+        local_ai_provider=local,      # 与 load() 一致：钉住本地基准
         inspection_units=units if units is not None else ["俊发城茉莉苑秩序", "俊发城茉莉苑环境"],
         screenshot=ScreenshotConfig(), schedule=ScheduleConfig(),
         notifier=NotifierConfig(), logging=LoggingConfig(),

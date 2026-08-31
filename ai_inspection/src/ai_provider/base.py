@@ -228,6 +228,16 @@ class BaseAIProvider(AIProvider):
             self._semaphore = self._concurrency_semaphores[new_key]
             return new_key
 
+    @property
+    def provider_type(self) -> str:
+        """厂商类型（公开只读）
+
+        WHY: v2.6 起 provider 实例会在运行时被整体替换（远端配置热切换），
+             业务层若继续摸 `_ai._cfg.type` 这类私有属性，换实例后容易读到
+             不一致的状态。对外只暴露这个属性。
+        """
+        return self._cfg.type
+
     def get_current_key(self) -> str:
         """对外暴露当前 KEY（监控 / 日志用）"""
         return self._current_key()

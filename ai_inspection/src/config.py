@@ -297,11 +297,25 @@ class AppConfig:
     notifier: NotifierConfig
     logging: LoggingConfig
     site_name: str = ""          # v2.6 标准地块名（匹配模型配置表用；安装器写入）
+    #: v2.6 config.yaml + .env 的原始大模型配置快照（**不可变**）
+    #:
+    #: WHY 必须单独存：热切换会把 ai_provider 整个替换成远端配置。若继续拿
+    #: ai_provider 当"本地值"，第一次切换后本地基准就永久丢失了 ——
+    #: 之后「状态=无效」想回滚会退到上一次的远端配置而不是 config.yaml，
+    #: 数值字段"留空沿用本地值"也会变成"沿用上次远端值"。
+    local_ai_provider: "AIProviderConfig | None" = None
 
     # ─── v2.6 地块名解析 ───────────────────────────────────
 
     #: 巡检单位相对地块名的专业后缀。安装器写的是 f"{site}秩序,{site}环境"。
     _UNIT_SUFFIXES = ("秩序", "环境")
+
+    def local_ai(self) -> AIProviderConfig:
+        """返回本地（config.yaml + .env）的大模型配置基准
+
+        热切换替换 ai_provider 后，这里仍返回启动时的原始值。
+        """
+        return self.local_ai_provider or self.ai_provider
 
     def resolve_site_name(self) -> tuple[str, str]:
         """确定本机的「标准地块」名，返回 (地块名, 来源说明)
@@ -506,6 +520,8 @@ class AppConfig:
             notifier=notifier,
             logging=logging_cfg,
             site_name=str(data.get("site_name") or "").strip(),
+            # 同一个对象即可：AIProviderConfig 从不原地修改，只整体替换
+            local_ai_provider=ai_provider,
         )
 
     # ─── 校验 ──────────────────────────────────────────────
