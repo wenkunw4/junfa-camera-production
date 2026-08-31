@@ -74,6 +74,19 @@ class FieldNames:
     F_REC_STATUS = "状态"
     F_REC_DURATION = "报警时长"
 
+    # 模型配置 (v2.6 新增, tblsq0qKGr9gh2Iu)
+    # 一个地块一行; 「标准地块」是主字段(单选), 必填, 不允许空行做全局默认
+    F_MODEL_PLOT = "标准地块"
+    F_MODEL_STATUS = "状态"
+    F_MODEL_TYPE = "厂商"
+    F_MODEL_BASE_URL = "接口地址"
+    F_MODEL_MODEL = "模型版本"
+    F_MODEL_API_KEY = "API KEY"
+    F_MODEL_TIMEOUT = "超时秒数"
+    F_MODEL_QPM = "每分钟配额"
+    F_MODEL_CONCURRENCY = "并发上限"
+    F_MODEL_NOTE = "备注"
+
     # 工单
     F_ORD_AUTO = "工单编号"
     F_ORD_RECORD = "违规记录"
@@ -133,6 +146,18 @@ class FieldIds:
     F_REC_STATUS = "fldiDeZjGq"
     F_REC_DURATION = "fldcXB7WYx"
 
+    # 模型配置 (v2.6)
+    F_MODEL_PLOT = "fldtkiNDBM"
+    F_MODEL_STATUS = "fldqVfY9TA"
+    F_MODEL_TYPE = "fldNVDEIw2"
+    F_MODEL_BASE_URL = "fldfJX8459"
+    F_MODEL_MODEL = "fldoLc9pzg"
+    F_MODEL_API_KEY = "fldXL2CegJ"
+    F_MODEL_TIMEOUT = "fld71B7XYJ"
+    F_MODEL_QPM = "fldqMLddOF"
+    F_MODEL_CONCURRENCY = "fldKdUNDto"
+    F_MODEL_NOTE = "fldLCj0oPS"
+
     F_ORD_AUTO = "fldb0FO0pT"
     F_ORD_RECORD = "fldhweFsrE"
     F_ORD_STATUS = "fldnffWAT5"
@@ -162,3 +187,6 @@ RECORD_TYPE_SCREENSHOT = "截图"
 # 之前 v2.4.32 写错成"仅违规",导致 record_mode 永远匹配不上,被回退到 RECORD_MODE_BOTH
 RECORD_MODE_VIOLATION_ONLY = "仅记录违规"
 RECORD_MODE_BOTH = "正常+违规"
+
+# v2.6 模型配置表状态 (空值视为有效, 与点位表 POINT_STATUS_ACTIVE 约定一致)
+MODEL_STATUS_ACTIVE = "有效"

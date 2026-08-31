@@ -17,6 +17,7 @@ v2.3 增强（任务 1：频率字段生效 — 每个点位独立调度 Hot Que
 from __future__ import annotations
 
 import argparse
+import json
 import signal
 import sys
 import threading
@@ -30,10 +31,11 @@ from apscheduler.executors.pool import ThreadPoolExecutor as APSThreadPoolExecut
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 from src.ai_provider import get_ai_provider
-from src.config import AppConfig
+from src.config import AIProviderConfig, AppConfig
 from src.feishu_api import FeishuAPI
 from src.feishu_business import (
     get_active_points_for_units,
+    get_ai_provider_override,
 )
 from src.feishu_constants import FIELDS
 from src.inspector import Inspector
@@ -107,15 +109,171 @@ def parse_args() -> argparse.Namespace:
 # ─── 组件组装（依赖注入）─────────────────────────
 
 
+# ─── v2.6 大模型配置远端化 ──────────────────────────
+
+#: 远端配置的本地缓存文件名（放在 config/ 下，与 .env 同级同权限）
+#: WHY 不放 logs/ 或 /tmp：缓存内容含 API KEY，权限要求与 .env 一致。
+_AI_CACHE_NAME = "ai_provider.cache.json"
+
+
+def _ai_cache_path(config_path: str) -> Path:
+    """缓存文件路径：<config.yaml 所在目录>/config/ai_provider.cache.json"""
+    return Path(config_path).resolve().parent / "config" / _AI_CACHE_NAME
+
+
+def resolve_ai_config(
+    cfg: AppConfig, feishu: FeishuAPI, config_path: str = "config.yaml",
+) -> AIProviderConfig:
+    """确定最终生效的大模型配置（v2.6）
+
+    降级链（方案定稿 §6），任一级拿到完整可用配置即停：
+
+      ① 飞书 models 表中本机地块那一行
+      ② 本地缓存 config/ai_provider.cache.json（上次已知可用值）
+      ③ 本地 config.yaml + .env（type/base_url/model 来自 yaml，KEY 来自环境变量）
+
+    设计要点：
+    - **全有或全无**：远端行不合法（身份字段缺失 / 非 https / KEY 池空）
+      整行作废走下一级，绝不让半套配置生效。
+    - **只有成功才写缓存**：缓存语义是"上次已知可用值"。
+    - **最终仍要有 KEY**：validate() 里为远端加载放宽了 KEY 校验，
+      校验点后移到这里 —— 三级都拿不到 KEY 时拒绝启动，不是取消校验。
+
+    :raises ConfigError: 三级降级后仍无可用 API KEY
+    """
+    if not cfg.feishu.tables.models:
+        return cfg.ai_provider              # 未配置该表 → 特性关闭
+
+    site, src = cfg.resolve_site_name()
+    if src != "config.site_name" and site:
+        log.warning("v2.6: site_name 未配置，%s → %r", src, site)
+    log.info("v2.6: 本机地块 = %r（来源: %s）", site, src)
+
+    cache = _ai_cache_path(config_path)
+
+    # ① 远端
+    #
+    # ⭐ 关键区分：「读不到」与「明确不用」是两回事，降级路径不同。
+    #
+    #   - 抛异常（飞书不可达 / API 出错）= 读不到 → 缓存是对的兜底，
+    #     缓存语义就是"上次已知可用值"。
+    #   - 返回 None（状态=无效 / 该行未填 / 表里没有本地块）= 飞书**明确表示**
+    #     本地块不受远端管理 → 必须直接回落本地，并**清掉缓存**。
+    #     否则「状态=无效」这个就地回滚开关会被陈旧缓存架空：
+    #     运营把某地块置为无效想回滚，进程却继续用缓存里的旧远端配置。
+    #     清缓存还让这个回滚是持久的 —— 之后飞书即使挂了也不会把它捡回来。
+    try:
+        remote = get_ai_provider_override(feishu, site)
+    except Exception as e:  # 远端任何问题都不能挡住启动
+        log.warning("v2.6: 远端大模型配置读取失败（%s），尝试本地缓存", e)
+    else:
+        if remote is None:
+            _drop_ai_cache(cache)
+            return _local_or_raise(cfg, site, "飞书明确本地块不使用远端配置")
+        try:
+            merged = cfg.ai_provider.with_overrides(remote)
+        except ConfigError as e:
+            # 行填错了（缺字段 / 非 https）—— 属失败而非指令，缓存仍是合理兜底
+            log.error("v2.6: 地块 %r 的远端配置不合法（%s），尝试本地缓存", site, e)
+        else:
+            _warn_if_url_off_whitelist(merged)
+            _write_ai_cache(cache, remote)
+            log.info(
+                "v2.6: 使用远端大模型配置 provider=%s model=%s keys=%d "
+                "timeout=%ds qpm=%d conc=%d",
+                merged.type, merged.model, len(merged.get_all_keys()),
+                merged.request_timeout_sec, merged.qpm_limit, merged.max_concurrency,
+            )
+            return merged
+
+    # ② 本地缓存（仅用于"读不到"或"填错了"，不用于"明确不用"）
+    try:
+        if cache.exists():
+            merged = cfg.ai_provider.with_overrides(
+                json.loads(cache.read_text(encoding="utf-8")),
+            )
+            _warn_if_url_off_whitelist(merged)
+            log.warning(
+                "v2.6: 使用本地缓存的大模型配置（上次已知可用值）model=%s keys=%d",
+                merged.model, len(merged.get_all_keys()),
+            )
+            return merged
+    except Exception as e:
+        log.warning("v2.6: 本地缓存不可用（%s）", e)
+
+    # ③ 本地 config.yaml + .env
+    return _local_or_raise(cfg, site, "远端与缓存均不可用")
+
+
+def _local_or_raise(cfg: AppConfig, site: str, why: str) -> AIProviderConfig:
+    """回落到 config.yaml + .env；若连本地都没有 KEY 则拒绝启动
+
+    WHY 要 raise：validate() 里为"KEY 可能来自远端"放宽了启动校验，
+    校验点后移到这里 —— 是**后移**不是取消。
+    """
+    if not cfg.ai_provider.get_all_keys():
+        raise ConfigError(
+            f"大模型 API KEY 三级降级后仍为空（{why}）："
+            f"飞书 models 表无地块 {site!r} 的可用配置、无可用本地缓存、"
+            "config.yaml/.env 也未配置 KEY"
+        )
+    log.warning(
+        "v2.6: 回落 config.yaml 内置大模型配置（%s）model=%s",
+        why, cfg.ai_provider.model,
+    )
+    return cfg.ai_provider
+
+
+def _drop_ai_cache(path: Path) -> None:
+    """清掉远端配置缓存（地块被明确移出远端管理时）"""
+    try:
+        if path.exists():
+            path.unlink()
+            log.info("v2.6: 已清除大模型配置缓存 %s", path)
+    except OSError as e:
+        log.warning("v2.6: 清除缓存失败（不影响运行）: %s", e)
+
+
+def _warn_if_url_off_whitelist(ai_cfg: AIProviderConfig) -> None:
+    """base_url 不在白名单时告警（不拦截）
+
+    WHY 要告警：Key 与 base_url 同在表的一行里，能改表的人可以把
+    base_url 指向自有端点，摄像头截图会连同 API Key 一起发过去。
+    自建/私有化端点是合理场景，所以不拦截，但必须在日志里留痕。
+    """
+    if not ai_cfg.url_in_whitelist():
+        log.warning(
+            "v2.6 ⚠ 安全提示：base_url=%r 不在已知厂商白名单内。"
+            "若非自建端点，请立即核查模型配置表是否被篡改。",
+            ai_cfg.base_url,
+        )
+
+
+def _write_ai_cache(path: Path, remote: dict) -> None:
+    """写缓存（失败不阻塞启动）"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(remote, ensure_ascii=False, indent=2), encoding="utf-8",
+        )
+    except OSError as e:
+        log.warning("v2.6: 写大模型配置缓存失败（不影响运行）: %s", e)
+
+
 def build_components(
     cfg: AppConfig,
+    config_path: str = "config.yaml",
 ) -> tuple[FeishuAPI, Any, RTSPCapture, Notifier | None]:
     """构造外部依赖适配器
 
     WHY: 依赖注入便于单测时用 mock 替换。
          ai_provider 用工厂方法创建（4 选 1）。
+
+    v2.6: FeishuAPI 先构造，再用它读远端大模型配置 —— 两者无循环依赖，
+          飞书凭证始终来自本地，不受远端影响。
     """
     feishu = FeishuAPI(cfg.feishu)
+    cfg.ai_provider = resolve_ai_config(cfg, feishu, config_path)
     ai = get_ai_provider(cfg.ai_provider)
     rtsp = RTSPCapture(cfg.screenshot, feishu=feishu)
     notifier: Notifier | None = None
@@ -610,7 +768,7 @@ def main() -> int:
 
     # 4) 构造组件
     try:
-        feishu, ai, rtsp, notifier = build_components(cfg)
+        feishu, ai, rtsp, notifier = build_components(cfg, args.config)
     except Exception as e:
         log.exception("组件初始化失败")
         return 1

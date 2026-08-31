@@ -670,6 +670,9 @@ class Installer(QObject):
                 "max_retries": 3,
             },
             "inspection_unit": f"{site}秩序,{site}环境",       # ①
+            # v2.6: 标准地块名，用于匹配飞书「模型配置」表（须与表里单选值一致）
+            # inspection_unit 带「秩序/环境」专业后缀，不能直接匹配，故单独存
+            "site_name": site,
             "ai_provider": {
                 "type": ptype,                                  # ⑥
                 "api_key_env": api_key_env,
@@ -1086,6 +1089,25 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
         content,
         flags=re.MULTILINE,
     )
+    # v2.6: site_name（标准地块）—— 模板里已有则替换，没有则追加在 inspection_unit 之后
+    # WHY 单独一个字段：inspection_unit 带「秩序/环境」后缀，而模型配置表
+    # 的主字段是不带后缀的地块名，必须精确相等才能匹配（前缀匹配不安全：
+    # 「俊发城芙蓉苑」是「俊发城芙蓉苑公寓」的前缀）。
+    if re.search(r"^[ \t]*site_name:", content, flags=re.MULTILINE):
+        content = re.sub(
+            r"(^[ \t]*site_name:[ \t]*[\"']?)([^\"'\n]*)([\"']?[ \t]*$)",
+            rf"\g<1>{site}\g<3>",
+            content,
+            flags=re.MULTILINE,
+        )
+    else:
+        content = re.sub(
+            r"(^[ \t]*inspection_unit:[^\n]*$)",
+            rf'\g<1>\nsite_name: "{site}"',
+            content,
+            count=1,
+            flags=re.MULTILINE,
+        )
     content = re.sub(
         r"(^[ \t]*biz_app_token:[ \t]*[\"']?)([^\"'\n]+)([\"']?[ \t]*$)",
         rf"\g<1>{biz_token}\g<3>",
@@ -1199,6 +1221,7 @@ def _write_config_fresh(installer_self, cfg_path, site, biz_token, biz_table,
             "max_retries": 3,
         },
         "inspection_unit": f"{site}秩序,{site}环境",
+        "site_name": site,                    # v2.6 匹配模型配置表用
         "ai_provider": {
             "type": ptype, "api_key_env": api_key_env, "base_url": base_url, "model": model,
             "qpm_limit": 60, "max_concurrency": 8, "max_retries": 3,

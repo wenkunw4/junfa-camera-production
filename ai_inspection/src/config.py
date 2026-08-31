@@ -17,7 +17,7 @@ v2.4 变更：
 from __future__ import annotations
 
 import random
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -31,13 +31,18 @@ from src.utils import ConfigError, require_env
 
 @dataclass
 class FeishuTables:
-    """5 张表的 table_id"""
+    """表的 table_id
+
+    v2.6 新增 models：大模型配置表（可选）。
+    留空 = 关闭远端配置特性，完全走 config.yaml，行为与 v2.5 一致。
+    """
 
     units: str
     points: str
     rules: str
     records: str
     orders: str
+    models: str = ""      # v2.6 大模型配置表（可选，留空则特性关闭）
 
 
 @dataclass
@@ -56,6 +61,7 @@ class FeishuConfig:
     app_secret: str
     tables: FeishuTables
     biz_app_token: str = ""         # 业务表多维表 (各小区独立, 写异常记录) - 缺省=app_token
+    models_app_token: str = ""      # v2.6 模型配置表所在多维表 - 缺省=app_token
     http_timeout_sec: int = 15
     max_retries: int = 3
 
@@ -68,6 +74,9 @@ class FeishuConfig:
         """
         if table_id in (self.tables.records, self.tables.orders):
             return self.biz_app_token or self.app_token  # 缺省回退 app_token
+        # v2.6 模型配置表: 可独立 base (权限收紧), 缺省回退 app_token
+        if self.tables.models and table_id == self.tables.models:
+            return self.models_app_token or self.app_token
         return self.app_token
 
 
@@ -123,6 +132,88 @@ class AIProviderConfig:
         if self.api_key:
             return [self.api_key]
         return []
+
+    # ─── v2.6 远端配置合并 ───────────────────────────────
+
+    #: 数值字段的合法区间。越界视为误填，回落本地值而非整行作废。
+    #: WHY 要有上限：运营在多维表里手滑把「并发上限」填成 800 而不是 8，
+    #: 会瞬间打爆厂商配额；有下限是因为超时填 3 秒会让所有调用必超时。
+    _NUMERIC_RANGES = {
+        "request_timeout_sec": (5, 300),
+        "qpm_limit": (1, 1000),
+        "max_concurrency": (1, 64),
+    }
+
+    #: 接口地址域名白名单。
+    #: WHY: Key 与 base_url 同在一行，能改表的人可把 base_url 指向自有端点，
+    #: 摄像头截图会连同 API Key 一起发过去。不在白名单只告警不拦截，
+    #: 因为自建/私有化端点是合理场景，但必须在日志里留痕。
+    _URL_WHITELIST = (
+        "open.bigmodel.cn",          # 智谱
+        "dashscope.aliyuncs.com",    # 通义
+        "ark.cn-beijing.volces.com", # 豆包
+        "aip.baidubce.com",          # 文心
+    )
+
+    def with_overrides(self, remote: dict[str, Any]) -> "AIProviderConfig":
+        """用远端（飞书多维表）配置生成**新实例**
+
+        :param remote: 归一化后的远端配置，键为英文（由 feishu_business 产出）
+        :return: 合并后的新 AIProviderConfig
+        :raises ConfigError: 身份字段不齐或非法 —— 调用方应据此回落本地配置
+
+        合并规则（方案定稿 §5）：
+
+        - **身份字段全有或全无**：type / base_url / model / keys 缺任一即整行作废。
+          绝不允许「模型换了但 Key 没换」这种半套状态生效。
+        - **数值字段逐项回落**：空值 / 非数字 / 越界 → 该项单独用本地值，
+          不影响同行的模型切换。粒度这样定是因为不能因一个调优参数手滑
+          就丢掉整套模型配置。
+        - **不可原地修改**：返回新实例。BaseAIProvider 在 __init__ 里就把
+          OpenAI client、每 KEY 的 TokenBucket 与 Semaphore 建好了，
+          改字段不会生效，必须整体重建 provider。
+        """
+        missing = [k for k in ("type", "base_url", "model")
+                   if not str(remote.get(k) or "").strip()]
+        keys = [str(k).strip() for k in (remote.get("keys") or []) if str(k).strip()]
+        if not keys:
+            missing.append("keys")
+        if missing:
+            raise ConfigError(f"远端大模型配置身份字段缺失 {missing}（全有或全无）")
+
+        base_url = str(remote["base_url"]).strip()
+        if not base_url.startswith("https://"):
+            raise ConfigError(f"远端 base_url 必须是 https：{base_url!r}")
+
+        merged = replace(
+            self,
+            type=str(remote["type"]).strip(),
+            base_url=base_url,
+            model=str(remote["model"]).strip(),
+            api_keys=[APIKey(env="<remote>", key=k) for k in keys],
+            api_key="",        # 清掉单 KEY 兼容字段，避免与 api_keys 混淆
+            api_key_env="",
+        )
+        for attr, (lo, hi) in self._NUMERIC_RANGES.items():
+            raw = remote.get(attr)
+            if raw is None or raw == "":
+                continue                       # 留空 → 沿用本地值
+            try:
+                val = int(float(raw))
+            except (TypeError, ValueError):
+                continue                       # 非数字 → 沿用本地值
+            if lo <= val <= hi:
+                merged = replace(merged, **{attr: val})
+            # 越界 → 沿用本地值（调用方负责告警，此处静默以免拖慢启动）
+        return merged
+
+    def url_in_whitelist(self) -> bool:
+        """base_url 的域名是否在白名单内（不在则调用方告警，不拦截）"""
+        try:
+            host = self.base_url.split("//", 1)[1].split("/", 1)[0].split(":")[0]
+        except IndexError:
+            return False
+        return any(host == w or host.endswith("." + w) for w in self._URL_WHITELIST)
 
     def get_initial_key(self) -> str:
         """启动时随机选 1 个 KEY（每个小区 1 个 KEY）
@@ -205,6 +296,44 @@ class AppConfig:
     schedule: ScheduleConfig
     notifier: NotifierConfig
     logging: LoggingConfig
+    site_name: str = ""          # v2.6 标准地块名（匹配模型配置表用；安装器写入）
+
+    # ─── v2.6 地块名解析 ───────────────────────────────────
+
+    #: 巡检单位相对地块名的专业后缀。安装器写的是 f"{site}秩序,{site}环境"。
+    _UNIT_SUFFIXES = ("秩序", "环境")
+
+    def resolve_site_name(self) -> tuple[str, str]:
+        """确定本机的「标准地块」名，返回 (地块名, 来源说明)
+
+        WHY 需要单独一个字段：模型配置表的主字段是「标准地块」（如 "俊发城茉莉苑"），
+        而 config.yaml 存的是加了专业后缀的巡检单位（"俊发城茉莉苑秩序,俊发城茉莉苑环境"），
+        两者不能直接相等匹配。
+
+        WHY 不用前缀匹配：134 个地块里存在前缀包含关系 ——
+        「俊发城芙蓉苑」是「俊发城芙蓉苑公寓」的前缀，前缀匹配会让
+        "俊发城芙蓉苑公寓" 的机器同时命中两行。必须精确相等。
+
+        优先级：
+          1. config.yaml 的 site_name（安装器写入，权威）
+          2. 由 inspection_units 去掉专业后缀推导（兼容 v2.5 及更早的装机，
+             无需重装；推导成功时调用方应打 WARNING 提示补配置）
+          3. 推导不出唯一值 → 返回空串，调用方回落本地配置
+        """
+        if self.site_name.strip():
+            return self.site_name.strip(), "config.site_name"
+        derived: set[str] = set()
+        for unit in self.inspection_units:
+            name = unit.strip()
+            for suffix in self._UNIT_SUFFIXES:
+                if name.endswith(suffix):
+                    name = name[: -len(suffix)]
+                    break
+            if name:
+                derived.add(name)
+        if len(derived) == 1:
+            return derived.pop(), "由 inspection_unit 去专业后缀推导（建议补 site_name）"
+        return "", f"无法推导地块名（去后缀后得到 {sorted(derived)}）"
 
     # ─── 加载入口 ──────────────────────────────────────────
 
@@ -245,6 +374,8 @@ class AppConfig:
             rules=tables_raw["rules"],
             records=tables_raw["records"],
             orders=tables_raw["orders"],
+            # v2.6 可选：留空 = 关闭远端大模型配置，行为与 v2.5 一致
+            models=str(tables_raw.get("models") or "").strip(),
         )
         # 凭证从环境变量注入（铁柱部署时补）
         app_id = require_env(feishu_raw.get("app_id_env", "FEISHU_APP_ID"))
@@ -257,6 +388,7 @@ class AppConfig:
             app_id=app_id,
             app_secret=app_secret,
             tables=tables,
+            models_app_token=str(feishu_raw.get("models_app_token") or "").strip(),
             http_timeout_sec=int(feishu_raw.get("http_timeout_sec", 15)),
             max_retries=int(feishu_raw.get("max_retries", 3)),
         )
@@ -373,6 +505,7 @@ class AppConfig:
             schedule=schedule,
             notifier=notifier,
             logging=logging_cfg,
+            site_name=str(data.get("site_name") or "").strip(),
         )
 
     # ─── 校验 ──────────────────────────────────────────────
@@ -388,8 +521,11 @@ class AppConfig:
         # (Anthropic/Azure/Moonshot/Kimi/...) 都能用, 只要填对应 base_url + model + API key
         # 兜底由 src/ai_provider/base.py 的 get_ai_provider (BUG 38b 修法) 提供
         # ⭐v2.4：多 KEY / 单 KEY 两种模式都必须有可用 KEY
+        # ⭐v2.6：配了 models 表时，KEY 允许在启动后从远端加载，
+        # 故此处放行空 KEY 池；校验点后移到 provider 构造前（main.resolve_ai_config），
+        # **不是取消校验** —— 远端也拿不到 KEY 时仍会拒绝启动。
         all_keys = self.ai_provider.get_all_keys()
-        if not all_keys:
+        if not all_keys and not self.feishu.tables.models:
             raise ConfigError(
                 f"{self.ai_provider.type} 未配置任何 API KEY（"
                 "需设置 api_keys: list 或 api_key_env）"

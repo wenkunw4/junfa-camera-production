@@ -6,12 +6,14 @@ WHY: 业务封装集中放在这里，避免 feishu_api.py 超过 300 行限制�
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
 from src.feishu_api import FeishuAPI, FeishuClientError, FeishuError
 from src.feishu_constants import (
     FIELDS,
+    MODEL_STATUS_ACTIVE,
     POINT_STATUS_ACTIVE,
     RECORD_TYPE_SCREENSHOT,
     AI_VIOLATION,
@@ -229,6 +231,121 @@ def get_latest_record_for_point_rule(
     return result
 
 
+
+
+# ─── v2.6 大模型配置远端化 ──────────────────────────────────
+
+#: API KEY 单元格的分隔符。运营粘贴时逗号/中文逗号/分号/换行混用都能拆。
+_KEY_SPLIT_RE = re.compile(r"[,，;；\r\n]+")
+
+
+def _split_api_keys(raw: Any) -> list[str]:
+    """把 API KEY 单元格拆成 KEY 池：去空白、去重、保序
+
+    WHY 放在这一层：分隔符是"表格录入约定"，属于飞书侧的事；
+    config.with_overrides() 只接归一化后的 list，不关心单元格长什么样。
+    """
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in _KEY_SPLIT_RE.split(str(raw or "")):
+        key = part.strip()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def _cell_text(fields: dict, name: str) -> str:
+    """取文本/单选单元格的字符串值
+
+    飞书单选返回 str；文本字段在部分 API 版本下会返回
+    [{"type":"text","text":"..."}] 形式，这里一并抹平。
+    """
+    val = fields.get(name)
+    if val is None:
+        return ""
+    if isinstance(val, list):
+        parts = []
+        for item in val:
+            if isinstance(item, dict):
+                parts.append(str(item.get("text", "")))
+            else:
+                parts.append(str(item))
+        return "".join(parts).strip()
+    return str(val).strip()
+
+
+def get_ai_provider_override(api: FeishuAPI, site_name: str) -> dict[str, Any] | None:
+    """按「标准地块」读本机的大模型配置；无可用配置返回 None
+
+    :param site_name: 本机地块名（来自 AppConfig.resolve_site_name）
+    :return: 归一化 dict（英文键），或 None 表示应回落本地配置
+
+    匹配规则（方案定稿 §4）：
+    - **精确相等**，不做前缀匹配。134 个地块中「俊发城芙蓉苑」是
+      「俊发城芙蓉苑公寓」的前缀，前缀匹配会让后者同时命中两行。
+    - 没有"全局默认行"：表里没有本地块 = 本机不受远端管，用本地值。
+    - 状态=无效 → 该地块单独退出远端配置（就地回滚的开关，不影响其他地块）。
+
+    本函数只负责"读表 + 归一化"，不做合法性校验 ——
+    身份字段齐全、https、数值范围等由 AIProviderConfig.with_overrides() 判定。
+    """
+    table = api._cfg.tables.models
+    if not table:
+        return None                       # 未配置该表 → 特性关闭
+    if not site_name:
+        log.warning("v2.6: 未能确定本机地块名，跳过远端大模型配置")
+        return None
+
+    rows = api.list_records(table, page_size=500)
+    hits = [r for r in rows
+            if _cell_text(r.get("fields", {}), FIELDS.F_MODEL_PLOT) == site_name]
+    if not hits:
+        log.warning(
+            "v2.6: 模型配置表中没有地块 %r 的行（共 %d 行），回落本地配置。"
+            "新装小区需先在表里建行，否则不受远端管理。",
+            site_name, len(rows),
+        )
+        return None
+    if len(hits) > 1:
+        log.warning(
+            "v2.6: 地块 %r 命中 %d 行（应唯一），取第一行", site_name, len(hits),
+        )
+    fields = hits[0].get("fields", {})
+
+    status = _cell_text(fields, FIELDS.F_MODEL_STATUS) or MODEL_STATUS_ACTIVE
+    if status != MODEL_STATUS_ACTIVE:
+        log.warning(
+            "v2.6: 地块 %r 的模型配置状态=%r，远端配置对本地块关闭，回落本地",
+            site_name, status,
+        )
+        return None
+
+    provider_type = _cell_text(fields, FIELDS.F_MODEL_TYPE)
+    base_url = _cell_text(fields, FIELDS.F_MODEL_BASE_URL)
+    model = _cell_text(fields, FIELDS.F_MODEL_MODEL)
+    keys = _split_api_keys(fields.get(FIELDS.F_MODEL_API_KEY))
+
+    # 身份字段整体为空 = 该地块的行还没填写（134 行是预建的地块花名册，
+    # 多数行在接入前都是空的）。这与"填了但填错"是两回事，
+    # 分开处理才能让日志区分「尚未接入」和「配置有误」。
+    if not any((provider_type, base_url, model, keys)):
+        log.info(
+            "v2.6: 地块 %r 的模型配置尚未填写，使用本地配置", site_name,
+        )
+        return None
+
+    return {
+        "type": provider_type,
+        "base_url": base_url,
+        "model": model,
+        "keys": keys,
+        "request_timeout_sec": fields.get(FIELDS.F_MODEL_TIMEOUT),
+        "qpm_limit": fields.get(FIELDS.F_MODEL_QPM),
+        "max_concurrency": fields.get(FIELDS.F_MODEL_CONCURRENCY),
+        "_note": _cell_text(fields, FIELDS.F_MODEL_NOTE),
+        "_plot": site_name,
+    }
 
 
 def mark_point_inactive(api: FeishuAPI, point_id: str, reason: str) -> None:
