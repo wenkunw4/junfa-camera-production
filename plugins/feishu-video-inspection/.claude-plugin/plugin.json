@@ -1,0 +1,16 @@
+{
+  "name": "feishu-video-inspection",
+  "displayName": "视频巡检测试",
+  "version": "0.2.0",
+  "description": "连接飞书自建应用，读取多维表格结构和巡检记录，上传巡检附件，并受控地新增或更新视频巡检结果。",
+  "author": {
+    "name": "AI Camera Team"
+  },
+  "keywords": [
+    "feishu",
+    "lark",
+    "bitable",
+    "video-inspection",
+    "巡检"
+  ]
+}

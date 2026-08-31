@@ -1,0 +1,1223 @@
+# -*- coding: utf-8 -*-
+"""
+摄像头智能巡检 v2.5.8 — 后台 8 步安装器
+========================================
+角色: 金柱 (全栈开发)
+日期: 2026-07-01
+
+8 步顺序执行, 每步 log + progress:
+  1. 解压业务包 (ai_inspection_20260701_final_full.tar.gz) → install_dir
+  2. 解压 Python 3.12 embeddable → install_dir/python
+  3. (可选) 解压 ffmpeg → install_dir/ffmpeg  (从 tar.gz 自带)
+  4. 写入 config.yaml (9 字段严格对齐 v2.5.8 schema)
+  5. 写入 .env (Fernet 加密 App Secret + API Key)
+  6. pip install -r requirements.txt
+  7. 创建桌面快捷方式 "摄像头智能巡检.lnk"
+  8. (可选) NSSM 注册 Windows 服务 "AiInspection"
+
+错误处理:
+  - 任何一步失败 → 抛 InstallerError, UI 弹 QMessageBox.critical
+  - 日志写 install_dir/logs/installer.log
+"""
+
+import os
+import re
+import sys
+import shutil
+import tarfile
+import zipfile
+import platform
+import subprocess
+from pathlib import Path
+
+# PyQt5 信号 (王大人 2026-07-03 16:25 拍板: 跨线程安全, 修 90% 闪退)
+try:
+    from PyQt5.QtCore import QObject, pyqtSignal
+    _HAS_PYQT = True
+except ImportError:
+    _HAS_PYQT = False
+    class QObject:
+        def __init__(self, *a, **k): pass
+    def pyqtSignal(*a, **k):
+        return None
+from datetime import datetime
+
+import yaml
+from cryptography.fernet import Fernet
+
+
+# ── 银柱架构文档定的硬编码值 ─────────────────
+# 飞书基础表 (王大人共享, 不变)
+FEISHU_BASE_APP_TOKEN = "U7BCbPxHeaA9ZLsnXU9cPVSanag"
+FEISHU_BASE_TABLES = {
+    "units":  "tblzcmn03kwGznpY",
+    "points": "tblAy24TaPvMEoNQ",
+    "rules":  "tblu5NVTkmgm8mE7",
+    "orders": "tblTZ3tyC1FO9Ly8",
+}
+
+INSTALLER_VERSION = "2.5.8"
+
+# 业务包路径 (开发模式: 相对 installer/ 上两级找; 打包模式: 在 _MEIPASS/ai_inspection)
+def _find_business_package():
+    """找业务包 tar.gz: 优先 _MEIPASS 打包资源, 兜底 ../releases/"""
+    candidates = [
+        # PyInstaller --add-data 路径
+        Path(getattr(sys, "_MEIPASS", ".")) / "ai_inspection" / "ai_inspection_20260701_final_full.tar.gz",
+        Path(getattr(sys, "_MEIPASS", ".")) / "ai_inspection_20260701_final_full.tar.gz",
+        # 开发模式: installer/ 上一级是 ai_inspection/, 上一级的上一级是 workspace/
+        Path(__file__).resolve().parent.parent.parent / "releases" / "ai_inspection" / "ai_inspection_20260701_final_full.tar.gz",
+        Path(__file__).resolve().parent.parent / "ai_inspection_20260701_final_full.tar.gz",
+    ]
+    for p in candidates:
+        if p.exists():
+            return p
+    return None
+
+
+def _find_python_embed():
+    """找 Python 3.10.2 embeddable zip (王大人 2026-07-03 12:30 拍板: 100 个小区不依赖系统 Python)
+    
+    优先级 (王大人 7/3 12:30 拍板):
+    1. EXE 内置 _MEIPASS/python/ (金柱 build.py --add-data 打的)
+    2. EXE 旁边 (老 EXE 兼容)
+    3. installer/deploy/ (开发模式)
+    """
+    import sys
+    meipass = Path(getattr(sys, "_MEIPASS", "."))
+    here = Path(__file__).resolve().parent
+    here_parent = here.parent
+    candidates = [
+        # EXE 内置 (build.py 把 deploy/python-3.10.2-embed-with-pip-amd64.zip 打到 _MEIPASS/python/)
+        meipass / "python" / "python-3.10.2-embed-with-pip-amd64.zip",  # ⭐ 优先: 自带 pip
+        # 兜底: 不带 pip 的版本 (老 EXE 兼容)
+        meipass / "python" / "python-3.10.2-embed-amd64.zip",
+        # EXE 旁边
+        meipass / "python-3.10.2-embed-with-pip-amd64.zip",
+        meipass / "python-3.10.2-embed-amd64.zip",
+        Path.cwd() / "python-3.10.2-embed-with-pip-amd64.zip",
+        # 开发模式: installer/deploy/ (here = installer/)
+        here / "deploy" / "python-3.10.2-embed-with-pip-amd64.zip",  # ✅ 正确路径
+        here / "deploy" / "python-3.10.2-embed-amd64.zip",
+        # 兜底: 兼容 3.12 老 EXE
+        meipass / "python" / "python-3.12-embed-amd64.zip",
+    ]
+    for p in candidates:
+        if p.exists():
+            return p
+    return None
+
+
+def _get_biz_pkg_url() -> str:
+    """
+    获取业务包下载 URL (王大人 2026-07-02 20:53 拍板)
+    隐藏: 不在 UI 显示 URL
+    可改: 优先级 环境变量 > 配置文件 > 默认
+    1. 环境变量 BIZ_PKG_URL (最高优先级, 王大人改系统环境变量即可)
+    2. EXE 旁边的 installer_config.json (王大人改一个文件即可, 不用重打 EXE)
+    3. installer_constants.py 的 DEFAULT_BIZ_PKG_URL (默认, 改完重打 EXE)
+    """
+    import os
+    import json
+
+    # 1. 环境变量 (最高优先级)
+    env_url = os.environ.get("BIZ_PKG_URL", "").strip()
+    if env_url:
+        return env_url
+
+    # 2. EXE 旁边的 installer_config.json
+    candidates = [
+        # EXE 模式: _MEIPASS 上一级 (EXE 所在目录)
+        Path(getattr(sys, "_MEIPASS", ".")).parent / "installer_config.json",
+        # 开发模式: installer/ 上一级
+        Path(__file__).resolve().parent.parent / "installer_config.json",
+        # 当前工作目录
+        Path.cwd() / "installer_config.json",
+    ]
+    for cfg in candidates:
+        if cfg.exists():
+            try:
+                with open(cfg, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                url = data.get("biz_pkg_url", "").strip()
+                if url:
+                    return url
+            except Exception:
+                pass
+
+    # 3. 默认值 (installer_constants.py)
+    from installer_constants import DEFAULT_BIZ_PKG_URL
+    return DEFAULT_BIZ_PKG_URL
+
+
+# ── 异常类 ───────────────────────────────────
+class InstallerError(Exception):
+    """安装过程中任何一步失败的统一异常"""
+    def __init__(self, step: str, message: str, log_path: str = None):
+        self.step = step
+        self.message = message
+        self.log_path = log_path
+        super().__init__(f"[{step}] {message}")
+
+
+# ── 全局异常处理 (王大人 2026-07-03 15:50 拍板: 防止 --windowed 闪退) ───
+def _global_excepthook(exc_type, exc_value, exc_tb):
+    """PyInstaller --windowed 模式下未捕获异常 → 写 log, 不闪退"""
+    import traceback
+    import datetime
+    tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+    # 写 installer.log (路径固定 D:/ai_inspection/logs/)
+    try:
+        log_path = Path("D:/ai_inspection/logs/installer.log")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"\n[UNCAUGHT @ {datetime.datetime.now()}]\n")
+            f.write(tb_text)
+            f.write("\n")
+    except Exception:
+        pass
+    # 写 stderr (调试时能看到)
+    sys.stderr.write(f"[UNCAUGHT] {tb_text}\n")
+    sys.stderr.flush()
+
+
+sys.excepthook = _global_excepthook
+
+
+# ── 主类 ─────────────────────────────────────
+class Installer(QObject):
+    """后台 8 步安装器, 配合 QThread 用 (王大人 7/3 16:25: 跨线程 Qt signal)"""
+
+    # 王大人 2026-07-03 16:25 拍板: 跨线程安全, 修 90% 闪退
+    log_signal = pyqtSignal(str) if _HAS_PYQT else None
+    progress_signal = pyqtSignal(int, str) if _HAS_PYQT else None
+    done_signal = pyqtSignal(bool, str) if _HAS_PYQT else None
+
+    def __init__(self, fields: dict, log_callback=None, progress_callback=None, done_callback=None):
+        """
+        fields: installer_ui._on_next() 收集的 9 字段 dict
+        log_callback: fn(str) → 把日志推到 UI 状态栏
+        progress_callback: fn(percent: int, text: str) → 更新进度条
+        """
+        self.fields = fields
+        super().__init__()  # QObject 初始化
+        self.log_cb = log_cb = log_callback or (lambda msg: print(f"[installer] {msg}"))
+        self.progress_cb = progress_cb = progress_callback or (lambda p, t: None)
+        self.done_cb = done_callback or (lambda ok, msg: None)
+
+        self.install_dir = Path(fields["install_dir"])
+        self.logs_dir = self.install_dir / "logs"
+        self.log_path = self.logs_dir / "installer.log"
+        self.fernet_key: bytes = None
+        self._stopped = False
+
+    # ── 主流程 ──
+    def run(self):
+        """8 步顺序执行"""
+        try:
+            self._log(f"=== 开始安装 v{INSTALLER_VERSION} ===")
+            self._log(f"安装目录: {self.install_dir}")
+            self._log(f"地块/小区: {self.fields.get('site_name')}")
+            self._log(f"大模型厂商: {self.fields.get('provider_name')}")
+
+            # 准备目录
+            self.install_dir.mkdir(parents=True, exist_ok=True)
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+
+            # 8 步
+            self.step_1_extract_business()
+            self.step_2_extract_python()
+            self.step_3_extract_ffmpeg()
+            self.step_4_write_config()
+            self.step_5_write_env()
+            self.step_6_pip_install()
+            self.step_7_create_shortcut()
+            self.step_8_register_service()
+
+            self._log("=== ✅ 安装完成 ===")
+            self._emit_progress(100, "✅ 安装完成")
+            return True, f"安装成功!\n\n目录: {self.install_dir}\n日志: {self.log_path}"
+
+        except InstallerError as e:
+            self._log(f"❌ {e}", error=True)
+            return False, f"❌ 安装失败:\n\n{e}\n\n详细日志: {self.log_path}"
+        except Exception as e:
+            import traceback
+            tb = traceback.format_exc()
+            self._log(f"❌ 未捕获异常: {e}\n{tb}", error=True)
+            return False, f"❌ 未知错误:\n\n{e}\n\n日志: {self.log_path}"
+
+    # ── 工具方法 ──
+    def _log(self, msg: str, error: bool = False):
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{ts}] {msg}"
+        try:
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:
+            pass
+        # 王大人 2026-07-03 16:25 拍板: 跨线程 Qt signal 优先, 修 90% 闪退
+        if _HAS_PYQT and self.log_signal is not None:
+            try:
+                self.log_signal.emit(msg)
+                return
+            except Exception:
+                pass
+        prefix = "❌" if error else "ℹ️"
+        self.log_cb(f"{prefix} {msg}")
+
+    def _emit_progress(self, p: int, t: str):
+        """王大人 2026-07-03 16:25 拍板: 跨线程 Qt signal"""
+        if _HAS_PYQT and self.progress_signal is not None:
+            try:
+                self.progress_signal.emit(p, t)
+                return
+            except Exception:
+                pass
+        # 兜底: 走 progress_cb (开发模式 / 测试, 没 PyQt5)
+        self.__dict__["progress_cb"](p, t)
+
+    def _check_stop(self):
+        if self._stopped:
+            raise InstallerError("用户取消", "用户中途取消了安装")
+
+    def _download_business_package(self, urls: list):
+        """
+        从 URL 下载业务包 (王大人 7/2 20:35 拍板)
+        隐藏: 不显示在 UI, 不让用户改
+        静默: 不弹 URL 窗口
+        顺序: 按 urls 顺序试, 失败 fallback 下一个
+        """
+        import urllib.request
+        import tempfile
+        import sys
+
+        for url in urls:
+            try:
+                self._log(f"  ⬇️  下载业务包: {url[:60]}...")
+                # 写临时文件
+                tmp_dir = Path(getattr(sys, "_MEIPASS", tempfile.gettempdir()))
+                tmp_pkg = tmp_dir / Path(url).name
+
+                # 下载
+                with urllib.request.urlopen(url, timeout=300) as resp:
+                    total = int(resp.headers.get("Content-Length", 0))
+                    downloaded = 0
+                    chunk_size = 1024 * 1024  # 1MB
+                    with open(tmp_pkg, "wb") as f:
+                        while True:
+                            chunk = resp.read(chunk_size)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            if total > 0:
+                                pct = downloaded * 100 // total
+                                # 进度: 10-25% (Step 1 内部子进度)
+                                sub = 10 + (downloaded * 15 // total)
+                                self._emit_progress(sub, f"[1/8] 下载业务包 {pct}%...")
+                size_mb = tmp_pkg.stat().st_size // 1024 // 1024
+                self._log(f"  ✅ 下载完成 ({size_mb} MB)")
+                return tmp_pkg
+            except Exception as e:
+                self._log(f"  ⚠️ URL 失败: {type(e).__name__}: {e}")
+                continue
+        raise InstallerError(
+            "Step 1",
+            f"所有 URL 都下载失败!\n"
+            f"   试过: {len(urls)} 个 URL\n"
+            f"   改 URL: 编辑 installer/installer_constants.py 的 DEFAULT_BIZ_PKG_URL\n"
+            f"   或手动复制业务包到: D:\\ai_inspection_20260701_final_full.tar.gz"
+        )
+
+    # ─────────────────────────────────────────
+    # Step 1: 解压业务包
+    # ─────────────────────────────────────────
+    def step_1_extract_business(self):
+        self._emit_progress(10, "[1/8] 解压业务包...")
+        self._log("Step 1: 解压业务包...")
+
+        # 优先级 (王大人 2026-07-02 20:53 拍板):
+        # 1. EXE 旁边的 tar.gz (王大人手动复制, 离线首选)
+        # 2. URL 下载 (隐藏可改: 环境变量 BIZ_PKG_URL > 配置文件 installer_config.json > 默认值)
+        # 3. 源码模式 fallback (开发用)
+        pkg = _find_business_package()
+        if not pkg:
+            # 走 URL 下载 (王大人 2026-07-02 20:56 拍板: URL 从 UI 来, 隐藏)
+            url = (self.fields.get("biz_pkg_url") or "").strip()
+            if not url:
+                # 没填, 走默认值
+                from installer_constants import DEFAULT_BIZ_PKG_URL
+                url = DEFAULT_BIZ_PKG_URL
+            self._log(f"  ⬇️  本地无业务包, 走 URL 下载")
+            try:
+                pkg = self._download_business_package([url])
+            except Exception as e:
+                # URL 失败, 不阻断, 走 fallback
+                self._log(f"  ⚠️ URL 下载失败: {e}")
+                self._log(f"  ↪️ 走源码模式 fallback (开发用)")
+                pkg = None
+        if not pkg:
+            # 没业务包时, 尝试源码模式复制 (EXE 模式用 sys._MEIPASS 找源)
+            self._log(f"⚠️ 业务包未找到, 改用源码模式复制 (开发用)")
+            copied = self._copy_source_files()
+            if not copied:
+                # 复制 0 个文件, 说明源码也没找到 → 报错
+                raise InstallerError(
+                    "Step 1",
+                    f"业务包未找到 且 源码也复制不了。\n"
+                    f"   预期位置: 1) EXE 旁边的业务包 (60MB tar.gz)\n"
+                    f"   2) {self.install_dir.parent} 下的 releases/ai_inspection/ai_inspection_20260701_final_full.tar.gz\n"
+                    f"   3) installer/deploy/ 下的源码\n\n"
+                    f"   请提供业务包, 或把 60MB tar.gz 放到 EXE 同目录后重跑。"
+                )
+            return
+
+        self._log(f"业务包: {pkg} ({pkg.stat().st_size // 1024 // 1024} MB)")
+
+        # 智能识别格式 (王大人 2026-07-02 21:10 拍板: 支持 tar.gz + RAR)
+        # RAR 头: 52 61 72 21 1a 07 (Rar!)
+        # gzip 头: 1f 8b
+        # zip 头: 50 4b 03 04
+        with open(pkg, "rb") as f:
+            magic = f.read(8)
+        if magic.startswith(b"Rar!"):
+            self._log("  📦 识别为 RAR 格式")
+            self._extract_rar(pkg)
+        elif magic.startswith(b"\x1f\x8b"):
+            self._log("  📦 识别为 tar.gz 格式")
+            self._extract_tar_gz(pkg)
+        elif magic.startswith(b"PK"):
+            self._log("  📦 识别为 ZIP 格式")
+            self._extract_zip(pkg)
+        else:
+            raise InstallerError(
+                "Step 1",
+                f"业务包格式不支持! 头 8 字节: {magic[:8].hex()}\n"
+                f"   支持: tar.gz (gzip), RAR, ZIP"
+            )
+
+        # 王大人 2026-07-02 21:37 拍板: 自动 strip 多余嵌套目录
+        self._strip_nested_dirs()
+        self._log("✅ Step 1 完成: 业务包已解压到 " + str(self.install_dir))
+
+    def _extract_tar_gz(self, pkg):
+        """解压 tar.gz (用 r:* 自动检测格式)"""
+        try:
+            with tarfile.open(pkg, "r:*") as tf:
+                members = tf.getmembers()
+                total_size = sum(m.size for m in members)
+                extracted_size = 0
+                for i, m in enumerate(members):
+                    tf.extract(m, self.install_dir, set_attrs=False)
+                    extracted_size += m.size
+                    if i % 50 == 0 and total_size > 0:
+                        pct = int(extracted_size * 100 / total_size)
+                        mb = extracted_size // 1024 // 1024
+                        total_mb = total_size // 1024 // 1024
+                        self._log(f"  解压进度: {i+1}/{len(members)} 文件, {mb}/{total_mb} MB ({pct}%)")
+        except Exception as e:
+            raise InstallerError("Step 1", f"解压 tar.gz 失败: {e}")
+
+    def _extract_rar(self, pkg):
+        """解压 RAR (王大人 2026-07-02 21:10 拍板)
+        优先级: 1) rarfile 库  2) unrar.exe 命令行  3) 7z.exe 命令行
+        """
+        import subprocess
+        import shutil
+
+        # 1) 试 rarfile 库
+        try:
+            import rarfile
+            self._log("  用 rarfile 库解压")
+            with rarfile.RarFile(pkg) as rf:
+                members = rf.infolist()
+                total = len(members)
+                for i, m in enumerate(members):
+                    rf.extract(m, self.install_dir)
+                    if i % 50 == 0 and total > 0:
+                        pct = int(i * 100 / total)
+                        self._log(f"  解压进度: {i+1}/{total} 文件 ({pct}%)")
+            return
+        except ImportError:
+            self._log("  rarfile 库未装, 试 unrar/7z 命令行")
+        except Exception as e:
+            self._log(f"  rarfile 库失败: {e}, 试 unrar/7z 命令行")
+
+        # 2) 试 unrar.exe / 7z.exe 命令行
+        for cmd_name in ["unrar", "7z", "7za"]:
+            cmd_path = shutil.which(cmd_name)
+            if not cmd_path:
+                continue
+            try:
+                self._log(f"  用 {cmd_path} 命令行解压")
+                if cmd_name == "unrar":
+                    r = subprocess.run(
+                        [cmd_path, "x", "-y", str(pkg), str(self.install_dir) + "\\"],
+                        capture_output=True, text=True, timeout=600
+                    )
+                else:  # 7z
+                    r = subprocess.run(
+                        [cmd_path, "x", "-y", f"-o{self.install_dir}", str(pkg)],
+                        capture_output=True, text=True, timeout=600
+                    )
+                if r.returncode == 0:
+                    return
+                self._log(f"  {cmd_name} 失败: {r.stderr[:200]}")
+            except Exception as e:
+                self._log(f"  {cmd_name} 失败: {e}")
+
+        raise InstallerError(
+            "Step 1",
+            f"解压 RAR 失败, 需要装 rarfile 库 或 unrar.exe!\n\n"
+            f"   方法 1: pip install rarfile\n"
+            f"   方法 2: 安装 WinRAR (自带 unrar.exe)\n"
+            f"   方法 3: 安装 7-Zip (自带 7z.exe)"
+        )
+
+    def _extract_zip(self, pkg):
+        """解压 ZIP"""
+        import zipfile
+        try:
+            with zipfile.ZipFile(pkg) as zf:
+                members = zf.infolist()
+                total = len(members)
+                for i, m in enumerate(members):
+                    zf.extract(m, self.install_dir)
+                    if i % 50 == 0 and total > 0:
+                        pct = int(i * 100 / total)
+                        self._log(f"  解压进度: {i+1}/{total} 文件 ({pct}%)")
+        except Exception as e:
+            raise InstallerError("Step 1", f"解压 ZIP 失败: {e}")
+
+    def _strip_nested_dirs(self):
+        """自动 strip 多余嵌套目录 (王大人 2026-07-02 21:37 拍板)
+        场景: 业务包解压到 D:\ai_inspection\, 但业务包自带 ai_inspection_v2.4.4_full_最终完整版\
+              ai_inspection_v2.4.4_full\ai_inspection\, 多 3 层
+        逻辑: 如果 install_dir 下只有 1 个子目录 (递归), 自动移到 install_dir
+        """
+        try:
+            import shutil
+            while True:
+                items = list(self.install_dir.iterdir())
+                subdirs = [i for i in items if i.is_dir()]
+                files = [i for i in items if i.is_file()]
+                # 条件: 只有 1 个子目录, 没有文件
+                if len(subdirs) == 1 and len(files) == 0:
+                    only_dir = subdirs[0]
+                    self._log(f"  ↪️  strip 多余目录: {only_dir.name}/")
+                    # 移动 only_dir 的所有内容到 install_dir
+                    for item in only_dir.iterdir():
+                        target = self.install_dir / item.name
+                        if target.exists():
+                            if target.is_dir():
+                                shutil.rmtree(target)
+                            else:
+                                target.unlink()
+                        shutil.move(str(item), str(target))
+                    # 删空 only_dir
+                    only_dir.rmdir()
+                else:
+                    break
+            self._log(f"  ✅ strip 完成, install_dir 干净")
+        except Exception as e:
+            self._log(f"  ⚠️ strip 失败 (不阻断): {e}")
+
+    def _copy_source_files(self):
+        """开发模式/EXE 模式: 没有 tar.gz 时, 直接复制源码目录
+        返回复制的文件数 (0 = 全部没找到)
+        """
+        # 多路径找: EXE 模式用 _MEIPASS, 开发模式用 installer/ 上级
+        candidates = [
+            Path(getattr(sys, "_MEIPASS", ".")),  # EXE 模式: 临时目录
+            Path(__file__).resolve().parent.parent,  # 开发模式: installer/ 上级 = ai_inspection/
+            Path(__file__).resolve().parent.parent.parent,  # workspace/ 模式
+        ]
+        items = ["main.py", "config.yaml", ".env.example", "requirements.txt", "src", "tests", "deploy", "ffmpeg", "docs"]
+        copied_count = 0
+        for src_root in candidates:
+            # 跳过不存在的根
+            if not src_root.exists():
+                continue
+            for item in items:
+                src = src_root / item
+                if not src.exists():
+                    continue
+                dst = self.install_dir / item
+                try:
+                    if src.is_dir():
+                        if dst.exists():
+                            shutil.rmtree(dst)
+                        shutil.copytree(src, dst)
+                        self._log(f"  复制目录: {item}/ (从 {src_root})")
+                    else:
+                        shutil.copy2(src, dst)
+                        self._log(f"  复制文件: {item} (从 {src_root})")
+                    copied_count += 1
+                except Exception as e:
+                    self._log(f"  ⚠️ 复制 {item} 失败: {e}")
+            if copied_count > 0:
+                return copied_count  # 找到了, 跳出
+        return copied_count  # 0 = 没找到任何东西
+
+    # ─────────────────────────────────────────
+    # Step 2: 解压 Python 3.12 embeddable
+    # ─────────────────────────────────────────
+    def step_2_extract_python(self):
+        self._emit_progress(20, "[2/8] 安装 Python 3.12 (10MB, 免安装)...")
+        self._log("Step 2: 解压 Python 3.10.2 embeddable (含 pip)...")
+
+        pkg = _find_python_embed()
+        if not pkg:
+            # 警告但 不阻断 — 走系统 Python 兑底 (开发模式)
+            # 王大人 2026-07-02 踩坑: 全新电脑跳过导致 v2.5.8 跑不起来
+            self._log(f"⚠️ Python embeddable 未找到, 走系统 Python 兑底")
+            self._log(f"   预期位置: 1) EXE 旁边的 python-3.10.2-embed-amd64.zip (8MB)")
+            self._log(f"   2) installer/deploy/python-3.10.2-embed-amd64.zip")
+            self._log(f"   后期补装: 从 https://www.python.org/ftp/python/3.10.2/ 下 8MB embed zip")
+            return
+
+        py_dir = self.install_dir / "python"
+        py_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            with zipfile.ZipFile(pkg, "r") as zf:
+                zf.extractall(py_dir)
+        except Exception as e:
+            raise InstallerError("Step 2", f"解压 Python 失败: {e}")
+
+        # 修 .pth 文件, 解除 site 限制 (银柱架构 §1.4 PITFALLS)
+        pth_files = list(py_dir.glob("python*._pth"))
+        for pth in pth_files:
+            try:
+                content = pth.read_text(encoding="utf-8")
+                # 王大人 7/3 17:54 拍板: import site + 加 ..\ 指向业务包根
+                # 王大人 7/3 20:05 拍板: 要匹配 #import site 和 # import site (有/无空格)
+                if re.search(r"^\s*#\s*import\s+site\s*$", content, re.MULTILINE):
+                    content = re.sub(r"^\s*#\s*import\s+site\s*$", "import site", content, flags=re.MULTILINE)
+                if "import site" in content and "..\\" not in content:
+                    # 加 ..\ 让 Python 找业务包根 (src/ python/lib/site-packages)
+                    content = content.rstrip() + "\n..\\\n"
+                # 王大人 7/3 20:05 拍板: import site 默认加小写 lib, 但 Windows NTFS 是大写 Lib
+                # 必须加一行 Lib\site-packages 让 Python 找 cryptography
+                if "import site" in content and "Lib\\site-packages" not in content and "lib\\site-packages" not in content:
+                    content = content.rstrip() + "\nLib\\site-packages\n"
+                pth.write_text(content, encoding="utf-8")
+                self._log(f"  ✅ 解除 {pth.name} 限制 + 加 ..\ 路径 + Lib\site-packages")
+            except Exception as e:
+                self._log(f"  ⚠️ 修改 {pth.name} 失败: {e}")
+
+        self._log("✅ Step 2 完成: Python 3.10.2 embeddable 已安装 (含 pip)")
+
+    # ─────────────────────────────────────────
+    # Step 3: 解压 ffmpeg (从业务包自带, 没有就跳过)
+    # ─────────────────────────────────────────
+    def step_3_extract_ffmpeg(self):
+        self._emit_progress(30, "[3/8] 安装 ffmpeg...")
+        self._log("Step 3: 检查 ffmpeg...")
+
+        ffmpeg_dir = self.install_dir / "ffmpeg"
+        if (ffmpeg_dir / "ffmpeg.exe").exists():
+            self._log("✅ ffmpeg 已在业务包里, 跳过解压")
+            return
+
+        # 业务包自带的 ffmpeg 已经通过 step_1 解出来了
+        if not (ffmpeg_dir / "ffmpeg.exe").exists():
+            # 警告但 不阻断 — 后期可补装 (winget install Gyan.FFmpeg)
+            # 王大人 2026-07-02 14:02 踩坑: 全新电脑跳过导致 v2.5.8 跑不起来
+            self._log(f"⚠️ ffmpeg.exe 未找到, 走系统 PATH 兜底")
+            self._log(f"   预期位置: {ffmpeg_dir / 'ffmpeg.exe'} (业务包自带)")
+            self._log(f"   后期补装: winget install Gyan.FFmpeg")
+            return
+
+    # ─────────────────────────────────────────
+    # Step 4: 写入 config.yaml
+    # ─────────────────────────────────────────
+    def step_4_write_config(self):
+        self._emit_progress(45, "[4/8] 写入 config.yaml (7 字段)...")
+        self._log("Step 4: 写入 config.yaml...")
+
+        site = self.fields["site_name"]
+        biz_token = self.fields["biz_app_token"]
+        biz_table = self.fields["biz_table_id"]
+        # BUG 37 (王大人 2026-07-10 11:50 拍板): 基础表 4 字段从 UI 读
+        # 不再硬编码 FEISHU_BASE_APP_TOKEN / FEISHU_BASE_TABLES
+        # 这样王大人换基础表时, EXE 重装一次就能切到新 base
+        base_token   = self.fields["base_token"]
+        table_units  = self.fields["table_units"]
+        table_points = self.fields["table_points"]
+        table_rules  = self.fields["table_rules"]
+        ptype = self.fields["provider_type"]
+        base_url = self.fields["base_url"]
+        model = self.fields["model"]
+        api_key_env = self.fields["api_key_env"]
+
+        # 严格对齐 v2.5.8 schema
+        cfg = {
+            "feishu": {
+                "app_token": base_token,                       # BUG 37
+                "biz_app_token": biz_token,
+                "app_id_env": "FEISHU_APP_ID",
+                "app_secret_env": "FEISHU_APP_SECRET",
+                "tables": {
+                    "units":   table_units,                    # BUG 37
+                    "points":  table_points,                   # BUG 37
+                    "rules":   table_rules,                    # BUG 37
+                    "records": biz_table,                      # ③
+                    "orders":  FEISHU_BASE_TABLES["orders"],   # 兜底, UI 不收
+                },
+                "http_timeout_sec": 15,
+                "max_retries": 3,
+            },
+            "inspection_unit": f"{site}秩序,{site}环境",       # ①
+            "ai_provider": {
+                "type": ptype,                                  # ⑥
+                "api_key_env": api_key_env,
+                "base_url": base_url,                           # ⑦
+                "model": model,                                 # ⑧
+                "qpm_limit": 60,
+                "max_concurrency": 8,
+                "max_retries": 3,
+                "retry_backoff": [1, 2, 4],
+                "request_timeout_sec": 30,
+            },
+            "screenshot": {
+                "source": "camera",
+                "output_dir": str(self.install_dir / "screenshots"),
+                "quality": 2,
+                "timeout_sec": 10,
+                "max_consecutive_failures": 3,
+                "screenshot_region": None,
+            },
+            "schedule": {
+                "interval_minutes": 10,
+                "cycle_window_sec": 60,
+                "default_point_freq_sec": 300,
+                "min_point_freq_sec": 10,
+            },
+            "notifier": {
+                "enabled": False,
+                "webhook_url_env": "FEISHU_WEBHOOK_URL",
+            },
+            "logging": {
+                "level": "INFO",
+                "file": "logs/app.log",
+                "max_size_mb": 100,
+                "backup_count": 10,
+            },
+        }
+
+        cfg_path = self.install_dir / "config.yaml"
+        # 王大人 7/3 20:55 拍板: 用业务包 config.yaml 模板, 不重写 (避免乱码)
+        # 业务包自带 config.yaml 已经是 UTF-8 编码, 只改 7 个字段
+        template_cfg = self.install_dir / "config.yaml"
+        biz_cfg_in_pkg = _find_business_config_template(self)
+        if biz_cfg_in_pkg and biz_cfg_in_pkg.exists():
+            try:
+                # 读业务包模板, 用 UTF-8 解码
+                content = biz_cfg_in_pkg.read_text(encoding="utf-8")
+                # 只改 7 个字段 (site_name / biz_app_token / records table_id /
+                #               ai_provider.type / base_url / model / api_key_env)
+                # BUG 36a (王大人 2026-07-08 14:20 拍板): 4 个 ai_provider 字段也 patch
+                # BUG 37 (王大人 2026-07-10 11:50 拍板): 基础表 4 字段 (app_token / units/points/rules) 也 patch
+                content = _patch_config_template(
+                    content, site, biz_token, biz_table,
+                    base_token, table_units, table_points, table_rules,
+                    ptype, base_url, model, api_key_env,
+                )
+                cfg_path.write_text(content, encoding="utf-8")
+                self._log(f"  使用业务包 config.yaml 模板 (UTF-8) + patch 11 字段")
+            except Exception as e:
+                self._log(f"  ⚠️ 业务包 config.yaml 模板读失败: {e}, 改用 installer 字段重写")
+                _write_config_fresh(self, cfg_path, site, biz_token, biz_table,
+                                    base_token, table_units, table_points, table_rules,
+                                    ptype, base_url, model, api_key_env)
+        else:
+            self._log(f"  业务包无 config.yaml 模板, 用 installer 字段重写")
+            _write_config_fresh(self, cfg_path, site, biz_token, biz_table,
+                                base_token, table_units, table_points, table_rules,
+                                ptype, base_url, model, api_key_env)
+
+        self._log(f"✅ Step 4 完成: {cfg_path}")
+
+    # ─────────────────────────────────────────
+    # Step 5: 写入 .env (Fernet 加密)
+    # ─────────────────────────────────────────
+    def step_5_write_env(self):
+        self._emit_progress(60, "[5/8] 写入 .env (Fernet 加密密钥)...")
+        self._log("Step 5: 写入 .env (Fernet 加密)...")
+
+        # 生成 Fernet key
+        self.fernet_key = Fernet.generate_key()
+        fernet = Fernet(self.fernet_key)
+
+        # 加密 App Secret 和 API Key
+        app_secret_enc = fernet.encrypt(self.fields["app_secret"].encode()).decode()
+        api_key_env = self.fields["api_key_env"]
+        api_key_enc = fernet.encrypt(self.fields["api_key"].encode()).decode()
+
+        env_path = self.install_dir / ".env"
+        try:
+            with open(env_path, "w", encoding="utf-8") as f:
+                f.write(f"# 飞书凭证 (v{INSTALLER_VERSION} 安装器生成)\n")
+                f.write(f"FEISHU_APP_ID={self.fields['app_id']}\n")
+                f.write(f"FEISHU_APP_SECRET={app_secret_enc}\n")
+                f.write(f"\n# 大模型 API Key ({self.fields['provider_name']}, Fernet 加密)\n")
+                f.write(f"{api_key_env}={api_key_enc}\n")
+                f.write(f"\n# Fernet 主密钥 (删了 = 密钥全丢, 需重装)\n")
+                f.write(f"INSTALL_FERNET_KEY={self.fernet_key.decode()}\n")
+                f.write(f"\n# 安装元信息\n")
+                f.write(f"INSTALLER_VERSION={INSTALLER_VERSION}\n")
+                f.write(f"INSTALLER_TIMESTAMP={datetime.now().isoformat()}\n")
+                f.write(f"INSTALLER_INSTALL_DIR={str(self.install_dir)}\n")
+        except Exception as e:
+            raise InstallerError("Step 5", f"写 .env 失败: {e}")
+
+        # 备份 Fernet key 到独立文件 (防 .env 损坏时能恢复)
+        key_backup = self.install_dir / "config" / "install_key.bin"
+        try:
+            key_backup.parent.mkdir(parents=True, exist_ok=True)
+            key_backup.write_bytes(self.fernet_key)
+        except Exception as e:
+            self._log(f"⚠️ Fernet key 备份失败 (不致命): {e}")
+
+        # 也存一份加密的 api_key.enc (冗余)
+        api_key_enc_path = self.install_dir / "config" / "api_key.enc"
+        try:
+            api_key_enc_path.parent.mkdir(parents=True, exist_ok=True)
+            api_key_enc_path.write_text(api_key_enc, encoding="utf-8")
+        except Exception as e:
+            self._log(f"⚠️ api_key.enc 备份失败: {e}")
+
+        self._log(f"✅ Step 5 完成: {env_path}")
+        self._log(f"   Fernet 密钥: {self.install_dir / 'config' / 'install_key.bin'}")
+
+    # ─────────────────────────────────────────
+    # Step 6: pip install
+    # ─────────────────────────────────────────
+    def step_6_pip_install(self):
+        self._emit_progress(70, "[6/8] pip install -r requirements.txt (1-3 分钟)...")
+        self._log("Step 6: pip install...")
+
+        # 找 python.exe
+        py_exe = self.install_dir / "python" / "python.exe"
+        if not py_exe.exists():
+            # 兜底: 用系统 PATH 里的 python (王大人 7/3 11:45 拍板: 不用 sys.executable, EXE 自己!)
+            import shutil
+            sys_py = shutil.which("python") or shutil.which("python3") or shutil.which("py")
+            if sys_py:
+                py_exe = Path(sys_py)
+                self._log(f"  找到系统 Python (PATH): {py_exe}")
+            else:
+                # 真没 Python, 报错
+                raise InstallerError("Step 6", "找不到 Python! 请先装 Python 3.10+ 或下 python-3.10.2-embed-amd64.zip 放 EXE 旁边")
+
+        req_file = self.install_dir / "requirements.txt"
+        if not req_file.exists():
+            self._log("⚠️ requirements.txt 不存在, 跳过 pip install")
+            return
+
+        # 装 pip (embeddable 缺 pip, 用 get-pip.py)
+        self._ensure_pip(py_exe)
+
+        # 镜像源: 阿里 (王大人 7/3 11:41 测下来稳定) → 清华 → 官方
+        mirrors = [
+            "https://mirrors.aliyun.com/pypi/simple",  # 王大人 7/3 11:41 阿里成功 (10 分钟)
+            "https://pypi.tuna.tsinghua.edu.cn/simple",  # 王大人 7/3 11:39 清华超时 (10 分钟)
+            "https://pypi.org/simple",  # 官方
+        ]
+
+        last_err = None
+        for mirror in mirrors:
+            try:
+                self._log(f"  尝试镜像: {mirror}")
+                cmd = [
+                    str(py_exe), "-m", "pip", "install",
+                    "-r", str(req_file),
+                    "-i", mirror,
+                    "--disable-pip-version-check",
+                    "--no-warn-script-location",
+                ]
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=600,  # 10 分钟超时
+                )
+                if result.returncode == 0:
+                    self._log(f"  ✅ pip install 成功 ({mirror})")
+                    self._log(f"  {result.stdout[-500:]}")  # 末 500 字符
+                    last_err = None
+                    break
+                else:
+                    last_err = result.stderr[-500:]
+                    self._log(f"  ⚠️ 镜像 {mirror} 失败, 切下一个")
+            except subprocess.TimeoutExpired:
+                last_err = f"pip 超时 (>{600}s)"
+                self._log(f"  ⚠️ 镜像 {mirror} 超时, 切下一个")
+            except Exception as e:
+                last_err = str(e)
+                self._log(f"  ⚠️ 镜像 {mirror} 异常: {e}")
+
+        if last_err:
+            # pip 失败不致命, 警告即可 (王大人可能手动 pip install)
+            self._log(f"⚠️ pip install 全部失败, 继续安装. 用户可手动: {py_exe} -m pip install -r requirements.txt")
+            self._log(f"   最后错误: {last_err}")
+
+        self._log("✅ Step 6 完成")
+
+    def _ensure_pip(self, py_exe: Path):
+        """embeddable python 没 pip, 装一个"""
+        try:
+            r = subprocess.run([str(py_exe), "-m", "pip", "--version"], capture_output=True, text=True, timeout=10)
+            if r.returncode == 0:
+                return  # 已有 pip
+        except Exception:
+            pass
+
+        self._log("  embedded python 缺 pip, 装 get-pip.py...")
+        # 优先本地 installer/deploy/get-pip.py, 兜底下载
+        local = Path(__file__).parent / "deploy" / "get-pip.py"
+        if not local.exists():
+            try:
+                import urllib.request
+                self._log("  下载 get-pip.py...")
+                urllib.request.urlretrieve(
+                    "https://bootstrap.pypa.io/get-pip.py",
+                    str(local),
+                )
+            except Exception as e:
+                self._log(f"  ⚠️ 下载 get-pip.py 失败: {e}, 跳过 pip 装")
+                return
+        try:
+            subprocess.run([str(py_exe), str(local)], check=True, timeout=120)
+        except Exception as e:
+            self._log(f"  ⚠️ 装 pip 失败: {e}")
+
+    # ─────────────────────────────────────────
+    # Step 7: 创建桌面快捷方式
+    # ─────────────────────────────────────────
+    def step_7_create_shortcut(self):
+        self._emit_progress(90, "[7/8] 创建桌面快捷方式...")
+        self._log("Step 7: 创建桌面快捷方式...")
+
+        if platform.system() != "Windows":
+            self._log(f"  ⚠️ 非 Windows 平台 ({platform.system()}), 跳过快捷方式")
+            return
+
+        # 王大人 2026-07-03 15:28 拍板: 不用 winshell (PyInstaller --windowed 下 crash)
+        # 改用纯 pywin32 Dispatch + os.path.expanduser("~/Desktop")
+        try:
+            from win32com.client import Dispatch
+        except ImportError:
+            self._log("  ⚠️ pywin32 没装, 跳过快捷方式 (start.bat 已可用)")
+            return
+
+        # 加 try/except, 任何错误不闪退
+        try:
+            desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+            os.makedirs(desktop, exist_ok=True)
+            shortcut_path = os.path.join(desktop, "摄像头智能巡检.lnk")
+            shell = Dispatch("WScript.Shell")
+            shortcut = shell.CreateShortCut(shortcut_path)
+            # 王大人 2026-07-06 13:41 拍板: 快捷方式指向 deploy/service_monitor_web.cmd (Web 监控)
+            # 优先用 AiMonitor 服务 (NSSM, 关掉 cmd 也能用), 如未装 fallback 到 web.cmd
+            monitor_cmd = self.install_dir / "deploy" / "service_monitor_web.cmd"
+            if monitor_cmd.exists():
+                shortcut.Targetpath = str(monitor_cmd)
+                shortcut.WorkingDirectory = str(self.install_dir / "deploy")
+                shortcut.Description = "摄像头智能巡检 v2.5.10 - Web 监控 (http://127.0.0.1:8765)"
+            else:
+                shortcut.Targetpath = str(self.install_dir / "start.bat")
+                shortcut.WorkingDirectory = str(self.install_dir)
+                shortcut.Description = "摄像头智能巡检 v2.5.8 - 双击启动"
+            icon_path = self.install_dir / "assets" / "icon.ico"
+            if icon_path.exists():
+                shortcut.IconLocation = str(icon_path)
+            shortcut.WindowStyle = 7  # Minimized
+            shortcut.save()
+            self._log(f"  ✅ 桌面快捷方式: {shortcut_path}")
+        except Exception as e:
+            # 任何错误都不致命, 不让 EXE 闪退
+            self._log(f"  ⚠️ 创建快捷方式失败: {e}, 不致命, 继续")
+
+        self._log("✅ Step 7 完成")
+
+    # ─────────────────────────────────────────
+    # Step 8: NSSM 注册服务 (可选)
+    # ─────────────────────────────────────────
+    def step_8_register_service(self):
+        if not self.fields.get("register_service"):
+            self._emit_progress(98, "[8/8] 跳过服务注册 (用户未勾选)...")
+            self._log("Step 8: 跳过服务注册 (用户未勾选)")
+            return
+
+        self._emit_progress(95, "[8/8] 注册 Windows 服务...")
+        self._log("Step 8: NSSM 注册 Windows 服务...")
+
+        if platform.system() != "Windows":
+            self._log(f"  ⚠️ 非 Windows 平台, 跳过服务注册")
+            return
+
+        # 延迟导入, 非 Windows 平台不会失败
+        try:
+            from installer_nssm import register_service
+        except ImportError:
+            # 同目录导入
+            sys.path.insert(0, str(Path(__file__).parent))
+            try:
+                from installer_nssm import register_service
+            except ImportError as e:
+                self._log(f"  ⚠️ 找不到 installer_nssm.py: {e}, 跳过")
+                return
+
+        # 王大人 2026-07-03 16:00 拍板: 用 _MEIPASS (PyInstaller 临时目录) 找源
+        # build.py 用 --add-binary=deploy/nssm.exe;. 打到 _MEIPASS/ 根目录
+        meipass = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+        candidates_src = [
+            meipass / "deploy",                           # _MEIPASS/deploy (开发模式)
+            meipass,                                       # _MEIPASS/ (EXE 内置, 根目录)
+            Path(__file__).resolve().parent / "deploy",   # 开发模式: installer/deploy
+        ]
+        deploy_src = None
+        for c in candidates_src:
+            if c.exists() and (c / "nssm.exe").exists():
+                deploy_src = c
+                break
+        if deploy_src is None:
+            deploy_src = candidates_src[0]  # 兜底, 拷的时候找不到就 log
+
+        deploy_dst = self.install_dir / "deploy"
+        deploy_dst.mkdir(parents=True, exist_ok=True)
+
+        # 拷贝 4 个文件, 每个独立 try/except, 失败不中断
+        for name in ["nssm.exe", "installer_nssm.py", "installer_constants.py",
+                     "uninstall.cmd"]:
+            src = deploy_src / name
+            dst = deploy_dst / name
+            try:
+                if src.exists() and not dst.exists():
+                    shutil.copy2(src, dst)
+                    self._log(f"  ✅ 拷贝 {name} → {dst}")
+                elif dst.exists():
+                    self._log(f"  ⏭️  {name} 已存在, 跳过")
+                else:
+                    self._log(f"  ❌ 源文件不存在: {src}")
+            except Exception as e:
+                self._log(f"  ⚠️ 拷贝 {name} 失败: {e}, 继续")
+
+        try:
+            # 跑 NSSM 注册服务
+            register_service(self.install_dir)
+        except Exception as e:
+            # 不致命, 弹警告, 用户可手动跑 (金柱的 installer_nssm.py 优先, 业务包老脚本兜底)
+            self._log(f"  ⚠️ NSSM 服务注册失败: {e}")
+            # 王大人 2026-07-03 15:09 拍板: 优先金柱的 installer_nssm.py (已拷过去)
+            for name in ["installer_nssm.py",
+                         "install_windows_service.ps1", "install_windows_service.cmd",
+                         "install_windows_service", "service_install.cmd"]:
+                fallback = self.install_dir / "deploy" / name
+                if fallback.exists():
+                    break
+            else:
+                fallback = self.install_dir / "deploy" / "installer_nssm.py"
+            self._log(f"     降级: 用户可手动跑 PowerShell 管理员 → {fallback}")
+            self._log(f"     命令: powershell -NoProfile -ExecutionPolicy Bypass -File {fallback}")
+
+        self._log("✅ Step 8 完成")
+
+
+# ── 独立调试入口 ─────────────────────────────
+if __name__ == "__main__":
+    """python -m installer.installer_core 测试用"""
+    import json
+    if len(sys.argv) < 2:
+        print("用法: python -m installer.installer_core '<fields_json>'")
+        sys.exit(1)
+    fields = json.loads(sys.argv[1])
+    inst = Installer(fields)
+    ok, msg = inst.run()
+    print(f"\n{'✅' if ok else '❌'} {msg}")
+    sys.exit(0 if ok else 1)
+
+
+# ─────────────────────────────────────────
+# Step 4 helper: 找业务包 config.yaml 模板
+
+
+# ─────────────────────────────────────────
+# Step 4 helper: 找业务包 config.yaml 模板 (王大人 7/3 20:55)
+# 全局函数, 在 step_4_write_config 中调用
+# ─────────────────────────────────────────
+def _find_business_config_template(installer_self):
+    """找业务包自带的 config.yaml 模板"""
+    p = installer_self.install_dir / "config.yaml"
+    if p.exists():
+        try:
+            content = p.read_text(encoding="utf-8")
+            if "inspection_unit" in content and "ai_provider" in content:
+                return p
+        except Exception:
+            pass
+    if hasattr(sys, "_MEIPASS"):
+        p = Path(sys._MEIPASS) / "config.yaml.template"
+        if p.exists():
+            return p
+    return None
+
+
+def _patch_config_template(content: str, site: str, biz_token: str, biz_table: str,
+                          base_token: str, table_units: str, table_points: str, table_rules: str,
+                          ptype: str, base_url: str, model: str, api_key_env: str) -> str:
+    """用 site / biz_token / biz_table / base_token / table_units / table_points / table_rules
+    / ptype / base_url / model / api_key_env
+    改业务包 config.yaml 模板 (11 个字段)
+    BUG 36a (王大人 2026-07-08 14:20 拍板): 新增 ai_provider 4 个嵌套字段 patch,
+    否则王大人改大模型版本写到 yaml 还是默认 glm-4.6v
+    BUG 37 (王大人 2026-07-10 11:50 拍板): 新增基础表 4 字段 patch (app_token + units/points/rules),
+    否则王大人换 base 后 yaml 里还是默认 base (U7BCbPxHeaA9ZLsnXU9cPVSanag)
+    """
+    import re
+    new_unit = f"{site}秩序,{site}环境"
+    # 王大人 7/6 13:36 拍板: regex 改 ^[ \t]* 允许前导空格 (旧版 ^ 匹不到 '  biz_app_token:')
+    content = re.sub(
+        r"(^[ \t]*inspection_unit:[ \t]*[\"']?)([^\"'\n]+)([\"']?[ \t]*$)",
+        rf"\g<1>{new_unit}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    content = re.sub(
+        r"(^[ \t]*biz_app_token:[ \t]*[\"']?)([^\"'\n]+)([\"']?[ \t]*$)",
+        rf"\g<1>{biz_token}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    content = re.sub(
+        r"(^[ \t]*records:[ \t]*[\"']?)([^\"'\n]+)([\"']?[ \t]*$)",
+        rf"\g<1>{biz_table}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    # BUG 37 (王大人 2026-07-10 11:50 拍板): 基础表 4 字段 patch
+    # - app_token: 用 [^"\']+ (飞书 app_token 是 base64 字符串)
+    # - units/points/rules: 用 tbl[A-Za-z0-9]+ (飞书 table_id 必 tbl 开头, 强锚定避免误改)
+    # ^ + [ \t]* + 字段名: 避免误改 biz_app_token (含 app_token 子串)
+    content = re.sub(
+        r"(^[ \t]*app_token:[ \t]*[\"']?)([^\"'\n]+)([\"']?[ \t]*$)",
+        rf"\g<1>{base_token}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    content = re.sub(
+        r"(^[ \t]*units:[ \t]*[\"']?)(tbl[A-Za-z0-9]+)([\"']?[ \t]*$)",
+        rf"\g<1>{table_units}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    content = re.sub(
+        r"(^[ \t]*points:[ \t]*[\"']?)(tbl[A-Za-z0-9]+)([\"']?[ \t]*$)",
+        rf"\g<1>{table_points}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    content = re.sub(
+        r"(^[ \t]*rules:[ \t]*[\"']?)(tbl[A-Za-z0-9]+)([\"']?[ \t]*$)",
+        rf"\g<1>{table_rules}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    # BUG 36a: 4 个 ai_provider 嵌套字段 (用 unique value pattern 锚定, 避免误改 logging.level 等)
+    content = _patch_ai_provider(content, ptype, base_url, model, api_key_env)
+    return content
+
+
+def _patch_ai_provider(content: str, ptype: str, base_url: str, model: str, api_key_env: str) -> str:
+    """BUG 36a (王大人 2026-07-08 14:20 拍板): patch ai_provider 4 个嵌套字段.
+
+    4 个字段分别用各自的 unique value pattern 锚定, 避免误改 logging.level 等其他 type 字段.
+    - type:         后跟 7 种已知 type 时改 (BUG 38 放宽: zhipu/tongyi/doubao/wenxin/deepseek/openai/custom)
+    - base_url:     后跟 http(s):// 时改
+    - model:        后跟 glm-/deepseek-/gpt-/qwen- 时改
+    - api_key_env:  后跟 ZHIPU_KEY/TONGYI_KEY/WENXIN_KEY/DOUBAO_KEY/OPENAI_KEY/DEEPSEEK_KEY/QWEN_KEY/CUSTOM_KEY 时改
+
+    王大人 2026-07-10 13:52 拍板 (BUG 38): type 限制 7 种, 都靠 BUG 38b custom fallback 跑
+    (原只接 5 种, 错: deepseek/qwen/openai/custom 业务代码不支持, 现通过 fallback 都能跑)
+    """
+    import re
+    # type: 匹配 7 种已知 type (zhipu/tongyi/doubao/wenxin + deepseek/openai/custom)
+    content = re.sub(
+        r"(^[ \t]*type:[ \t]*[\"']?)(zhipu|tongyi|doubao|wenxin|deepseek|openai|custom)([\"']?[ \t]*$)",
+        rf"\g<1>{ptype}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    # base_url: 只匹配 http(s):// 开头 (默认模板唯一)
+    content = re.sub(
+        r"(^[ \t]*base_url:[ \t]*[\"']?)(https?://[^\s\"'\n]+)([\"']?[ \t]*$)",
+        rf"\g<1>{base_url}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    # model: 匹配 glm-/deepseek-/gpt-/qwen- 开头 (case-insensitive, 业务包模板有 GLM-4.6V / glm-4.6v 都接)
+    content = re.sub(
+        r"(^[ \t]*model:[ \t]*[\"']?)([gG][lL][mM]-[a-zA-Z0-9.\-]+|[dD][eE][eE][pP][sS][eE][eE][kK]-[a-zA-Z0-9.\-]+|[gG][pP][tT]-[a-zA-Z0-9.\-]+|[qQ][wW][eE][nN]-[a-zA-Z0-9.\-]+)([\"']?[ \t]*$)",
+        rf"\g<1>{model}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    # api_key_env: 匹配 ZHIPU_KEY/TONGYI_KEY/WENXIN_KEY/DOUBAO_KEY/OPENAI_KEY/DEEPSEEK_KEY/QWEN_KEY/CUSTOM_KEY (含 _数字后缀)
+    # BUG 38 (王大人 7/10 13:52 拍板): 增 TONGYI/WENXIN/DOUBAO/CUSTOM 4 种, 覆盖 6 厂商
+    content = re.sub(
+        r"(^[ \t]*api_key_env:[ \t]*[\"']?)(ZHIPU_KEY(?:_\d+)?|TONGYI_KEY(?:_\d+)?|WENXIN_KEY(?:_\d+)?|DOUBAO_KEY(?:_\d+)?|OPENAI_KEY(?:_\d+)?|DEEPSEEK_KEY(?:_\d+)?|QWEN_KEY(?:_\d+)?|CUSTOM_KEY(?:_\d+)?)([\"']?[ \t]*$)",
+        rf"\g<1>{api_key_env}\g<3>",
+        content,
+        flags=re.MULTILINE,
+    )
+    return content
+
+
+def _write_config_fresh(installer_self, cfg_path, site, biz_token, biz_table,
+                        base_token, table_units, table_points, table_rules,
+                        ptype, base_url, model, api_key_env):
+    """备用: 用 installer 字段重写 config.yaml (尽量不用)
+    BUG 37 (王大人 2026-07-10 11:50 拍板): 基础表 4 字段从 UI 读, 不再硬编码 FEISHU_BASE_*
+    """
+    cfg = {
+        "feishu": {
+            "app_token": base_token,
+            "biz_app_token": biz_token,
+            "app_id_env": "FEISHU_APP_ID",
+            "app_secret_env": "FEISHU_APP_SECRET",
+            "tables": {
+                "units":   table_units,
+                "points":  table_points,
+                "rules":   table_rules,
+                "records": biz_table,
+                "orders":  FEISHU_BASE_TABLES["orders"],  # 兜底, UI 不收
+            },
+            "http_timeout_sec": 15,
+            "max_retries": 3,
+        },
+        "inspection_unit": f"{site}秩序,{site}环境",
+        "ai_provider": {
+            "type": ptype, "api_key_env": api_key_env, "base_url": base_url, "model": model,
+            "qpm_limit": 60, "max_concurrency": 8, "max_retries": 3,
+            "retry_backoff": [1, 2, 4], "request_timeout_sec": 30,
+        },
+        "screenshot": {
+            "source": "camera",
+            "output_dir": str(installer_self.install_dir / "screenshots"),
+            "quality": 2, "timeout_sec": 10,
+            "max_consecutive_failures": 3, "screenshot_region": None,
+        },
+        "schedule": {
+            "interval_minutes": 10, "cycle_window_sec": 60,
+            "default_point_freq_sec": 300, "min_point_freq_sec": 10,
+        },
+        "notifier": {"enabled": False, "webhook_url_env": "FEISHU_WEBHOOK_URL"},
+        "logging": {"level": "INFO", "file": "logs/app.log", "max_size_mb": 100, "backup_count": 10},
+    }
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        f.write("# AI 视频智能巡检系统 - 配置文件 (v" + INSTALLER_VERSION + ")\n")
+        f.write("# ⚠️ 由安装器自动生成, 如需修改请重新运行 EXE\n\n")
+        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False, default_flow_style=False)

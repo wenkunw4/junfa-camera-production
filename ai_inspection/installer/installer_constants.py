@@ -1,0 +1,83 @@
+# -*- coding: utf-8 -*-
+"""
+摄像头智能巡检 v2.5.8 — 安装器常量 (无 PyQt5 依赖)
+=================================================
+角色: 金柱 (全栈开发)
+日期: 2026-07-01
+
+把纯数据 (5 厂商默认值) 抽出来, 让 installer_core.py 和 test_installer.py
+都能 import, 不用装 PyQt5 (PyQt5 80MB+, 沙箱装不上)
+
+铁律:
+  - 银柱架构 §1 + §7 已对齐 5 厂商
+  - 王大人 10:23: DeepSeek 弹窗默认 [No] 切回智谱
+"""
+
+# ── 6 厂商下拉联动默认值 (银柱已对齐 6 厂商, BUG 38 拍板加 custom) ──
+# 王大人 2026-07-10 13:52 拍板: 加 "其他(custom)" 让用户填任意 OpenAI 兼容大模型
+PROVIDER_DEFAULTS = {
+    "智谱":         ("https://open.bigmodel.cn/api/paas/v4/",            "glm-4.6v"),
+    "通义千问":      ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-vl-plus"),
+    "文心":         ("https://qianfan.baidubce.com/v2",                  "ernie-4.5-8k"),
+    "豆包":         ("https://ark.cn-beijing.volces.com/api/v3",         "doubao-1-5-vision-pro-32k-250615"),
+    "DeepSeek":     ("https://api.deepseek.com/v1",                       "deepseek-chat"),  # ⚠️ 无视觉
+    "其他(custom)": ("",                                                  ""),                # BUG 38 新增: 留空, 用户自填
+}
+
+# 厂商 → (type, api_key_env) 映射 (写入 config.yaml 用)
+# 王大人 2026-07-10 13:52 拍板 (BUG 38): 不限 4 厂商, 任何 OpenAI 兼容大模型都能用
+# 原 mapping 中 "通义千问"→"qwen" 是错的 (业务代码 4 种不接 qwen), 改成 "tongyi"
+PROVIDER_TYPE_MAP = {
+    "智谱":         "zhipu",
+    "通义千问":      "tongyi",    # BUG 38 修正 (原 "qwen" → "tongyi")
+    "文心":         "wenxin",    # BUG 38 修正 (原 "ernie" → "wenxin" 业务代码统一)
+    "豆包":         "doubao",
+    "DeepSeek":     "deepseek",  # 业务代码通过 BUG 38b custom fallback 支持
+    "其他(custom)": "custom",    # 新增: 用户自填, 走 custom fallback
+}
+
+PROVIDER_KEY_ENV_MAP = {
+    "智谱":         "ZHIPU_KEY_1",
+    "通义千问":      "TONGYI_KEY_1",  # BUG 38 修正 (原 "QWEN_KEY_1" → "TONGYI_KEY_1")
+    "文心":         "WENXIN_KEY_1",  # BUG 38 修正 (原 "ERNIE_KEY_1" → "WENXIN_KEY_1")
+    "豆包":         "DOUBAO_KEY_1",
+    "DeepSeek":     "DEEPSEEK_KEY_1",
+    "其他(custom)": "CUSTOM_KEY_1",  # 新增: 用户自填
+}
+
+# 哪些厂商支持视觉 (用于警告 + 后端兜底)
+PROVIDER_VISION_SUPPORT = {
+    "智谱":      True,
+    "通义千问":   True,
+    "文心":      True,
+    "豆包":      True,
+    "DeepSeek":  False,  # ⚠️ 无视觉
+}
+
+# v2.5.8 王大人当前用的默认值 (从 .env 读不到时 fallback)
+# 王大人 2026-07-02 11:55 拍板: 改为王大人新飞书应用, 默认填好, Secret 隐藏显示
+DEFAULT_APP_ID      = "<REDACTED_SEE_GITHUB_SECRETS>"   # 王大人新飞书应用 (20 字符, 不是 18)
+DEFAULT_APP_SECRET  = "<REDACTED_SEE_GITHUB_SECRETS>"  # 隐藏显示 (王大人拍板)
+DEFAULT_PROVIDER    = "智谱"
+
+# 业务包下载 URL (王大人 2026-07-02 15:00 拍板)
+# 本地找不到时, EXE 装时自动从 URL 下载
+# 默认填 + 隐藏显示 + 可改 (像 Secret 一样)
+# 基础表配置 (王大人 2026-07-02 15:25 拍板: 加 Tab 4, 方便换 base 表)
+# 默认值取自 20260701 终版 config.yaml
+DEFAULT_BASE_TOKEN = "U7BCbPxHeaA9ZLsnXU9cPVSanag"     # 基础表 app_token (王大人共享, units/points/rules)
+DEFAULT_TABLE_RULES  = "tblu5NVTkmgm8mE7"               # 巡检规则表 id
+DEFAULT_TABLE_POINTS = "tblAy24TaPvMEoNQ"               # 巡检点位表 id
+DEFAULT_TABLE_UNITS  = "tblzcmn03kwGznpY"               # 巡检单位表 id
+
+# ── 业务包下载 URL (王大人 7/2 20:35 拍板, 隐藏可改) ──
+# 隐藏: 不在 UI 显示 URL 字段, 不让用户改
+# 可改: 编辑此常量即可 (源码级可改, 改完重打 EXE)
+# 默认: 王大人服务器 (用 http, 王大人内网可访问)
+# 王大人 2026-07-02 21:20 拍板: 业务包改 .zip 格式
+DEFAULT_BIZ_PKG_URL = "http://47.98.208.142:9901/ai_inspection_20260701_final_full.zip"
+# 备份 URL (主 URL 失败时, 金柱自动试)
+BACKUP_BIZ_PKG_URLS = [
+    # "http://47.98.208.142:9901/ai_inspection_20260701_final_full.tar.gz",  # 王大人服务器
+    # "http://backup-server/...",  # 备份服务器 (王大人有再加)
+]

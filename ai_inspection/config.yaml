@@ -1,0 +1,47 @@
+# AI 视频智能巡检系统 - 配置文件 (v2.5.8)
+# 由安装器自动生成
+
+feishu:
+  app_token: "U7BCbPxHeaA9ZLsnXU9cPVSanag"
+  biz_app_token: "PhyBb8Pbla9rSUsgjfZcqvLqn9t"
+  app_id_env: "FEISHU_APP_ID"
+  app_secret_env: "FEISHU_APP_SECRET"
+  tables:
+    units:   "tblzcmn03kwGznpY"
+    points:  "tblAy24TaPvMEoNQ"
+    rules:   "tblu5NVTkmgm8mE7"
+    records: "tblZG7z1DfMDkOIj"
+    orders:  "tblTZ3tyC1FO9Ly8"
+  http_timeout_sec: 15
+  max_retries: 3
+inspection_unit: "松云雅苑秩序,松云雅苑环境"
+ai_provider:
+  type: zhipu
+  api_key_env: ZHIPU_KEY_1
+  base_url: "https://open.bigmodel.cn/api/paas/v4/"
+  model: "glm-4.6v"
+  qpm_limit: 60
+  max_concurrency: 8
+  max_retries: 3
+  retry_backoff: [1, 2, 4]
+  request_timeout_sec: 30
+screenshot:
+  source: camera
+  output_dir: "D:\\ai_inspection\\screenshots"
+  quality: 2
+  timeout_sec: 10
+  max_consecutive_failures: 3
+  screenshot_region: null
+schedule:
+  interval_minutes: 10
+  cycle_window_sec: 60
+  default_point_freq_sec: 300
+  min_point_freq_sec: 10
+notifier:
+  enabled: false
+  webhook_url_env: FEISHU_WEBHOOK_URL
+logging:
+  level: INFO
+  file: logs/app.log
+  max_size_mb: 100
+  backup_count: 10

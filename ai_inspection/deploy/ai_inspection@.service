@@ -1,0 +1,44 @@
+[Unit]
+Description=AI Video Inspection - Community %i (金柱 v2.4)
+Documentation=https://miaoda.feishu.cn/app/app_4k07knbh62ae2
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ai_inspection
+Group=ai_inspection
+WorkingDirectory=/opt/ai_inspection
+EnvironmentFile=/opt/ai_inspection/.env
+ExecStart=/opt/ai_inspection/.venv/bin/python main.py
+Restart=always
+RestartSec=10
+StartLimitBurst=5
+StartLimitIntervalSec=300
+
+# ─── 资源限制（每进程 1 CPU + 1GB 内存足够）──────────────
+CPUQuota=100%
+MemoryMax=1G
+TasksMax=200
+
+# ─── 日志 ──────────────────────────────────────────────
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai_inspection-%i
+
+# ─── 安全沙箱（v2.4 强化）─────────────────────────────
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/ai_inspection/logs /tmp/ai_inspection
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictNamespaces=true
+RestrictRealtime=true
+
+[Install]
+WantedBy=multi-user.target

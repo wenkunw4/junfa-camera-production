@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual env
+.venv/
+venv/
+env/
+
+# 运行时产物
+logs/*.log
+logs/*.log.*
+screenshots/
+bad_responses/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# 配置文件（保留 config.yaml 样例，忽略真实凭据变体）
+config.local.yaml
+config.prod.yaml
+.env
+.env.local

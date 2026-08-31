@@ -1,0 +1,23 @@
+{
+  "name": "feishu-video-inspection",
+  "version": "0.2.0",
+  "description": "通过飞书多维表格查询、创建和更新视频巡检结果，并上传巡检附件。",
+  "author": {
+    "name": "AI Camera Team"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "视频巡检测试",
+    "shortDescription": "在飞书多维表格中维护视频巡检结果。",
+    "longDescription": "连接飞书自建应用，读取多维表格结构和巡检记录，上传巡检截图附件，并受控地新增或更新视频巡检结果。",
+    "developerName": "AI Camera Team",
+    "category": "Productivity",
+    "capabilities": ["Read", "Write"],
+    "defaultPrompt": [
+      "查看最近的视频巡检结果。",
+      "新增一条带截图的视频巡检结果。",
+      "更新指定巡检记录的复核状态。"
+    ]
+  },
+  "mcpServers": "./.mcp.json"
+}

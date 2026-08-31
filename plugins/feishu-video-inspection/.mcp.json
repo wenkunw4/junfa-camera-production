@@ -1,0 +1,22 @@
+{
+  "mcpServers": {
+    "feishu-video-inspection": {
+      "command": "/bin/sh",
+      "args": [
+        "-c",
+        "ROOT=\"${CLAUDE_PLUGIN_ROOT}\"; [ -x \"$ROOT/bin/feishu-video-inspection\" ] || ROOT=.; exec \"$ROOT/bin/feishu-video-inspection\""
+      ],
+      "cwd": ".",
+      "env_vars": [
+        "FEISHU_APP_ID",
+        "FEISHU_APP_SECRET",
+        "FEISHU_APP_TOKEN",
+        "FEISHU_TABLE_ID",
+        "FEISHU_USER_ID_TYPE",
+        "FEISHU_UPLOAD_ROOT",
+        "FEISHU_API_TIMEOUT_SECONDS",
+        "FEISHU_CONNECTOR_CONFIG"
+      ]
+    }
+  }
+}

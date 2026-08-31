@@ -1,0 +1,74 @@
+# 金柱 v2.4 - config.yaml 模板
+# 部署到不同小区时改 inspection_unit + app_token + api_keys 即可
+
+# ─── 飞书多维表（单 base 架构 — v2.4 保留）──────────────
+# 60+ 小区划分 5-10 个 base：同 base 的多个小区可读同一张点位表，
+# 通过 inspection_unit 字段过滤自己小区的点位
+feishu:
+  app_token: "U_REPLACE_WITH_YOUR_BASE_TOKEN"  # ⭐ 必改：基础表（units/points/rules）
+  biz_app_token: ""  # ⭐ v2.5.0+ 多小区: 业务表（异常记录），留空 = 同 app_token
+                     # 多小区部署时, 每小区改成自己小区的多维表 app_token
+  app_id_env: "FEISHU_APP_ID"
+  app_secret_env: "FEISHU_APP_SECRET"
+  tables:
+    units:   "tbl_UNITS"   # 巡检单位
+    points:  "tbl_POINTS"  # 巡检点位
+    rules:   "tbl_RULES"   # 巡检规则
+    records: "tbl_RECORDS" # 巡检记录
+    orders:  "tbl_ORDERS"  # 工单
+  http_timeout_sec: 15
+  max_retries: 3
+
+# ─── 巡检单位（⭐ 必改：本小区名称）───────────────────
+inspection_unit: "俊启智能物业一分公司"
+
+# ─── 大模型厂商（⭐v2.4 多 KEY 轮询）──────────────────
+# 60+ 小区部署：每小区准备 N 个 KEY（5~10 个），启动时随机选 1 个，
+# 失败时轮询切下个 KEY（429/5xx 触发）。限流器 / 信号量按 KEY 独立。
+# 单 KEY 模式（兼容）：配 api_key_env 而不配 api_keys。
+ai_provider:
+  type: "zhipu"                              # ⭐ zhipu / tongyi / doubao / wenxin
+  # ⭐v2.4 多 KEY 配置（推荐生产环境）
+  api_keys:                                   # 每个 KEY 单独从 env 读
+    - env: "ZHIPU_KEY_1"
+    - env: "ZHIPU_KEY_2"
+    - env: "ZHIPU_KEY_3"
+    - env: "ZHIPU_KEY_4"
+    - env: "ZHIPU_KEY_5"
+  # 兼容单 KEY（不推荐生产）
+  # api_key_env: "AI_API_KEY"
+
+  base_url: "https://open.bigmodel.cn/api/paas/v4"
+  model: "GLM-4.6V"
+  qpm_limit: 60                              # ⭐每 KEY 60/min（限流器按 KEY 独立）
+  max_concurrency: 8                         # ⭐每 KEY 8 并发（信号量按 KEY 独立）
+  max_retries: 3                             # 本 KEY 重试 3 次后切下个 KEY
+  retry_backoff:                             # 指数退避（秒）
+    - 1
+    - 2
+    - 4
+  request_timeout_sec: 30
+
+# ─── 截图配置 ───────────────────────────────────────
+screenshot:
+  source: "camera"                           # camera / rtsp
+  output_dir: "/tmp/ai_inspection/screenshots"
+  quality: 2
+  timeout_sec: 10
+  max_consecutive_failures: 3
+
+# ─── 调度配置 ───────────────────────────────────────
+schedule:
+  interval_minutes: 10
+  cycle_window_sec: 60
+  default_point_freq_sec: 300
+  min_point_freq_sec: 10
+
+# ─── 通知器（v2.4 默认关闭）───────────────────────────
+notifier:
+  enabled: false
+
+# ─── 日志 ───────────────────────────────────────────
+logging:
+  level: "INFO"
+  file: "/opt/ai_inspection/logs/ai_inspection.log"

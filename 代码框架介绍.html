@@ -1,0 +1,1227 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  *{margin:0;padding:0}
+  img,svg,video{display:block;max-width:100%}
+  table{border-collapse:collapse}
+  h1,h2,h3,h4{font-size:inherit;font-weight:inherit}
+  ol,ul{list-style:none}
+  a{color:inherit}
+</style>
+<title>AI 视频智能巡检系统 · 代码框架</title>
+<style>
+  /* ─────────────────────────────────────────────
+     Tokens — light palette complete on bare :root
+     ───────────────────────────────────────────── */
+  :root {
+    --ground:      #ECEEEF;
+    --surface:     #FAFBFB;
+    --surface-2:   #F1F3F4;
+    --ink:         #14181B;
+    --ink-2:       #58626A;
+    --ink-3:       #838D94;
+    --rule:        #D3D9DC;
+    --rule-strong: #B4BDC2;
+    --accent:      #0E6E74;
+    --accent-soft: #DCE9EA;
+    --ok:          #2E7D4F;
+    --warn:        #A96C12;
+    --bad:         #BC3324;
+    --bad-soft:    #F5E2DF;
+
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas,
+            "Liberation Mono", monospace;
+    --sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
+            "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+
+    --measure: 74ch;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --ground:      #101416;
+      --surface:     #171C1F;
+      --surface-2:   #1D2427;
+      --ink:         #E3E8EA;
+      --ink-2:       #9AA5AB;
+      --ink-3:       #6E797F;
+      --rule:        #2A3337;
+      --rule-strong: #3B464B;
+      --accent:      #52BEC3;
+      --accent-soft: #16302F;
+      --ok:          #63B583;
+      --warn:        #D3A055;
+      --bad:         #E0705F;
+      --bad-soft:    #33201D;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --ground:      #101416;
+    --surface:     #171C1F;
+    --surface-2:   #1D2427;
+    --ink:         #E3E8EA;
+    --ink-2:       #9AA5AB;
+    --ink-3:       #6E797F;
+    --rule:        #2A3337;
+    --rule-strong: #3B464B;
+    --accent:      #52BEC3;
+    --accent-soft: #16302F;
+    --ok:          #63B583;
+    --warn:        #D3A055;
+    --bad:         #E0705F;
+    --bad-soft:    #33201D;
+  }
+
+  /* ─────────────────────────────────────────────
+     Base
+     ───────────────────────────────────────────── */
+  body {
+    background: var(--ground);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.75;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .shell {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 0;
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 0 24px 96px;
+  }
+
+  @media (min-width: 1040px) {
+    .shell {
+      grid-template-columns: 208px minmax(0, 1fr);
+      gap: 56px;
+      padding: 0 32px 120px;
+    }
+  }
+
+  /* ── Masthead ─────────────────────────────── */
+  .masthead {
+    grid-column: 1 / -1;
+    padding: 72px 0 40px;
+    border-bottom: 1px solid var(--rule);
+    margin-bottom: 48px;
+  }
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .eyebrow::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--rule);
+    max-width: 180px;
+  }
+  .masthead h1 {
+    font-size: clamp(30px, 5vw, 46px);
+    line-height: 1.18;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    margin: 18px 0 0;
+    text-wrap: balance;
+  }
+  .standfirst {
+    max-width: var(--measure);
+    color: var(--ink-2);
+    font-size: 17px;
+    margin: 18px 0 0;
+  }
+  .meta-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 28px;
+    margin-top: 28px;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: var(--ink-3);
+  }
+  .meta-strip b {
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  /* ── Contents rail ────────────────────────── */
+  .rail { display: none; }
+  @media (min-width: 1040px) {
+    .rail {
+      display: block;
+      position: sticky;
+      top: 32px;
+      align-self: start;
+      max-height: calc(100vh - 64px);
+      overflow-y: auto;
+    }
+  }
+  .rail-title {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    margin-bottom: 14px;
+  }
+  .rail ol {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    counter-reset: rail;
+  }
+  .rail a {
+    display: flex;
+    gap: 10px;
+    padding: 5px 0;
+    font-size: 13.5px;
+    line-height: 1.45;
+    color: var(--ink-2);
+    text-decoration: none;
+    border-bottom: 1px solid transparent;
+  }
+  .rail a::before {
+    counter-increment: rail;
+    content: counter(rail, decimal-leading-zero);
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ink-3);
+    padding-top: 2px;
+  }
+  .rail a:hover { color: var(--accent); }
+  .rail a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 2px;
+  }
+
+  /* ── Main column ──────────────────────────── */
+  main { min-width: 0; }
+
+  section { margin-bottom: 64px; scroll-margin-top: 24px; }
+
+  /* bracket motif — from draw_bboxes() in rtsp_capture.py */
+  .sec-head {
+    position: relative;
+    padding: 14px 0 14px 18px;
+    margin-bottom: 24px;
+  }
+  .sec-head::before,
+  .sec-head::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    width: 11px;
+    height: 11px;
+    border-color: var(--accent);
+    border-style: solid;
+  }
+  .sec-head::before { top: 0; border-width: 1.5px 0 0 1.5px; }
+  .sec-head::after  { bottom: 0; border-width: 0 0 1.5px 1.5px; }
+  .sec-head h2 {
+    font-size: clamp(21px, 2.6vw, 26px);
+    font-weight: 650;
+    letter-spacing: -0.01em;
+    line-height: 1.3;
+    text-wrap: balance;
+  }
+  .sec-head .kicker {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    margin-bottom: 6px;
+  }
+
+  h3 {
+    font-size: 16.5px;
+    font-weight: 650;
+    margin: 32px 0 12px;
+    letter-spacing: -0.005em;
+  }
+
+  p { max-width: var(--measure); margin-bottom: 16px; }
+  p + p { margin-top: -4px; }
+
+  a { color: var(--accent); text-underline-offset: 2px; }
+
+  code, .m {
+    font-family: var(--mono);
+    font-size: 0.875em;
+    background: var(--surface-2);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 0.1em 0.36em;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+
+  ul.plain {
+    max-width: var(--measure);
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  ul.plain > li {
+    padding-left: 18px;
+    position: relative;
+  }
+  ul.plain > li::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0.72em;
+    width: 6px;
+    height: 1.5px;
+    background: var(--rule-strong);
+  }
+
+  /* ── Tables ───────────────────────────────── */
+  .tw {
+    overflow-x: auto;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--surface);
+    margin-bottom: 20px;
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    min-width: 560px;
+    font-size: 14px;
+  }
+  thead th {
+    text-align: left;
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    font-weight: 500;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--rule-strong);
+    white-space: nowrap;
+  }
+  tbody td {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--rule);
+    vertical-align: top;
+    line-height: 1.6;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  td.mono, .num {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.03em;
+    padding: 2px 7px;
+    border-radius: 3px;
+    border: 1px solid;
+    white-space: nowrap;
+  }
+  .pill-live  { color: var(--ok);   border-color: var(--ok);   background: transparent; }
+  .pill-dead  { color: var(--ink-3);border-color: var(--rule-strong); background: transparent; }
+  .pill-risk  { color: var(--bad);  border-color: var(--bad);  background: transparent; }
+  .pill-part  { color: var(--warn); border-color: var(--warn); background: transparent; }
+
+  /* ── Figures ──────────────────────────────── */
+  figure {
+    margin: 28px 0;
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+  .fig-scroll { overflow-x: auto; padding: 26px 22px 6px; }
+  figure svg { display: block; max-width: 100%; height: auto; min-width: 620px; color: var(--ink); }
+  figcaption {
+    padding: 14px 22px 16px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--ink-2);
+    border-top: 1px solid var(--rule);
+    background: var(--surface-2);
+  }
+  figcaption b { color: var(--ink); font-weight: 600; }
+
+  /* ── Callout ──────────────────────────────── */
+  .note {
+    max-width: var(--measure);
+    border-left: 2px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 16px 20px;
+    border-radius: 0 4px 4px 0;
+    margin: 22px 0;
+    font-size: 14.5px;
+    line-height: 1.7;
+  }
+  .note.warn { border-left-color: var(--bad); background: var(--bad-soft); }
+  .note-label {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent);
+    display: block;
+    margin-bottom: 6px;
+  }
+  .note.warn .note-label { color: var(--bad); }
+  .note p { margin: 0; max-width: none; }
+  .note p + p { margin-top: 10px; }
+
+  /* ── Tree ─────────────────────────────────── */
+  .tree {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.95;
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 20px 22px;
+    overflow-x: auto;
+    white-space: pre;
+    color: var(--ink-2);
+    margin-bottom: 20px;
+  }
+  .tree b { color: var(--ink); font-weight: 600; }
+  .tree i { color: var(--ink-3); font-style: normal; }
+  .tree .x { color: var(--bad); }
+
+  footer {
+    grid-column: 1 / -1;
+    border-top: 1px solid var(--rule);
+    padding-top: 24px;
+    margin-top: 24px;
+    font-size: 13px;
+    color: var(--ink-3);
+    max-width: var(--measure);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+  <header class="masthead">
+    <div class="eyebrow">代码框架介绍 · v2.5.35</div>
+    <h1>AI 视频智能巡检系统</h1>
+    <p class="standfirst">
+      一个把摄像头画面交给视觉大模型判读、再把结论写回飞书多维表的 Python 常驻服务。
+      全部业务代码约 5,500 行，部署形态是装在物业监控室 Windows 电脑上的 Windows 服务。
+    </p>
+    <div class="meta-strip">
+      <span><b>业务代码</b> ~5,500 行 / 11 个模块</span>
+      <span><b>测试</b> 322 个</span>
+      <span><b>运行时</b> Python 3.10 + ffmpeg</span>
+      <span><b>数据层</b> 飞书多维表（无自建数据库）</span>
+    </div>
+  </header>
+
+  <nav class="rail" aria-label="目录">
+    <div class="rail-title">目录</div>
+    <ol>
+      <li><a href="#s1">系统在做什么</a></li>
+      <li><a href="#s2">端到端数据流</a></li>
+      <li><a href="#s3">分层与模块清单</a></li>
+      <li><a href="#s4">数据模型：五张表</a></li>
+      <li><a href="#s5">两条执行路径</a></li>
+      <li><a href="#s6">三阶段流水线</a></li>
+      <li><a href="#s7">大模型抽象层</a></li>
+      <li><a href="#s8">配置与部署链路</a></li>
+      <li><a href="#s9">目录导航与死代码</a></li>
+      <li><a href="#s10">建议的阅读顺序</a></li>
+    </ol>
+  </nav>
+
+  <main>
+
+    <!-- ═══════════════════════════════ 1 -->
+    <section id="s1">
+      <div class="sec-head">
+        <div class="kicker">定位</div>
+        <h2>系统在做什么</h2>
+      </div>
+
+      <p>
+        每个小区（“巡检单位”）的监控室放一台 Windows 电脑，跑一个这个进程。它按点位各自的频率反复做四件事：
+        用 ffmpeg 从 RTSP 摄像头拉一帧、把这帧发给视觉大模型问“有没有违规”、拿到结论和框选坐标、
+        把结论连同截图写进飞书多维表。物业人员在飞书里看记录、派工单。
+      </p>
+
+      <h3>三个值得先知道的设计前提</h3>
+      <ul class="plain">
+        <li><b>没有自建数据库。</b>飞书多维表既是配置源（点位、规则、巡检单位），也是结果存储（异常记录、工单）。
+          所有“表结构”都是飞书的字段名，代码里用中文字段名做 key，集中在 <span class="m">feishu_constants.py</span>。</li>
+        <li><b>没有服务端。</b>每个小区一个独立进程，各自直连飞书和大模型。横向扩展靠多装几台机器，
+          所以配置里才会有“多 KEY 池随机选一个”这种为 60+ 小区分摊限流而设计的机制。</li>
+        <li><b>大模型是可替换的。</b>智谱／通义／豆包／文心都走 OpenAI 兼容协议，差异只有
+          <span class="m">base_url</span>、<span class="m">model</span>、API KEY 三项，因此抽象成了一层薄薄的 provider。</li>
+      </ul>
+    </section>
+
+    <!-- ═══════════════════════════════ 2 -->
+    <section id="s2">
+      <div class="sec-head">
+        <div class="kicker">数据流</div>
+        <h2>端到端数据流</h2>
+      </div>
+
+      <p>
+        一次点位巡检的完整链路如下。注意飞书出现在两端：左边作为配置源被读，右边作为结果库被写，
+        而且这两端在多小区部署时是<strong>两个不同的多维表</strong>（见第 4 节）。
+      </p>
+
+      <figure>
+        <div class="fig-scroll">
+          <svg viewBox="0 0 860 300" role="img"
+               aria-label="端到端数据流：飞书基础表提供点位与规则配置，ffmpeg 从 RTSP 摄像头抽取单帧 JPEG，经 base64 送入视觉大模型，模型返回判定状态与框选坐标，最后连同截图写入飞书业务表。">
+            <defs>
+              <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/>
+              </marker>
+              <marker id="ar-a" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#0E6E74"/>
+              </marker>
+            </defs>
+
+            <!-- config source (top) -->
+            <rect x="20" y="20" width="196" height="58" rx="3"
+                  fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.85"/>
+            <text x="118" y="44" text-anchor="middle" font-size="13" fill="currentColor">飞书 · 基础表</text>
+            <text x="118" y="63" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.62"
+                  font-family="ui-monospace, monospace">units / points / rules</text>
+
+            <!-- arrow down into pipeline -->
+            <line x1="118" y1="78" x2="118" y2="128" stroke="#0E6E74" stroke-width="1.4"
+                  marker-end="url(#ar-a)"/>
+            <text x="128" y="107" font-size="11" fill="#0E6E74">读：点位·频率·Prompt</text>
+
+            <!-- main chain -->
+            <rect x="20" y="132" width="196" height="58" rx="3"
+                  fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="118" y="156" text-anchor="middle" font-size="13" fill="currentColor">调度器</text>
+            <text x="118" y="175" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.62"
+                  font-family="ui-monospace, monospace">APScheduler · 每点位一个 job</text>
+
+            <line x1="216" y1="161" x2="268" y2="161" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar)"/>
+
+            <rect x="272" y="132" width="164" height="58" rx="3"
+                  fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="354" y="156" text-anchor="middle" font-size="13" fill="currentColor">ffmpeg 抽帧</text>
+            <text x="354" y="175" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.62"
+                  font-family="ui-monospace, monospace">rtsp_capture.py</text>
+
+            <line x1="436" y1="161" x2="492" y2="161" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar)"/>
+            <text x="464" y="152" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.72">JPEG</text>
+
+            <rect x="496" y="132" width="164" height="58" rx="3"
+                  fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="578" y="156" text-anchor="middle" font-size="13" fill="currentColor">视觉大模型</text>
+            <text x="578" y="175" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.62"
+                  font-family="ui-monospace, monospace">ai_provider/</text>
+
+            <line x1="660" y1="161" x2="716" y2="161" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar)"/>
+            <text x="688" y="152" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.72">状态</text>
+
+            <rect x="720" y="132" width="120" height="58" rx="3"
+                  fill="none" stroke="currentColor" stroke-width="1.2" opacity="0.85"/>
+            <text x="780" y="156" text-anchor="middle" font-size="13" fill="currentColor">飞书 · 业务表</text>
+            <text x="780" y="175" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.62"
+                  font-family="ui-monospace, monospace">records</text>
+
+            <!-- camera feeding ffmpeg -->
+            <rect x="272" y="228" width="164" height="46" rx="3"
+                  fill="none" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.7"/>
+            <text x="354" y="256" text-anchor="middle" font-size="12" fill="currentColor" opacity="0.8">RTSP 摄像头</text>
+            <line x1="354" y1="228" x2="354" y2="196" stroke="currentColor" stroke-width="1.2"
+                  marker-end="url(#ar)" opacity="0.7"/>
+
+            <!-- bbox overlay back into records -->
+            <path d="M 578 190 L 578 250 L 720 250 L 720 196"
+                  fill="none" stroke="currentColor" stroke-width="1.2"
+                  stroke-dasharray="4 3" opacity="0.7" marker-end="url(#ar)"/>
+            <text x="649" y="244" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.72">框选图（违规时替换原图）</text>
+          </svg>
+        </div>
+        <figcaption>
+          <b>图 1 · 一次点位巡检的数据流。</b>
+          实线是主链路，虚线是条件分支。飞书出现在两端且在多小区部署时指向两个不同的多维表 —— 基础表全公司共享只读，业务表各小区独立可写。
+        </figcaption>
+      </figure>
+    </section>
+
+    <!-- ═══════════════════════════════ 3 -->
+    <section id="s3">
+      <div class="sec-head">
+        <div class="kicker">分层</div>
+        <h2>分层与模块清单</h2>
+      </div>
+
+      <p>
+        代码分四层，依赖方向严格自上而下。业务层只依赖抽象接口，不认识具体厂商，也不直接拼 HTTP。
+      </p>
+
+      <div class="tw">
+        <table>
+          <thead>
+            <tr>
+              <th>层</th><th>文件</th><th>行数</th><th>职责</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>入口</td>
+              <td class="mono">main.py</td>
+              <td class="num">637</td>
+              <td>CLI 解析、组件装配（依赖注入）、APScheduler 调度、优雅停机。点位级 job 的注册与热重载重建都在这里。</td>
+            </tr>
+            <tr>
+              <td>业务核心</td>
+              <td class="mono">src/inspector.py</td>
+              <td class="num">1,689</td>
+              <td>编排器。含状态机 <span class="m">InspectionStateMachine</span>、三阶段流水线 <span class="m">_inspect_point_phased</span>、飞书写入原子方法。整个系统的重心。</td>
+            </tr>
+            <tr>
+              <td>适配器</td>
+              <td class="mono">src/feishu_api.py</td>
+              <td class="num">376</td>
+              <td>飞书 CRUD + tenant token 缓存 + 401/429/5xx 重试 + 附件上传。写操作共用一把全局锁。</td>
+            </tr>
+            <tr>
+              <td>适配器</td>
+              <td class="mono">src/feishu_business.py</td>
+              <td class="num">287</td>
+              <td>业务语义封装：按单位查有效点位、按 ID 批量取规则、查历史记录、标记点位无效、算表 revision。</td>
+            </tr>
+            <tr>
+              <td>适配器</td>
+              <td class="mono">src/rtsp_capture.py</td>
+              <td class="num">525</td>
+              <td>截图。camera 模式调 ffmpeg 拉 RTSP 单帧，screenshot 模式用 mss 截桌面（调试用）。另含 <span class="m">draw_bboxes</span> 画框选图。</td>
+            </tr>
+            <tr>
+              <td>抽象层</td>
+              <td class="mono">src/ai_provider/base.py</td>
+              <td class="num">664</td>
+              <td>ABC + 通用实现：多 KEY 池、令牌桶限流、并发信号量、重试与切 KEY、JSON 容错解析。四个厂商子类各约 20 行。</td>
+            </tr>
+            <tr>
+              <td>基础设施</td>
+              <td class="mono">src/config.py</td>
+              <td class="num">428</td>
+              <td>YAML → dataclass，凭证从环境变量注入，启动期强校验。</td>
+            </tr>
+            <tr>
+              <td>基础设施</td>
+              <td class="mono">src/utils.py</td>
+              <td class="num">509</td>
+              <td>异常基类树、日志、时间与频率解析、工作时段判断、退避算法、结构化步骤日志。</td>
+            </tr>
+            <tr>
+              <td>基础设施</td>
+              <td class="mono">src/feishu_constants.py</td>
+              <td class="num">164</td>
+              <td>五张表的中文字段名常量与业务枚举值。</td>
+            </tr>
+            <tr>
+              <td>基础设施</td>
+              <td class="mono">src/rate_limit.py</td>
+              <td class="num">69</td>
+              <td>线程安全令牌桶，供大模型限流使用。</td>
+            </tr>
+            <tr>
+              <td>可选</td>
+              <td class="mono">src/notifier.py</td>
+              <td class="num">119</td>
+              <td>飞书机器人推送。<span class="pill pill-part">默认关闭</span> 且调度模式下从未被调用。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="note-label">关于异常层次</span>
+        <p>
+          <span class="m">utils.py</span> 定义了三棵异常树：<span class="m">FeishuError</span>、<span class="m">ZhipuError</span>（大模型通用，名字沿用了 v1）、
+          <span class="m">RTSPError</span>，各自再分鉴权／限流／超时／服务端子类。这个设计是有意的 ——
+          上层靠异常类型决定“重试、切 KEY、跳过、还是告警”，而不是靠读错误字符串。
+        </p>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════ 4 -->
+    <section id="s4">
+      <div class="sec-head">
+        <div class="kicker">数据模型</div>
+        <h2>数据模型：五张飞书表</h2>
+      </div>
+
+      <p>
+        没有 ORM，没有迁移脚本。“schema”就是飞书里的中文字段名，代码通过
+        <span class="m">FIELDS.F_*</span> 常量引用。五张表分成只读的基础表和可写的业务表两组。
+      </p>
+
+      <div class="tw">
+        <table>
+          <thead>
+            <tr><th>表</th><th>归属</th><th>读/写</th><th>关键字段</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="mono">units<br><span style="opacity:.6">巡检单位</span></td>
+              <td>基础表</td>
+              <td><span class="pill pill-dead">只读</span></td>
+              <td class="mono">单位名称 / 编码 / 状态</td>
+            </tr>
+            <tr>
+              <td class="mono">points<br><span style="opacity:.6">巡检点位</span></td>
+              <td>基础表</td>
+              <td><span class="pill pill-risk">读 + 写状态</span></td>
+              <td class="mono">link（RTSP 地址）/ 频率 / 检测点位 /<br>开始时间 / 工作时长 / 巡检规则 / 状态</td>
+            </tr>
+            <tr>
+              <td class="mono">rules<br><span style="opacity:.6">巡检规则</span></td>
+              <td>基础表</td>
+              <td><span class="pill pill-dead">只读</span></td>
+              <td class="mono">Prompts / 记录方式 / 规则编码 / 场景</td>
+            </tr>
+            <tr>
+              <td class="mono">records<br><span style="opacity:.6">异常记录</span></td>
+              <td>业务表</td>
+              <td><span class="pill pill-live">读写</span></td>
+              <td class="mono">照片 / AI 判定结果 / AI 识别结论 /<br>状态 / 复核员判定结果 / 报警时长</td>
+            </tr>
+            <tr>
+              <td class="mono">orders<br><span style="opacity:.6">工单</span></td>
+              <td>业务表</td>
+              <td><span class="pill pill-dead">程序不写</span></td>
+              <td class="mono">工单编号 / 违规记录 / 工单状态</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>两个 app_token 的分工</h3>
+      <p>
+        多小区架构下，<span class="m">FeishuConfig.get_app_token(table_id)</span> 按表 ID 路由：
+        <span class="m">records</span> 和 <span class="m">orders</span> 走各小区独立的
+        <span class="m">biz_app_token</span>，其余三张走全公司共享的 <span class="m">app_token</span>。
+        缺省时 <span class="m">biz_app_token</span> 回退为 <span class="m">app_token</span>，兼容单小区部署。
+      </p>
+
+      <div class="note warn">
+        <span class="note-label">这里有个跨小区风险</span>
+        <p>
+          <span class="m">points</span> 表虽属共享基础表，却存在一条写路径：
+          某点位连续 3 次截图失败时，<span class="m">mark_point_inactive</span> 会把它的状态改成“无效”。
+          也就是说单个小区的本地摄像头故障会改写全公司共享的主数据，且代码中没有任何路径把它改回“有效”。
+        </p>
+      </div>
+
+      <h3>三个判定状态</h3>
+      <p>
+        大模型被要求返回四种 status 之一，它们贯穿整个系统，也是本文档语义配色的来源：
+        <span class="m">正常</span>、<span class="m">违规</span>、<span class="m">无法判断</span>、<span class="m">无相关图像</span>。
+        设计意图是后两者按“正常”保守处理（<span class="m">BaseAIProvider.treat_as_normal()</span>），
+        但生产路径并未这样做 —— 见下一节。
+      </p>
+    </section>
+
+    <!-- ═══════════════════════════════ 5 -->
+    <section id="s5">
+      <div class="sec-head">
+        <div class="kicker">最重要的一节</div>
+        <h2>两条执行路径</h2>
+      </div>
+
+      <p>
+        <span class="m">inspector.py</span> 里并存着两套完整的业务实现，走哪一套取决于启动方式。
+        这是理解这份代码最关键的一件事：<strong>文档、注释和状态机描述的是路径 A，而生产环境跑的是路径 B。</strong>
+      </p>
+
+      <figure>
+        <div class="fig-scroll">
+          <svg viewBox="0 0 860 292" role="img"
+               aria-label="两条执行路径对比：--once 冒烟路径包含查历史记录和状态机决策两个环节；生产调度路径缺少这两个环节，AI 判图后直接跳到写飞书，因此只会新建记录而不会覆盖或去重。">
+            <defs>
+              <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/>
+              </marker>
+              <marker id="ar2b" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="#BC3324"/>
+              </marker>
+            </defs>
+
+            <!-- Row A -->
+            <text x="20" y="30" font-size="11" fill="currentColor" opacity="0.66"
+                  font-family="ui-monospace, monospace">路径 A ─ --once（仅冒烟测试）</text>
+
+            <rect x="20" y="44" width="136" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="88" y="72" text-anchor="middle" font-size="12.5" fill="currentColor">截图</text>
+
+            <line x1="156" y1="67" x2="186" y2="67" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+
+            <rect x="190" y="44" width="136" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="258" y="72" text-anchor="middle" font-size="12.5" fill="currentColor">AI 判图</text>
+
+            <line x1="326" y1="67" x2="356" y2="67" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+
+            <rect x="360" y="44" width="136" height="46" rx="3" fill="none" stroke="#0E6E74" stroke-width="1.5"/>
+            <text x="428" y="66" text-anchor="middle" font-size="12.5" fill="#0E6E74">查历史记录</text>
+            <text x="428" y="81" text-anchor="middle" font-size="10" fill="#0E6E74" opacity="0.8"
+                  font-family="ui-monospace, monospace">get_latest</text>
+
+            <line x1="496" y1="67" x2="526" y2="67" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+
+            <rect x="530" y="44" width="136" height="46" rx="3" fill="none" stroke="#0E6E74" stroke-width="1.5"/>
+            <text x="598" y="66" text-anchor="middle" font-size="12.5" fill="#0E6E74">状态机决策</text>
+            <text x="598" y="81" text-anchor="middle" font-size="10" fill="#0E6E74" opacity="0.8"
+                  font-family="ui-monospace, monospace">6 个 Action</text>
+
+            <line x1="666" y1="67" x2="696" y2="67" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+
+            <rect x="700" y="44" width="140" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="770" y="66" text-anchor="middle" font-size="12.5" fill="currentColor">写飞书</text>
+            <text x="770" y="81" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.66">新建 / 覆盖 / 不写</text>
+
+            <!-- divider -->
+            <line x1="20" y1="128" x2="840" y2="128" stroke="currentColor" stroke-width="1" opacity="0.22"/>
+
+            <!-- Row B -->
+            <text x="20" y="160" font-size="11" fill="currentColor" opacity="0.66"
+                  font-family="ui-monospace, monospace">路径 B ─ 调度器（生产环境唯一路径）</text>
+
+            <rect x="20" y="174" width="136" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="88" y="202" text-anchor="middle" font-size="12.5" fill="currentColor">截图</text>
+
+            <line x1="156" y1="197" x2="186" y2="197" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar2)"/>
+
+            <rect x="190" y="174" width="136" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="258" y="202" text-anchor="middle" font-size="12.5" fill="currentColor">AI 判图</text>
+
+            <!-- the missing hops, drawn as absence -->
+            <rect x="360" y="174" width="306" height="46" rx="3" fill="none"
+                  stroke="currentColor" stroke-width="1" stroke-dasharray="3 4" opacity="0.28"/>
+            <text x="513" y="202" text-anchor="middle" font-size="11.5" fill="currentColor" opacity="0.42">（这两步不存在）</text>
+
+            <!-- skip arrow -->
+            <path d="M 326 197 L 344 197 M 344 197 L 344 246 L 690 246 L 690 210"
+                  fill="none" stroke="#BC3324" stroke-width="1.6" marker-end="url(#ar2b)"/>
+            <text x="517" y="262" text-anchor="middle" font-size="11.5" fill="#BC3324">inline decide_simple ─ 3 行，不查历史</text>
+
+            <rect x="700" y="174" width="140" height="46" rx="3" fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="770" y="196" text-anchor="middle" font-size="12.5" fill="currentColor">写飞书</text>
+            <text x="770" y="211" text-anchor="middle" font-size="10" fill="#BC3324">只会新建</text>
+          </svg>
+        </div>
+        <figcaption>
+          <b>图 2 · 两条路径的差异就是中间那两跳。</b>
+          路径 A 由 <span class="m">run_cycle</span> → <span class="m">_inspect_point</span> 驱动，只在 <span class="m">--once</span> 下执行；
+          路径 B 由 <span class="m">_inspect_point_phased</span> 驱动，是每次点位调度和启动首巡的唯一入口。
+        </figcaption>
+      </figure>
+
+      <div class="tw">
+        <table>
+          <thead>
+            <tr><th></th><th>路径 A · <span class="m">--once</span></th><th>路径 B · 生产调度</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>入口</td>
+              <td class="mono">run_cycle → _inspect_point</td>
+              <td class="mono">_inspect_point_phased</td>
+            </tr>
+            <tr>
+              <td>谁调用</td>
+              <td>仅 <span class="m">main.py:137</span></td>
+              <td><span class="m">main.py:228</span> 每次点位调度<br><span class="m">main.py:485</span> 启动首巡</td>
+            </tr>
+            <tr>
+              <td>是否查历史</td>
+              <td><span class="pill pill-live">是</span></td>
+              <td><span class="pill pill-risk">否</span></td>
+            </tr>
+            <tr>
+              <td>决策逻辑</td>
+              <td>6 个 Action 的状态机</td>
+              <td>3 行 <span class="m">if/else</span></td>
+            </tr>
+            <tr>
+              <td>违规持续时</td>
+              <td>覆盖并升级为“多次报警”</td>
+              <td><span class="pill pill-risk">每周期新建一条“首次报警”</span></td>
+            </tr>
+            <tr>
+              <td>恢复正常时</td>
+              <td>写“AI 判断恢复正常”</td>
+              <td><span class="pill pill-risk">永不写</span></td>
+            </tr>
+            <tr>
+              <td>“无法判断”</td>
+              <td>按正常处理，不写</td>
+              <td><span class="pill pill-risk">当作违规建告警</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note warn">
+        <span class="note-label">对阅读代码的直接影响</span>
+        <p>
+          <span class="m">InspectionStateMachine</span>、<span class="m">_execute_action</span>、
+          <span class="m">get_latest_record_for_point_rule</span> 以及枚举值
+          <span class="m">UPDATE_ORDER</span> / <span class="m">UPDATE_RECOVERED</span> / <span class="m">CREATE_FOLLOWUP_ALARM</span>
+          在生产中<strong>永不执行</strong>。读代码时不要把它们当成现行业务规则。
+        </p>
+        <p>
+          同时这意味着 <span class="m">--once</span> 冒烟测试验证的是生产不走的逻辑，两者对同一输入会写出不同记录。
+        </p>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════ 6 -->
+    <section id="s6">
+      <div class="sec-head">
+        <div class="kicker">并发模型</div>
+        <h2>三阶段流水线</h2>
+      </div>
+
+      <p>
+        路径 B 的内部是一条三级流水线。设计动机是把三种速率／限流特性不同的外部依赖解耦：
+        RTSP 不限流可以快跑，大模型和飞书都限流必须慢走。三个 worker 各占一级，用队列衔接，
+        <span class="m">None</span> 作为收尾哨兵逐级传递。
+      </p>
+
+      <figure>
+        <div class="fig-scroll">
+          <svg viewBox="0 0 860 236" role="img"
+               aria-label="三阶段流水线：主线程把点位元信息投入截图队列，截图 worker、AI worker、写飞书 worker 各占一级，通过三个队列串联，None 哨兵逐级传递触发收尾，主线程最后 join 三个线程。">
+            <defs>
+              <marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5"
+                      markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor"/>
+              </marker>
+            </defs>
+
+            <!-- main thread -->
+            <rect x="20" y="86" width="112" height="52" rx="3" fill="none" stroke="currentColor" stroke-width="1.2"/>
+            <text x="76" y="108" text-anchor="middle" font-size="12.5" fill="currentColor">主线程</text>
+            <text x="76" y="124" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.65">投料 + join</text>
+
+            <!-- q1 -->
+            <line x1="132" y1="112" x2="168" y2="112" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+            <rect x="172" y="94" width="76" height="36" rx="18" fill="none" stroke="currentColor" stroke-width="1" opacity="0.55"/>
+            <text x="210" y="116" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.75"
+                  font-family="ui-monospace, monospace">q_capture</text>
+
+            <line x1="248" y1="112" x2="284" y2="112" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+
+            <!-- w1 -->
+            <rect x="288" y="86" width="120" height="52" rx="3" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <text x="348" y="108" text-anchor="middle" font-size="12.5" fill="currentColor">截图 worker</text>
+            <text x="348" y="124" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.65">ffmpeg · 单路</text>
+
+            <!-- q2 -->
+            <line x1="408" y1="112" x2="440" y2="112" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+            <rect x="444" y="94" width="60" height="36" rx="18" fill="none" stroke="currentColor" stroke-width="1" opacity="0.55"/>
+            <text x="474" y="116" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.75"
+                  font-family="ui-monospace, monospace">q_ai</text>
+
+            <line x1="504" y1="112" x2="536" y2="112" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+
+            <!-- w2 -->
+            <rect x="540" y="86" width="120" height="52" rx="3" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <text x="600" y="108" text-anchor="middle" font-size="12.5" fill="currentColor">AI worker</text>
+            <text x="600" y="124" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.65">纯判图 · 单路</text>
+
+            <!-- q3 -->
+            <line x1="660" y1="112" x2="688" y2="112" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+            <rect x="692" y="94" width="60" height="36" rx="18" fill="none" stroke="currentColor" stroke-width="1" opacity="0.55"/>
+            <text x="722" y="116" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.75"
+                  font-family="ui-monospace, monospace">q_write</text>
+
+            <line x1="752" y1="112" x2="780" y2="112" stroke="currentColor" stroke-width="1.2" marker-end="url(#ar3)"/>
+
+            <!-- w3 -->
+            <rect x="784" y="86" width="56" height="52" rx="3" fill="none" stroke="currentColor" stroke-width="1.4"/>
+            <text x="812" y="108" text-anchor="middle" font-size="11" fill="currentColor">写飞书</text>
+            <text x="812" y="124" text-anchor="middle" font-size="10" fill="currentColor" opacity="0.65">单路</text>
+
+            <!-- stage labels above -->
+            <text x="348" y="64" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.6">阶段 1 · 不限流</text>
+            <text x="600" y="64" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.6">阶段 2 · 大模型限流</text>
+            <text x="812" y="64" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.6">阶段 3 · 飞书限流</text>
+
+            <!-- sentinel path -->
+            <path d="M 348 138 L 348 178 L 812 178 L 812 142"
+                  fill="none" stroke="currentColor" stroke-width="1"
+                  stroke-dasharray="4 4" opacity="0.55" marker-end="url(#ar3)"/>
+            <text x="580" y="196" text-anchor="middle" font-size="10.5" fill="currentColor" opacity="0.68">
+              None 哨兵逐级传递触发收尾
+            </text>
+          </svg>
+        </div>
+        <figcaption>
+          <b>图 3 · 三阶段流水线（<span class="m">_inspect_point_phased</span>）。</b>
+          滚动执行意味着第一个点位的结果不必等所有点位截完图就能落库。
+          注意每一级都是单线程串行，这是为了不触发飞书和大模型的并发限流。
+        </figcaption>
+      </figure>
+
+      <div class="note">
+        <span class="note-label">一个容易误读的地方</span>
+        <p>
+          流水线的“单路 worker 永不超限流”这个不变量，只在<strong>启动首巡</strong>那一批成立。
+          稳态下调度器是每个点位各调用一次 <span class="m">_inspect_point_phased([point])</span>，
+          于是 N 个点位会产生 N 条各自独立的“单路”流水线，在 50 个 worker 的线程池上并发跑。
+          另外 <span class="m">config.yaml</span> 里的 <span class="m">max_concurrency: 8</span> 只对路径 A 生效。
+        </p>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════ 7 -->
+    <section id="s7">
+      <div class="sec-head">
+        <div class="kicker">可替换性</div>
+        <h2>大模型抽象层</h2>
+      </div>
+
+      <p>
+        <span class="m">src/ai_provider/</span> 是整个代码库里抽象做得最干净的一块。
+        <span class="m">BaseAIProvider</span> 承担全部公共逻辑，四个厂商子类各自只有约 20 行，
+        本质上只是把 <span class="m">base_url</span> 和 <span class="m">model</span> 的默认值填进去。
+      </p>
+
+      <ul class="plain">
+        <li><b>接口。</b><span class="m">analyze(image_bytes, prompt, point_id) → AIResult</span>。
+          <span class="m">AIResult</span> 含 <span class="m">status</span>、<span class="m">reason</span>、
+          <span class="m">raw</span>、<span class="m">bboxes</span> 四个字段。</li>
+        <li><b>多 KEY 池。</b>为 60+ 小区分摊单 KEY 的 QPM 限制而设计：启动时随机选一个 KEY，
+          每个 KEY 有独立的令牌桶和并发信号量，遇 429/5xx 轮询切下一个，全部耗尽抛
+          <span class="m">AllKeysExhaustedError</span>。当前 <span class="m">config.yaml</span> 用的是单 KEY 兼容模式，
+          这套机制实际处于休眠状态。</li>
+        <li><b>JSON 容错。</b><span class="m">_normalize_response</span> 专门修复智谱 thinking 模式的残缺输出
+          （<span class="m">&lt;|begin_of_box|&gt;</span> 泄露、缺开头花括号、缺引号），
+          修不好还有正则兜底 <span class="m">_extract_fields_fallback</span>。这是 BUG 45 的产物。</li>
+        <li><b>厂商兜底。</b>未知 <span class="m">type</span> 直接回落到 <span class="m">BaseAIProvider</span>，
+          于是任何 OpenAI 兼容端点（DeepSeek、Moonshot、Ollama、自建）填对三项配置就能跑。</li>
+      </ul>
+    </section>
+
+    <!-- ═══════════════════════════════ 8 -->
+    <section id="s8">
+      <div class="sec-head">
+        <div class="kicker">交付形态</div>
+        <h2>配置与部署链路</h2>
+      </div>
+
+      <p>
+        这个项目的交付物不是源码包，而是一个 PyQt5 写的 Windows 安装器 exe。
+        它在物业电脑上完成从装 Python 到注册服务的全过程。
+      </p>
+
+      <div class="tw">
+        <table>
+          <thead>
+            <tr><th>阶段</th><th>做什么</th><th>相关文件</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num">1</td>
+              <td>安装器 GUI 收集小区名、飞书 token、大模型 KEY</td>
+              <td class="mono">installer/installer_ui.py</td>
+            </tr>
+            <tr>
+              <td class="num">2</td>
+              <td>装 Python 3.10.2、装依赖、下载业务包 zip 并解压</td>
+              <td class="mono">installer/installer_core.py</td>
+            </tr>
+            <tr>
+              <td class="num">3</td>
+              <td>按收集到的信息生成 <span class="m">config.yaml</span> 与加密的凭证文件</td>
+              <td class="mono">installer_core.py · deploy/set_env.py</td>
+            </tr>
+            <tr>
+              <td class="num">4</td>
+              <td>用 NSSM 注册成 Windows 服务，开机自启</td>
+              <td class="mono">installer/installer_nssm.py</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="note-label">值得注意的自引用</span>
+        <p>
+          安装器里硬编码的业务包下载地址，指向的正是这份源码 zip 自身
+          （<span class="m">DEFAULT_BIZ_PKG_URL</span>，见 <span class="m">installer/installer_constants.py:78</span>）。
+          也就是说源码包里包含着会去下载这个源码包的安装器 —— 更新业务代码的方式是替换服务器上那个 zip，
+          安装器 exe 不必重新构建。
+        </p>
+      </div>
+
+      <h3>运行时配置</h3>
+      <p>
+        <span class="m">config.yaml</span> 由安装器生成，不含任何密钥；密钥走环境变量
+        （<span class="m">FEISHU_APP_ID</span>、<span class="m">FEISHU_APP_SECRET</span>、
+        <span class="m">ZHIPU_KEY_1</span>）。调度相关的三个关键项是
+        <span class="m">default_point_freq_sec</span>（点位无频率字段时的兜底，当前 300 秒）、
+        <span class="m">min_point_freq_sec</span>（防误配下限）、
+        以及点位表里每个点位自己的“频率”字段。
+      </p>
+
+      <h3>热重载机制</h3>
+      <p>
+        一个名为 <span class="m">global_tick</span> 的兜底 job 每
+        <span class="m">max(60, default_point_freq_sec // 2)</span> 秒跑一次，
+        计算点位表和规则表的指纹（字段哈希 + 记录数 + 最大修改时间），
+        指纹变化就清空缓存并重建所有点位 job。这让运营人员改飞书表后无需重启进程。
+      </p>
+    </section>
+
+    <!-- ═══════════════════════════════ 9 -->
+    <section id="s9">
+      <div class="sec-head">
+        <div class="kicker">导航</div>
+        <h2>目录导航与死代码</h2>
+      </div>
+
+      <p>
+        <span class="m">src/</span> 下有大量历史副本，文件名靠数字后缀和“副本”区分。
+        没有 git 历史可以依靠，所以先认清哪些文件是活的：
+      </p>
+
+      <div class="tree"><b>ai_inspection/</b>
+├── <b>main.py</b>                      <i>← 活跃 · 入口</i>
+├── config.yaml                  <i>安装器生成</i>
+├── .env                         <span class="x">含真实密钥</span>
+├── <b>src/</b>
+│   ├── <b>inspector.py</b>             <i>← 活跃 · 1689 行核心</i>
+│   ├── inspector1~4.py          <i>历史副本</i>
+│   ├── inspector - 副本.py       <i>历史副本</i>
+│   ├── <b>feishu_api.py</b>            <i>← 活跃</i>
+│   ├── feishu_api1.py           <i>历史副本</i>
+│   ├── feishu_api.0626.py       <i>历史副本</i>
+│   ├── feishu_api 0629.py       <i>历史副本</i>
+│   ├── <b>feishu_business.py</b>       <i>← 活跃</i>
+│   ├── feishu_business1.py      <i>历史副本</i>
+│   ├── <b>rtsp_capture.py</b>          <i>← 活跃</i>
+│   ├── rtsp_capture - 副本.py    <i>历史副本</i>
+│   └── <b>ai_provider/</b>
+│       ├── <b>base.py</b>              <i>← 活跃 · 664 行</i>
+│       ├── base - 副本.py         <i>历史副本（已落后 3 个特性）</i>
+│       └── zhipu / tongyi / doubao / wenxin.py
+├── <b>tests/</b>                       <i>322 个测试</i>
+├── <b>installer/</b>                   <i>安装器源码（版本落后于线上 exe）</i>
+├── deploy/                      <i>部署脚本 + 一批 deploy_bugNN.cmd</i>
+├── venv/                        <i>Windows 虚拟环境 · 66 MB</i>
+└── ffmpeg/                      <i>内置 ffmpeg.exe · 167 MB</i></div>
+
+      <p>
+        判别方法很简单：<strong>不带任何后缀的那个就是现行版本</strong>。
+        副本文件没有被任何地方 import，但它们和现行文件同名同类，编辑时极容易走错。
+      </p>
+    </section>
+
+    <!-- ═══════════════════════════════ 10 -->
+    <section id="s10">
+      <div class="sec-head">
+        <div class="kicker">上手</div>
+        <h2>建议的阅读顺序</h2>
+      </div>
+
+      <p>直接从 <span class="m">inspector.py</span> 开头读会被 1689 行和大量 BUG 编号注释淹没。按这个顺序更快建立全貌：</p>
+
+      <div class="tw">
+        <table>
+          <thead>
+            <tr><th>顺序</th><th>读什么</th><th>为了搞清</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td class="num">1</td>
+              <td class="mono">src/feishu_constants.py</td>
+              <td>五张表有哪些字段、业务枚举值是什么。这是整个系统的“数据字典”。</td>
+            </tr>
+            <tr>
+              <td class="num">2</td>
+              <td class="mono">src/config.py</td>
+              <td>有哪些可调参数、哪些走环境变量、启动期校验什么。</td>
+            </tr>
+            <tr>
+              <td class="num">3</td>
+              <td class="mono">main.py:413-502</td>
+              <td><span class="m">build_per_point_scheduler</span> —— 调度是怎么建起来的，首巡怎么触发。</td>
+            </tr>
+            <tr>
+              <td class="num">4</td>
+              <td class="mono">src/inspector.py:769-1170</td>
+              <td><span class="m">_inspect_point_phased</span> —— 生产环境真正在跑的那条路径。</td>
+            </tr>
+            <tr>
+              <td class="num">5</td>
+              <td class="mono">src/ai_provider/base.py</td>
+              <td>限流、重试、切 KEY、JSON 容错的完整套路。</td>
+            </tr>
+            <tr>
+              <td class="num">6</td>
+              <td class="mono">src/inspector.py:86-165</td>
+              <td><span class="m">InspectionStateMachine</span> —— <strong>最后</strong>再读，因为它描述的是原本的设计意图而非当前行为。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="note-label">读注释的提示</span>
+        <p>
+          代码里密布形如“BUG 32 修法（王大人 7/7 18:32 拍板）”的注释，它们记录的是<strong>某次修改当时</strong>的意图。
+          由于后续 BUG 编号常常推翻前一个的结论（并发数 5→3→2→1、超时 30s→60s、查历史→不查历史），
+          单条注释不能当作现行行为的依据 —— 以代码为准，注释当史料读。
+        </p>
+      </div>
+    </section>
+
+  </main>
+
+  <footer>
+    基于 <span class="m">ai_inspection_20260701_final_full.zip</span>（内容截至 2026-07-14 17:10，CHANGELOG 版本 v2.5.35）通读整理。
+    结构性缺陷的详细清单见同批次的代码审查结果。
+  </footer>
+
+</div>
+</body>
+</html>

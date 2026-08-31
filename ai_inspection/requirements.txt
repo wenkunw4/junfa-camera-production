@@ -1,0 +1,9 @@
+apscheduler>=3.10.0
+openai>=1.0.0
+requests>=2.31.0
+pyyaml>=6.0
+Pillow>=10.0.0
+mss>=9.0.0            # v2 新增：跨平台截屏（Windows 友好）
+cryptography>=41.0.0  # 王大人 7/3 18:35 拍板: set_env.py Fernet 解密需要
+pytest>=7.4.0         # 开发依赖
+pytest-mock>=3.11.0   # 开发依赖

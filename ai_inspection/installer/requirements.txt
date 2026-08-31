@@ -1,0 +1,38 @@
+# 摄像头智能巡检 v2.5.8 安装器依赖
+# ===================================
+# 角色: 金柱 (全栈开发)
+# 日期: 2026-07-02 (修订)
+#
+# 这些是安装器自身需要的依赖, 跟 v2.5.8 业务依赖 (../requirements.txt) 分离
+# PyInstaller 打包时会打包进去, 运行时不需要再装
+#
+# 验证 Python 3.10.2 兼容 (王大人 2026-07-02 01:21 拍板)
+# 3.10.2 兼容 Win7/8/10/11, 适合老 OS 小区电脑 (3.12 部分老环境装不上)
+#
+# 区分:
+#   installer/requirements.txt  → 安装器自己用 (PyQt5 GUI, Fernet 加密)
+#   ../requirements.txt         → 业务代码用 (v2.5.8 main.py 依赖)
+
+# GUI 框架 (3.10.2 兼容)
+PyQt5==5.15.10
+
+# 加密 (Fernet, 3.10.2 兼容)
+cryptography==42.0.5
+
+# 配置文件读写
+PyYAML==6.0.1
+
+# Windows 集成 (桌面快捷方式 + 服务注册, 仅 Windows)
+pywin32==306; sys_platform == 'win32'
+winshell==0.6; sys_platform == 'win32'
+
+# 打包工具 (3.10.2 兼容)
+pyinstaller==6.3.0
+
+# 压缩 (PyInstaller 用)
+# UPX 是独立二进制, 放在 installer/upx/ 目录
+
+# 开发/测试依赖
+pytest==7.4.4
+pytest-mock==3.12.0
+pytest-qt==4.4.0
