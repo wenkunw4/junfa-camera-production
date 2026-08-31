@@ -369,6 +369,43 @@
   }
   figcaption b { color: var(--ink); font-weight: 600; }
 
+  /* ── Contract cards ───────────────────────── */
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(272px, 1fr));
+    gap: 14px;
+    margin-bottom: 22px;
+  }
+  .card {
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: var(--surface);
+    padding: 18px 20px 20px;
+  }
+  .card .m { white-space: normal; }
+  .card-id {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--accent);
+    word-break: break-word;
+  }
+  .card-title {
+    font-size: 15.5px;
+    font-weight: 650;
+    letter-spacing: -0.005em;
+    margin: 2px 0 12px;
+  }
+  .card dl { display: flex; flex-direction: column; gap: 9px; }
+  .card dt {
+    font-family: var(--mono);
+    font-size: 10.5px;
+    letter-spacing: 0.11em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .card dd { font-size: 13.5px; line-height: 1.62; color: var(--ink-2); margin-top: 2px; }
+  .card dd b { color: var(--ink); font-weight: 600; }
+
   /* ── Callout ──────────────────────────────── */
   .note {
     max-width: var(--measure);
@@ -435,11 +472,11 @@
     <h1>AI 视频智能巡检系统</h1>
     <p class="standfirst">
       一个把摄像头画面交给视觉大模型判读、再把结论写回飞书多维表的 Python 常驻服务。
-      全部业务代码约 5,500 行，部署形态是装在物业监控室 Windows 电脑上的 Windows 服务。
+      全部业务代码 5,606 行（不含历史副本），部署形态是装在物业监控室 Windows 电脑上的 Windows 服务。
     </p>
     <div class="meta-strip">
-      <span><b>业务代码</b> ~5,500 行 / 11 个模块</span>
-      <span><b>测试</b> 322 个</span>
+      <span><b>业务代码</b> 5,606 行 / 11 个模块</span>
+      <span><b>测试</b> 396 个用例 / 30 个文件</span>
       <span><b>运行时</b> Python 3.10 + ffmpeg</span>
       <span><b>数据层</b> 飞书多维表（无自建数据库）</span>
     </div>
@@ -451,11 +488,14 @@
       <li><a href="#s1">系统在做什么</a></li>
       <li><a href="#s2">端到端数据流</a></li>
       <li><a href="#s3">分层与模块清单</a></li>
+      <li><a href="#s3b">核心抽象与替换成本</a></li>
       <li><a href="#s4">数据模型：五张表</a></li>
       <li><a href="#s5">两条执行路径</a></li>
       <li><a href="#s6">三阶段流水线</a></li>
       <li><a href="#s7">大模型抽象层</a></li>
       <li><a href="#s8">配置与部署链路</a></li>
+      <li><a href="#s8b">失败时会发生什么</a></li>
+      <li><a href="#s8c">抽象质量评估</a></li>
       <li><a href="#s9">目录导航与死代码</a></li>
       <li><a href="#s10">建议的阅读顺序</a></li>
     </ol>
@@ -496,7 +536,7 @@
 
       <p>
         一次点位巡检的完整链路如下。注意飞书出现在两端：左边作为配置源被读，右边作为结果库被写，
-        而且这两端在多小区部署时是<strong>两个不同的多维表</strong>（见第 4 节）。
+        而且这两端在多小区部署时是<strong>两个不同的多维表</strong>（见 <a href="#s4">数据模型：五张飞书表</a>）。
       </p>
 
       <figure>
@@ -675,6 +715,99 @@
           <span class="m">utils.py</span> 定义了三棵异常树：<span class="m">FeishuError</span>、<span class="m">ZhipuError</span>（大模型通用，名字沿用了 v1）、
           <span class="m">RTSPError</span>，各自再分鉴权／限流／超时／服务端子类。这个设计是有意的 ——
           上层靠异常类型决定“重试、切 KEY、跳过、还是告警”，而不是靠读错误字符串。
+        </p>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════ 3b -->
+    <section id="s3b">
+      <div class="sec-head">
+        <div class="kicker">抽象边界</div>
+        <h2>核心抽象与替换成本</h2>
+      </div>
+
+      <p>
+        每个抽象都对应一个“会变的东西”。判断一个抽象值不值钱，看的不是它有多优雅，
+        而是 <strong>替换成本</strong> —— 换掉它需要改一行配置、改一处代码，还是改一片调用方。
+      </p>
+
+      <div class="cards">
+
+        <div class="card">
+          <div class="card-id">src/ai_provider/ · AIProvider (ABC)</div>
+          <div class="card-title">大模型厂商</div>
+          <dl>
+            <dt>契约</dt>
+            <dd><span class="m">analyze(image_bytes, prompt, point_id)</span> → <span class="m">AIResult</span></dd>
+            <dt>会变的是</dt>
+            <dd>厂商、模型版本、API KEY</dd>
+            <dt>换掉它要改</dt>
+            <dd><b>config.yaml 三个字段</b>（type / base_url / model）</dd>
+            <dt>真实边界</dt>
+            <dd>抽象画在 <b>OpenAI 兼容协议</b>上，不是画在厂商上。</dd>
+          </dl>
+        </div>
+
+        <div class="card">
+          <div class="card-id">src/rtsp_capture.py · RTSPCapture</div>
+          <div class="card-title">画面来源</div>
+          <dl>
+            <dt>契约</dt>
+            <dd><span class="m">capture_frame(point_id, url, detect_regions)</span> → <span class="m">CaptureResult</span></dd>
+            <dt>会变的是</dt>
+            <dd>摄像头 / 桌面截屏；是否按检测区域裁剪</dd>
+            <dt>换掉它要改</dt>
+            <dd><b>一个字段</b>（<span class="m">screenshot.source</span>），或加一个 CLI 参数</dd>
+            <dt>真实边界</dt>
+            <dd>失败<b>永不向上抛异常</b>，一律折成 <span class="m">CaptureResult(success=False)</span>。
+              调用方不需要 catch 任何采集异常。</dd>
+          </dl>
+        </div>
+
+        <div class="card">
+          <div class="card-id">src/feishu_api.py + feishu_business.py</div>
+          <div class="card-title">持久化</div>
+          <dl>
+            <dt>契约</dt>
+            <dd>CRUD + 附件上传；业务语义查询单独一层</dd>
+            <dt>会变的是</dt>
+            <dd>base 归属、表 ID、字段名</dd>
+            <dt>换掉它要改</dt>
+            <dd>换 base / 换表 <b>改配置</b>；改字段名 <b>只动 feishu_constants.py 一个文件</b></dd>
+            <dt>真实边界</dt>
+            <dd>双 app_token 由 <span class="m">get_app_token(table_id)</span> 按表 ID 路由 ——
+              基础表共享只读，业务表各小区独写。</dd>
+          </dl>
+        </div>
+
+        <div class="card">
+          <div class="card-id">src/inspector.py · InspectionStateMachine</div>
+          <div class="card-title">业务判定</div>
+          <dl>
+            <dt>契约</dt>
+            <dd><span class="m">decide(prev_status, prev_review, ai_status, record_mode)</span> → <span class="m">Action</span></dd>
+            <dt>会变的是</dt>
+            <dd>报警去重与状态升级规则</dd>
+            <dt>换掉它要改</dt>
+            <dd>纯函数、零 IO，<b>全代码库唯一可完整单测的业务逻辑</b></dd>
+            <dt>真实边界</dt>
+            <dd><span class="pill pill-risk">生产路径已绕过</span> 见 <a href="#s5">两条执行路径</a>。它描述的规则现在跑在飞书自动化里。</dd>
+          </dl>
+        </div>
+
+      </div>
+
+      <div class="note">
+        <span class="note-label">一个反直觉的观察</span>
+        <p>
+          <span class="m">ai_provider/</span> 下的四个厂商子类 —— zhipu / tongyi / doubao / wenxin ——
+          <strong>各自只有一段 docstring，零行行为代码</strong>。
+          真正承担抽象的是 <span class="m">BaseAIProvider</span>，而工厂函数里那条
+          “未知 type 回落到 BaseAIProvider” 的兜底分支才是真实的抽象边界。
+        </p>
+        <p>
+          换句话说：<strong>子类是历史遗留，兜底分支才是设计。</strong>
+          这四个文件可以全部删掉而不损失任何能力。
         </p>
       </div>
     </section>
@@ -1010,6 +1143,31 @@
           另外 <span class="m">config.yaml</span> 里的 <span class="m">max_concurrency: 8</span> 只对路径 A 生效。
         </p>
       </div>
+
+      <h3>为什么是流水线：三代并发模型</h3>
+
+      <p>
+        这个系统的并发形态不是由 CPU 决定的，而是由两个外部服务的限流反向定义的。
+        它换过三次形态，每次都是被线上事故推着走：
+      </p>
+
+      <ul class="plain">
+        <li><b>第一代 · 按点位全并发。</b><span class="m">ThreadPoolExecutor</span> 一次投所有点位，
+          结果大模型和飞书双双限流。</li>
+        <li><b>第二代 · 压并发。</b>并发数一路降到 2，限流是不触发了，
+          但 14 个点位要跑约 210 秒，而且<strong>第一条记录要等到整批结束</strong>，工单严重滞后。</li>
+        <li><b>第三代 · 按阶段切分。</b>不再按“点位”分并发，改按“资源”分：
+          截图、AI、写飞书各占一路 worker，用队列衔接、滚动重叠。
+          总耗时约 50 秒与第二代持平，但<strong>第一条记录约 8 秒就落库</strong>。</li>
+      </ul>
+
+      <div class="note">
+        <span class="note-label">可迁移的结论</span>
+        <p>
+          当并发上限由<strong>下游</strong>而不是自身决定时，正确的切分维度是<strong>资源</strong>，不是任务。
+          按任务切分只能在“慢”和“被限流”之间二选一；按资源切分才能同时拿到吞吐和时效。
+        </p>
+      </div>
     </section>
 
     <!-- ═══════════════════════════════ 7 -->
@@ -1110,6 +1268,121 @@
         计算点位表和规则表的指纹（字段哈希 + 记录数 + 最大修改时间），
         指纹变化就清空缓存并重建所有点位 job。这让运营人员改飞书表后无需重启进程。
       </p>
+    </section>
+
+    <!-- ═══════════════════════════════ 8b -->
+    <section id="s8b">
+      <div class="sec-head">
+        <div class="kicker">韧性</div>
+        <h2>失败时会发生什么</h2>
+      </div>
+
+      <p>
+        系统跑在 60 多个无人值守的小区机房里，没人看日志。所有容错设计都围绕一句话：
+        <strong>任何单点失败都不能让进程死，也不能让别的点位受牵连。</strong>
+      </p>
+
+      <div class="tw">
+        <table>
+          <thead>
+            <tr><th>失败</th><th>第一反应</th><th>兜底</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>摄像头离线</td><td>ffmpeg 超时中断，累计连续失败次数</td>
+                <td>超阈值 → 把点位状态改成“无效”，停止浪费配额</td></tr>
+            <tr><td>大模型限流</td><td>令牌桶 + 信号量 + 指数退避</td>
+                <td>本 KEY 重试耗尽 → 轮询切下一个 KEY</td></tr>
+            <tr><td>模型输出残缺 JSON</td><td>先规整：剥内部标记、补缺失括号</td>
+                <td>仍失败 → 正则抠字段 → 再失败按“正常”处理并留样本</td></tr>
+            <tr><td>飞书限流 / 5xx</td><td>按 <span class="m">Retry-After</span> 退避，业务码分类重试</td>
+                <td>写入 worker 单路串行，本身不制造并发压力</td></tr>
+            <tr><td>飞书 token 过期</td><td>缓存 + 提前 5 分钟刷新；401 强制刷新一次</td>
+                <td>启动期预热失败 → 直接退出，不带病运行</td></tr>
+            <tr><td>历史查询超时</td><td>精确 filter + 倒序取 1 条 + 5 分钟缓存</td>
+                <td>filter 失败 → 降级全表扫描，宁可慢不可丢</td></tr>
+            <tr><td>调度重建撞车</td><td>全局锁保护整个重建过程</td>
+                <td>增量增删 job，不用 <span class="m">remove_all_jobs()</span></td></tr>
+            <tr><td>单点位异常</td><td>每个阶段 worker 内 try/except 隔离</td>
+                <td>计入失败数，流水线继续跑其余点位</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="note-label">贯穿始终的一个模式</span>
+        <p>
+          <strong>“精确路径 + 降级路径”成对出现。</strong>
+          快的那条走 filter、走缓存、走单条查询；慢的那条走全表扫描。
+          慢路径存在的唯一理由是<strong>宁可慢，不可丢</strong> ——
+          这也是为什么代码里到处能看到看似冗余的 fallback 分支。
+        </p>
+      </div>
+    </section>
+
+    <!-- ═══════════════════════════════ 8c -->
+    <section id="s8c">
+      <div class="sec-head">
+        <div class="kicker">评估</div>
+        <h2>抽象质量评估</h2>
+      </div>
+
+      <p>
+        按“这个抽象在被真实需求推动时，撑住了还是漏了”来分档。
+      </p>
+
+      <div class="tw">
+        <table>
+          <thead>
+            <tr><th>判定</th><th>对象</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="pill pill-live">撑住了</span></td>
+              <td>大模型适配层</td>
+              <td>抽象画在协议而非厂商上，于是“换任意厂商”变成改三行配置。多 KEY 池是被 60+ 进程争抢配额这个真实压力逼出来的，接口没有因此变形。</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-live">撑住了</span></td>
+              <td>采集适配层 + 异常层级</td>
+              <td><span class="m">CaptureResult</span> 把“拿到了 / 没拿到 + 为什么”压成一个值；异常按可重试性而非按模块分类，让重试策略能写在一个地方。低调但正确。</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-part">漏了</span></td>
+              <td>业务判定层</td>
+              <td>状态机在性能压力下被绕过，却没有被删除或标注。代码里有两套语义、测试覆盖的是不跑的那套、真实去重逻辑在飞书自动化里而代码库对此毫无记录。抽象没失效，是<strong>失去了权威性</strong>。</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-part">漏了</span></td>
+              <td>配置层的边界</td>
+              <td><span class="m">AppConfig</span> 只在启动时构造一次、之后不可变；但系统实际需要的是热重载。这个能力被塞进了编排层的缓存失效逻辑里，配置层对此一无所知。要让大模型配置也从多维表读，就会撞上这条边界。</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-risk">缺失</span></td>
+              <td>可观测性</td>
+              <td>有结构化日志和调用统计（成功率、平均延迟、限流次数、当前 KEY），但只落在本地文件里。60+ 个无人值守节点没有任何汇总视图 —— “哪个小区停了”只能靠人去翻多维表有没有新记录。</td>
+            </tr>
+            <tr>
+              <td><span class="pill pill-risk">缺失</span></td>
+              <td>代码库卫生</td>
+              <td><span class="m">src/</span> 下并存十个历史副本（见 <a href="#s9">目录导航与死代码</a>），与主文件共享大段相同代码。任何跨文件改动都会在这里留下不一致。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="note-label">一句话总结</span>
+        <p>
+          这是一套<strong>被真实生产事故反复捶打出来的系统</strong> ——
+          三代并发模型、多层降级路径，每一处限流参数背后都有一次线上故障。
+          它的适配层抽象很干净，业务层抽象则在性能压力下让位给了外部平台。
+        </p>
+        <p>
+          排优先级的话：<strong>先让代码说真话</strong>（删副本、把状态机的实际地位标注清楚或彻底移除），
+          再补可观测性，最后才是加动态配置。
+          在一个说不清哪条路径在跑的代码库里增加动态配置，只会让排障更难。
+        </p>
+      </div>
     </section>
 
     <!-- ═══════════════════════════════ 9 -->
