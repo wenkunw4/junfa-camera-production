@@ -48,8 +48,11 @@ from cryptography.fernet import Fernet
 
 try:
     from installer_constants import DEFAULT_TABLE_MODELS as _DEFAULT_TABLE_MODELS
+    from installer_constants import BIZ_PKG_NAMES
 except ImportError:      # 极端情况下常量模块不可用时不阻断安装，特性自动关闭
     _DEFAULT_TABLE_MODELS = ""
+    BIZ_PKG_NAMES = ("ai_inspection_business.tar.gz",
+                     "ai_inspection_20260701_final_full.tar.gz")
 
 # ── 银柱架构文档定的硬编码值 ─────────────────
 # 飞书基础表 (王大人共享, 不变)
@@ -69,18 +72,30 @@ INSTALLER_VERSION = "2.5.8"
 
 # 业务包路径 (开发模式: 相对 installer/ 上两级找; 打包模式: 在 _MEIPASS/ai_inspection)
 def _find_business_package():
-    """找业务包 tar.gz: 优先 _MEIPASS 打包资源, 兜底 ../releases/"""
-    candidates = [
-        # PyInstaller --add-data 路径
-        Path(getattr(sys, "_MEIPASS", ".")) / "ai_inspection" / "ai_inspection_20260701_final_full.tar.gz",
-        Path(getattr(sys, "_MEIPASS", ".")) / "ai_inspection_20260701_final_full.tar.gz",
-        # 开发模式: installer/ 上一级是 ai_inspection/, 上一级的上一级是 workspace/
-        Path(__file__).resolve().parent.parent.parent / "releases" / "ai_inspection" / "ai_inspection_20260701_final_full.tar.gz",
-        Path(__file__).resolve().parent.parent / "ai_inspection_20260701_final_full.tar.gz",
+    """找业务包 tar.gz
+
+    查找顺序 = 目录 × 文件名。目录优先级：
+      1. _MEIPASS（EXE 内置 —— 离线全包形态，build.py --offline 打进来的）
+      2. EXE / 脚本旁边（现场手动拷贝）
+      3. 开发模式的 releases/ 目录
+
+    ⭐ 内置命中这一级，意味着离线安装**完全不会尝试 URL 下载**。
+       这很重要：URL 超时是 300 秒，断网现场会让安装看起来像卡死。
+    """
+    meipass = Path(getattr(sys, "_MEIPASS", "."))
+    here = Path(__file__).resolve().parent          # installer/
+    dirs = [
+        meipass / "ai_inspection",
+        meipass,
+        Path.cwd(),
+        here.parent.parent / "releases" / "ai_inspection",
+        here.parent,
     ]
-    for p in candidates:
-        if p.exists():
-            return p
+    for d in dirs:
+        for name in BIZ_PKG_NAMES:
+            p = d / name
+            if p.exists():
+                return p
     return None
 
 
@@ -842,6 +857,28 @@ class Installer(QObject):
         # 装 pip (embeddable 缺 pip, 用 get-pip.py)
         self._ensure_pip(py_exe)
 
+        # ⭐ 离线优先：EXE 内置 wheels 时走 --no-index，完全不联网。
+        # 这是"完全离线部署"的最后一块 —— 其余步骤都已可离线，只有 pip
+        # 还在连 PyPI 镜像。内置 wheels 约 18MB（win_amd64/cp310，34 个包）。
+        wheels = self._find_wheels_dir()
+        if wheels:
+            self._log(f"  用内置 wheels 离线安装: {wheels}")
+            cmd = [
+                str(py_exe), "-m", "pip", "install",
+                "--no-index", f"--find-links={wheels}",
+                "-r", str(req_file),
+                "--disable-pip-version-check", "--no-warn-script-location",
+            ]
+            try:
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+                if result.returncode == 0:
+                    self._log("  ✅ pip install 成功 (离线 wheels)")
+                    self._log(f"✅ Step 6 完成")
+                    return
+                self._log(f"  ⚠️ 离线安装失败, 回落在线镜像: {result.stderr[-300:]}")
+            except subprocess.TimeoutExpired:
+                self._log("  ⚠️ 离线安装超时, 回落在线镜像")
+
         # 镜像源: 阿里 (王大人 7/3 11:41 测下来稳定) → 清华 → 官方
         mirrors = [
             "https://mirrors.aliyun.com/pypi/simple",  # 王大人 7/3 11:41 阿里成功 (10 分钟)
@@ -888,6 +925,16 @@ class Installer(QObject):
 
         self._log("✅ Step 6 完成")
 
+    @staticmethod
+    def _find_wheels_dir():
+        """找内置的离线 wheels 目录；没有返回 None（回落在线镜像）"""
+        meipass = Path(getattr(sys, "_MEIPASS", "."))
+        here = Path(__file__).resolve().parent
+        for d in (meipass / "wheels", Path.cwd() / "wheels", here / "wheels"):
+            if d.is_dir() and any(d.glob("*.whl")):
+                return d
+        return None
+
     def _ensure_pip(self, py_exe: Path):
         """embeddable python 没 pip, 装一个"""
         try:
@@ -898,9 +945,19 @@ class Installer(QObject):
             pass
 
         self._log("  embedded python 缺 pip, 装 get-pip.py...")
-        # 优先本地 installer/deploy/get-pip.py, 兜底下载
-        local = Path(__file__).parent / "deploy" / "get-pip.py"
-        if not local.exists():
+        # 先找内置副本（离线全包）；找不到再下载到**安装目录**而不是 _MEIPASS
+        # —— _MEIPASS 是 PyInstaller 的临时解包目录，往里写没有意义且可能只读。
+        meipass = Path(getattr(sys, "_MEIPASS", "."))
+        local = None
+        for cand in (meipass / "deploy" / "get-pip.py",
+                     meipass / "get-pip.py",
+                     Path(__file__).parent / "deploy" / "get-pip.py"):
+            if cand.exists():
+                local = cand
+                self._log(f"  用内置 get-pip.py: {cand}")
+                break
+        if local is None:
+            local = self.install_dir / "get-pip.py"
             try:
                 import urllib.request
                 self._log("  下载 get-pip.py...")

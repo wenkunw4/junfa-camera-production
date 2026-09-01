@@ -100,6 +100,19 @@ DEFAULT_TABLE_UNITS  = "tblzcmn03kwGznpY"               # 巡检单位表 id
 # 是否已配置模型。留空 = 关闭远端配置（config.yaml 的 tables.models 也会留空）。
 DEFAULT_TABLE_MODELS = "tblsq0qKGr9gh2Iu"
 
+
+# ── 业务包 ─────────────────────────────────────────────
+# 业务包 = 装到目标机器上的应用本体 (main.py / src / config.yaml / deploy / ...)。
+# EXE 只是安装向导，两者分开发布。
+#
+# 文件名按顺序尝试：新名在前，老名兜底（老 EXE 打的包仍能被认出来）。
+# WHY 提成常量：之前硬编码成 ..._20260701_final_full.tar.gz，每发一版都要改代码。
+BIZ_PKG_NAME = "ai_inspection_business.tar.gz"
+BIZ_PKG_NAMES = (
+    BIZ_PKG_NAME,
+    "ai_inspection_20260701_final_full.tar.gz",   # 兼容 v2.5 及更早
+)
+
 # ── 业务包下载 URL (王大人 7/2 20:35 拍板, 隐藏可改) ──
 # 隐藏: 不在 UI 显示 URL 字段, 不让用户改
 # 可改: 编辑此常量即可 (源码级可改, 改完重打 EXE)

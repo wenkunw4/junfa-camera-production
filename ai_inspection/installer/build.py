@@ -28,6 +28,8 @@ PyInstaller 打包脚本
   dist/installer_ui.exe (单文件, ~30MB, UPX 压后 ~20MB)
 """
 
+from __future__ import annotations
+
 import os
 import sys
 import shutil
@@ -71,7 +73,90 @@ def write_secrets() -> bool:
     return True
 
 
-def build(debug: bool = False, onedir: bool = False):
+# ── 离线全包资产 ────────────────────────────────────
+#
+# 两种发布形态共用同一份代码，只差一个 --offline 开关：
+#   offline : 业务包 + wheels + ffmpeg 全部塞进 EXE → U 盘拷过去双击即装
+#   默认    : 只打安装器 → EXE 小，业务包走 URL 下载
+#
+# 离线形态下 installer_core 的三级取包会在**第一级**命中内置业务包，
+# 完全不尝试 URL —— 这点很关键，URL 超时 300 秒，断网现场会像卡死。
+
+#: 业务包里要带的东西（tests/docs 不进生产包）
+_BIZ_ITEMS = ["main.py", "config.yaml", "requirements.txt", "src", "deploy", "ffmpeg"]
+
+#: 绝不能进包的东西
+_BIZ_EXCLUDE_NAMES = {
+    ".env", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
+    "venv", ".venv", "logs", "screenshots", "bad_responses",
+    "ffprobe.exe",          # 83MB，代码里从未调用过
+    "_secrets.py",
+}
+#: 历史副本（src/ 下并存的旧版本，见 代码框架介绍.html）
+_BIZ_EXCLUDE_PATTERNS = ("- 副本", "副本.py", ".0626.", " 0629", "inspector1.py",
+                         "inspector2.py", "inspector3.py", "inspector4.py",
+                         "feishu_api1.py", "feishu_business1.py")
+
+
+def _skip(path: Path) -> bool:
+    if path.name in _BIZ_EXCLUDE_NAMES:
+        return True
+    return any(pat in path.name for pat in _BIZ_EXCLUDE_PATTERNS)
+
+
+def make_business_tarball(dest: Path) -> Path:
+    """把业务代码打成 tar.gz（EXE 内置用）"""
+    import tarfile
+    from installer_constants import BIZ_PKG_NAME
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / BIZ_PKG_NAME
+    if out.exists():
+        out.unlink()
+    n = 0
+    with tarfile.open(out, "w:gz") as tf:
+        for item in _BIZ_ITEMS:
+            src = PROJECT_ROOT / item
+            if not src.exists():
+                print(f"  ⚠️ 业务包缺少 {item}")
+                continue
+            if src.is_file():
+                tf.add(src, arcname=item)
+                n += 1
+                continue
+            for f in sorted(src.rglob("*")):
+                if f.is_dir() or _skip(f) or any(_skip(p) for p in f.relative_to(PROJECT_ROOT).parents if p.name):
+                    continue
+                tf.add(f, arcname=str(f.relative_to(PROJECT_ROOT)))
+                n += 1
+    print(f"  ✅ 业务包: {out.name} ({out.stat().st_size / 1024 / 1024:.1f} MB, {n} 个文件)")
+    return out
+
+
+def download_wheels(dest: Path) -> Path | None:
+    """为目标机器（Windows / CPython 3.10）预下载依赖 wheel
+
+    注意用的是 --platform win_amd64 --python-version 310，所以在 macOS /
+    Linux 的构建机上也能准备 Windows 的 wheel。
+    """
+    dest.mkdir(parents=True, exist_ok=True)
+    if any(dest.glob("*.whl")):
+        print(f"  ✅ wheels 已存在: {dest}")
+        return dest
+    req = PROJECT_ROOT / "requirements.txt"
+    cmd = [sys.executable, "-m", "pip", "download", "-d", str(dest), "-r", str(req),
+           "--platform", "win_amd64", "--python-version", "310",
+           "--only-binary=:all:"]
+    print("  ⬇️  下载 win_amd64/cp310 wheels…")
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        print(f"  ⚠️ wheels 下载失败，离线安装将回落在线镜像:\n{r.stderr[-400:]}")
+        return None
+    total = sum(f.stat().st_size for f in dest.glob("*.whl")) / 1024 / 1024
+    print(f"  ✅ wheels: {len(list(dest.glob('*.whl')))} 个, {total:.1f} MB")
+    return dest
+
+
+def build(debug: bool = False, onedir: bool = False, offline: bool = False):
     """跑 PyInstaller 打包"""
     # 1. 检查依赖
     print("=" * 60)
@@ -85,6 +170,14 @@ def build(debug: bool = False, onedir: bool = False):
         sys.exit(1)
 
     write_secrets()
+
+    if offline:
+        print()
+        print("=" * 60)
+        print("Step 1.5/5: 准备离线全包资产...")
+        print("=" * 60)
+        make_business_tarball(HERE / "_offline")
+        download_wheels(HERE / "_offline" / "wheels")
 
     for mod in ["PyQt5", "cryptography"]:
         try:
@@ -101,15 +194,34 @@ def build(debug: bool = False, onedir: bool = False):
 
     add_data = []
 
-    # 业务包 (add-data 用 src:dst 格式, Windows 是分号, Linux 是冒号)
+    # add-data 用 src:dst 格式, Windows 是分号, Linux 是冒号
     sep = ";" if os.name == "nt" else ":"
-    business_pkg_dir = PROJECT_ROOT / "releases" / "ai_inspection" / "20260701_final"
-    if business_pkg_dir.exists():
-        add_data.append(f"{business_pkg_dir}{sep}ai_inspection_20260701_final")
-        print(f"  ✅ 业务包: {business_pkg_dir}")
+
+    # 业务包：必须落到 _MEIPASS/ai_inspection/ 下，与 installer_core
+    # _find_business_package() 的第一个候选目录对齐（此前两边路径对不上，
+    # 内置这条路一直是断的）。
+    from installer_constants import BIZ_PKG_NAME
+    biz_pkg = HERE / "_offline" / BIZ_PKG_NAME
+    if biz_pkg.exists():
+        add_data.append(f"{biz_pkg}{sep}ai_inspection")
+        print(f"  ✅ 内置业务包: {biz_pkg.name} "
+              f"({biz_pkg.stat().st_size / 1024 / 1024:.1f} MB)")
     else:
-        print(f"  ⚠️ 业务包目录不存在: {business_pkg_dir}")
-        print(f"     打包后会用源码模式 fallback (开发用)")
+        print("  ℹ️ 未内置业务包（分离形态）— 装机时走 URL 下载")
+
+    # 离线 wheels
+    wheels = HERE / "_offline" / "wheels"
+    if wheels.is_dir() and any(wheels.glob("*.whl")):
+        add_data.append(f"{wheels}{sep}wheels")
+        print(f"  ✅ 内置 wheels: {len(list(wheels.glob('*.whl')))} 个")
+    else:
+        print("  ℹ️ 未内置 wheels — 装机时 pip 走在线镜像")
+
+    # get-pip.py（embeddable python 缺 pip 时用）
+    get_pip = HERE / "deploy" / "get-pip.py"
+    if get_pip.exists():
+        add_data.append(f"{get_pip}{sep}deploy")
+        print(f"  ✅ get-pip.py")
 
     # Python embed (3.10.2, 兼容 Win7/8/10/11 老 OS 小区电脑)
     py_embed = HERE / "deploy" / "python-3.10.2-embed-amd64.zip"
@@ -225,4 +337,5 @@ if __name__ == "__main__":
     )
     debug = "--debug" in sys.argv
     onedir = "--onedir" in sys.argv
-    build(debug=debug, onedir=onedir)
+    offline = "--offline" in sys.argv
+    build(debug=debug, onedir=onedir, offline=offline)

@@ -53,3 +53,11 @@ ai_inspection/DEPLOY.md
 
 # ── 打包时注入的凭证（build.py 从环境变量生成）──────
 _secrets.py
+
+# ── 打包中间产物（build.py --offline 生成）──────────
+ai_inspection/installer/_offline/
+ai_inspection/installer/dist/
+ai_inspection/installer/build/
+ai_inspection/installer/deploy/python-*.zip
+ai_inspection/installer/deploy/nssm.exe
+ai_inspection/installer/deploy/get-pip.py

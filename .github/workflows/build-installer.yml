@@ -1,0 +1,135 @@
+name: 打包安装器
+
+# PyInstaller 不支持交叉编译 —— 要出 Windows exe 必须在 Windows 上跑。
+# 开发机是 macOS，所以打包放在 CI。
+#
+# 产出两种形态（由 offline 输入决定）：
+#   offline=true  业务包 + wheels + ffmpeg 全部内置 → U 盘拷过去双击即装
+#   offline=false 只打安装器 → exe 小，业务包装机时走 URL 下载
+#
+# 飞书凭证从 Secrets 注入，不入版本库（见 installer/build.py 的 write_secrets）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      offline:
+        description: "打成完全离线的全包（业务包+wheels+ffmpeg 内置）"
+        type: boolean
+        default: true
+      debug:
+        description: "调试模式（不做 UPX 压缩）"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+
+    env:
+      # 目标机器用的是 Python 3.10 embeddable（兼容小区里的老 Windows）
+      PY_EMBED_URL: https://www.python.org/ftp/python/3.10.2/python-3.10.2-embed-amd64.zip
+      NSSM_URL: https://nssm.cc/release/nssm-2.24.zip
+      GET_PIP_URL: https://bootstrap.pypa.io/pip/3.10/get-pip.py
+      # 仓库里没有 ffmpeg.exe 时的兜底来源（固定 tag，不用 latest，保证可复现）
+      FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2024-11-06-14-19/ffmpeg-n7.1-latest-win64-gpl-7.1.zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # build.py 断言必须是 3.10.x（老 Windows 上 3.12 装不上）
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: 安装打包依赖
+        run: python -m pip install -r ai_inspection/installer/requirements.txt
+
+      - name: 准备内嵌资源（Python embed / NSSM / get-pip）
+        shell: pwsh
+        working-directory: ai_inspection/installer
+        run: |
+          New-Item -ItemType Directory -Force -Path deploy | Out-Null
+
+          $embed = "deploy/python-3.10.2-embed-amd64.zip"
+          if (-not (Test-Path $embed)) {
+            Write-Host "下载 Python embeddable…"
+            Invoke-WebRequest -Uri $env:PY_EMBED_URL -OutFile $embed
+          }
+
+          if (-not (Test-Path "deploy/nssm.exe")) {
+            Write-Host "下载 NSSM…"
+            Invoke-WebRequest -Uri $env:NSSM_URL -OutFile "$env:TEMP/nssm.zip"
+            Expand-Archive "$env:TEMP/nssm.zip" -DestinationPath "$env:TEMP/nssm" -Force
+            Copy-Item (Get-ChildItem "$env:TEMP/nssm" -Recurse -Filter nssm.exe |
+                       Where-Object { $_.FullName -match 'win64' } |
+                       Select-Object -First 1).FullName "deploy/nssm.exe"
+          }
+
+          # embeddable 版没有 pip，靠 get-pip.py 装；内置它才能完全离线
+          if (-not (Test-Path "deploy/get-pip.py")) {
+            Write-Host "下载 get-pip.py…"
+            Invoke-WebRequest -Uri $env:GET_PIP_URL -OutFile "deploy/get-pip.py"
+          }
+
+          Get-ChildItem deploy | Format-Table Name, Length
+
+      - name: 准备 ffmpeg
+        if: ${{ inputs.offline || github.event_name == 'push' }}
+        shell: pwsh
+        working-directory: ai_inspection
+        run: |
+          # 仓库里有就直接用（那是已在生产跑了几个月的那一份，最可靠）；
+          # 没有才下载。ffprobe 代码里从未调用，一律不带，省 83MB。
+          if (Test-Path "ffmpeg/ffmpeg.exe") {
+            Write-Host "用仓库内的 ffmpeg.exe"
+          } else {
+            Write-Host "仓库无 ffmpeg.exe，从固定发行版下载…"
+            New-Item -ItemType Directory -Force -Path ffmpeg | Out-Null
+            Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile "$env:TEMP/ffmpeg.zip"
+            Expand-Archive "$env:TEMP/ffmpeg.zip" -DestinationPath "$env:TEMP/ff" -Force
+            Copy-Item (Get-ChildItem "$env:TEMP/ff" -Recurse -Filter ffmpeg.exe |
+                       Select-Object -First 1).FullName "ffmpeg/ffmpeg.exe"
+          }
+          Remove-Item "ffmpeg/ffprobe.exe" -ErrorAction SilentlyContinue
+          Get-ChildItem ffmpeg | Format-Table Name, Length
+
+      - name: 打包
+        shell: pwsh
+        working-directory: ai_inspection/installer
+        env:
+          # 缺失时 build.py 会明确告警并留空字段，由安装人员现场填写
+          AI_INSPECTION_APP_ID: ${{ secrets.AI_INSPECTION_APP_ID }}
+          AI_INSPECTION_APP_SECRET: ${{ secrets.AI_INSPECTION_APP_SECRET }}
+        run: |
+          $args = @()
+          if ('${{ inputs.offline }}' -ne 'false') { $args += '--offline' }
+          if ('${{ inputs.debug }}'   -eq 'true')  { $args += '--debug' }
+          Write-Host "python build.py $args"
+          python build.py @args
+
+      - name: 校验产物
+        shell: pwsh
+        working-directory: ai_inspection/installer
+        run: |
+          $exe = "dist/installer_ui.exe"
+          if (-not (Test-Path $exe)) { throw "打包产物不存在: $exe" }
+          $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          Write-Host "installer_ui.exe = $mb MB"
+          # 离线全包至少应有业务包(约30MB)+wheels(18MB)+PyQt5(约40MB)
+          if ('${{ inputs.offline }}' -ne 'false' -and $mb -lt 80) {
+            throw "离线包只有 $mb MB，内嵌资源多半没打进去"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer_ui-${{ github.sha }}
+          path: ai_inspection/installer/dist/installer_ui.exe
+          retention-days: 30
+          if-no-files-found: error
