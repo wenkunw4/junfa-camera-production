@@ -59,6 +59,7 @@ from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -206,7 +207,15 @@ class InstallerWindow(QMainWindow):
         self.site_name = QComboBox()
         self.site_name.setEditable(True)
         self.site_name.setInsertPolicy(QComboBox.NoInsert)
-        self.site_name.lineEdit().setPlaceholderText("从飞书加载后选择，或直接输入")
+        self.site_name.lineEdit().setPlaceholderText("输入关键字筛选，如「玉龙湾」")
+        # 关键字筛选：QComboBox 自带的补全器只做**前缀**匹配，而条目文本
+        # 带了 "✓ "/"◻ " 状态前缀，输「玉龙湾」根本匹配不到「✓ 玉龙湾九语林溪」。
+        # 换成包含匹配 + 不区分大小写，输任意片段都能弹出候选。
+        self._site_completer = QCompleter(self.site_name.model(), self.site_name)
+        self._site_completer.setCaseSensitivity(Qt.CaseInsensitive)
+        self._site_completer.setFilterMode(Qt.MatchContains)
+        self._site_completer.setCompletionMode(QCompleter.PopupCompletion)
+        self.site_name.setCompleter(self._site_completer)
         site_box = QHBoxLayout()
         site_box.addWidget(self.site_name, 1)
         self.reload_plots_btn = QPushButton("重新加载")
@@ -394,6 +403,9 @@ class InstallerWindow(QMainWindow):
         for p in plots:
             self.site_name.addItem(("✓ " if p.ready else "◻ ") + p.name)
         self.site_name.blockSignals(False)
+        # clear()/addItem() 之后重挂一次，避免 Qt 把补全器重置回默认前缀匹配
+        self._site_completer.setModel(self.site_name.model())
+        self.site_name.setCompleter(self._site_completer)
         ready = sum(1 for p in plots if p.ready)
         if current:
             self._select_plot(current)
@@ -423,10 +435,21 @@ class InstallerWindow(QMainWindow):
         if name and plots:
             p = plots.get(name)
             if p is None:
-                self.site_status.setText(
-                    f"⚠️ 「{name}」不在「模型配置」表的地块清单中，该小区将拿不到模型配置。"
-                )
-                self.site_status.setStyleSheet("color: #C30; font-size: 11px;")
+                # 还在打字时不要急着报错：只要有地块名包含这段文本，就说明
+                # 用户正在筛选，提示还有几个候选即可。全都不匹配才是真错。
+                hits = [n for n in plots if name in n]
+                if hits:
+                    self.site_status.setText(
+                        f"输入中…{len(hits)} 个匹配"
+                        + ("：" + "、".join(hits[:3]) + ("…" if len(hits) > 3 else "")
+                           if len(hits) <= 8 else "")
+                    )
+                    self.site_status.setStyleSheet("color: #888; font-size: 11px;")
+                else:
+                    self.site_status.setText(
+                        f"⚠️ 「{name}」不在「模型配置」表的地块清单中，该小区将拿不到模型配置。"
+                    )
+                    self.site_status.setStyleSheet("color: #C30; font-size: 11px;")
             elif p.ready:
                 self.site_status.setText(f"✓ {p.describe()}")
                 self.site_status.setStyleSheet("color: #080; font-size: 11px;")
