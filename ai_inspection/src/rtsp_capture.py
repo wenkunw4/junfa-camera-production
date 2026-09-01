@@ -34,6 +34,55 @@ if TYPE_CHECKING:
 log = get_logger("rtsp")
 
 
+#: RTSP 地址里能靠肉眼发现的常见录入错误。
+#: WHY: 现场装机连撞两次 —— 先是 "admin: pwd@host/:554" 里的空格和多余斜杠
+#: 导致「路径不存在」，改对后又撞鉴权。而日志只给一句 "rc=3419392776"，
+#: 运维会先去查网络和摄像头，很久才想到是表格里填错了。
+#: 只告警不自动改：密码里真有空格或特殊字符是合法的，代码不该替人做主。
+def _lint_rtsp_url(url: str) -> list[str]:
+    """检查 RTSP 地址里的常见录入错误，返回人话描述的问题列表"""
+    if not url:
+        return []
+    problems: list[str] = []
+    if not url.startswith("rtsp://"):
+        problems.append(f"不以 rtsp:// 开头（实际以 {url[:8]!r} 开头）")
+        return problems
+    rest = url[len("rtsp://"):]
+    userinfo, sep, hostpart = rest.partition("@")
+    if not sep:                       # 没有 @ 说明没带账号密码
+        userinfo, hostpart = "", rest
+    if sep and (" " in userinfo or "\t" in userinfo):
+        problems.append("用户名/密码里有空格")
+    if userinfo.count(":") > 1:
+        problems.append("用户名/密码里有未转义的 ':'")
+    if rest.count("@") > 1:
+        problems.append("密码里有未转义的 '@'（会把地址截断）")
+    host_seg = hostpart.split("/", 1)[0]
+    if "/:" in hostpart:
+        problems.append("主机与端口之间多了 '/'（应为 host:554 而非 host/:554）")
+    if ":" in host_seg:
+        port = host_seg.rsplit(":", 1)[1]
+        if port and not port.isdigit():
+            problems.append(f"端口不是数字: {port!r}")
+    for ch, name in (("　", "全角空格"), ("：", "全角冒号"), ("＠", "全角 @")):
+        if ch in url:
+            problems.append(f"含{name}（应使用半角）")
+    return problems
+
+
+def _mask_rtsp(url: str) -> str:
+    """日志用：隐去密码但保留完整结构
+
+    之前打的是 url[:50]，长地址会被截断，恰好把最关键的通道路径切掉，
+    排查时看不出 /Streaming/Channels/101 有没有写对。
+    """
+    if not url or "@" not in url or not url.startswith("rtsp://"):
+        return url[:80]
+    head, _, tail = url[len("rtsp://"):].partition("@")
+    user = head.split(":", 1)[0]
+    return f"rtsp://{user}:***@{tail}"
+
+
 @dataclass
 class CaptureResult:
     """截图结果"""
@@ -123,7 +172,12 @@ class RTSPCapture:
 
         output_path = self._output_dir / f"{point_id}_{int(time.time() * 1000)}.jpg"
         t0 = time.monotonic()
-        log.info("[step=1/3] 截图中: point=%s url=%s", point_id, rtsp_url[:50])
+        for warn in _lint_rtsp_url(rtsp_url):
+            log.warning(
+                "[step=1/3] ⚠️ RTSP 地址可疑: point=%s %s —— 请核对飞书点位表的 link 字段",
+                point_id, warn,
+            )
+        log.info("[step=1/3] 截图中: point=%s url=%s", point_id, _mask_rtsp(rtsp_url))
         try:
             success, err = self._run_ffmpeg(rtsp_url, str(output_path))
         except Exception as e:  # 兜底：理论上 _run_ffmpeg 不会抛
@@ -432,6 +486,16 @@ class RTSPCapture:
                 mark_point_inactive(self._feishu, point_id, reason)
             except Exception as e:  # 标记失败也不能阻塞主流程
                 log.error("标记点位 %s 无效失败: %s", point_id, e)
+            else:
+                # ⭐ 标记成功后清零：点位已移出轮转，运维若在飞书把它改回
+                # "有效"，应当重新获得完整的 max_consecutive_failures 次机会。
+                # 不清零的话计数会一直累加，改回有效后**只要再失败一次**
+                # （count 已 > 阈值）就立刻又被停用 —— 调试期间等于每试一次
+                # 就得去飞书改一次状态。现场实测踩过：3→4→5 连续三轮。
+                with self._lock:
+                    self._failures.pop(point_id, None)
+                log.info("点位 %s 失败计数已清零（重新启用后可再试 %d 次）",
+                         point_id, self._cfg.max_consecutive_failures)
 
 
 # ─── v2.4.54+ 王大人: 画异常点框选图 ────────────────────────────────
