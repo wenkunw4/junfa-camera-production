@@ -173,7 +173,7 @@ class InstallerWindow(QMainWindow):
 
         # 实时校验（site_name 是下拉，用 currentTextChanged）
         for w in (
-            self.biz_token, self.biz_table_id, self.biz_pkg_url,
+            self.biz_token, self.biz_table_id,
             self.app_id, self.app_secret,
         ):
             w.textChanged.connect(self._refresh_next_btn)
@@ -237,29 +237,16 @@ class InstallerWindow(QMainWindow):
         self.biz_table_id.setPlaceholderText("如: tblZG7z1DfMDkOIj (异常记录表 table_id)")
         form.addRow("③ 业务表 id:", self.biz_table_id)
 
-        # ④ 业务包下载 URL (王大人 2026-07-02 20:56 拍板: 在 Tab 配, 隐藏显示)
-        from installer_constants import DEFAULT_BIZ_PKG_URL
-        self.biz_pkg_url = QLineEdit(DEFAULT_BIZ_PKG_URL)
-        self.biz_pkg_url.setPlaceholderText("如: http://server:port/ai_inspection_..._full.tar.gz")
-        self.biz_pkg_url.setEchoMode(QLineEdit.Password)  # 隐藏
-        form.addRow("④ 业务包下载 URL:", self.biz_pkg_url)
-
-        # 显示 URL 复选框 (王大人 2026-07-02 20:56 拍板: 跟大模型 Key 一样)
-        url_box = QHBoxLayout()
-        self.show_biz_url = QCheckBox("显示 URL")
-        self.show_biz_url.stateChanged.connect(self._on_toggle_biz_url)
-        url_box.addWidget(self.show_biz_url)
-        url_box.addStretch(1)
-        form.addRow("", _wrap(url_box))
+        # v2.6：业务包下载 URL 输入框已移除 —— 正式包一律用离线全包形态，
+        # 业务包内置在 EXE 里，装机全程不下载。installer_core 仍保留 URL
+        # 兜底路径（走 DEFAULT_BIZ_PKG_URL），供将来的分离形态使用。
 
         hint = QLabel(
             "💡 基础表 (units/points/rules) 在王大人共享多维表 (一般不变):\n"
             "   app_token = https://feishu.cn/base/<token> 里 <token> 部分\n"
             "   table id = ?table=<id> 里 <id> 部分 (必须以 tbl 开头)\n\n"
             "💡 业务表 (records/orders) 在各小区自己表, 在 ① 业务配置 tab 填\n\n"
-            "💡 业务包下载 URL 默认王大人服务器, 隐藏显示 (跟 API Key 一样)\n"
-            "   改 URL: 勾选 显示 URL → 改完取消勾选 → 隐藏\n"
-            "   URL 下载失败 → 自动找 EXE 同级目录业务包"
+            "💡 业务包已内置在本 EXE 内, 装机全程不需要联网下载"
         )
         hint.setStyleSheet("color: #888; font-size: 11px;")
         hint.setWordWrap(True)
@@ -462,19 +449,8 @@ class InstallerWindow(QMainWindow):
         """显示/隐藏 App Secret"""
         if state == Qt.Checked:
             self.app_secret.setEchoMode(QLineEdit.Normal)
-            if hasattr(self, "biz_pkg_url"):
-                self.biz_pkg_url.setEchoMode(QLineEdit.Normal)
         else:
             self.app_secret.setEchoMode(QLineEdit.Password)
-            if hasattr(self, "biz_pkg_url"):
-                self.biz_pkg_url.setEchoMode(QLineEdit.Password)
-
-    def _on_toggle_biz_url(self, state: int):
-        """王大人 2026-07-02 20:56 拍板: 业务包 URL 单独切换"""
-        if state == Qt.Checked:
-            self.biz_pkg_url.setEchoMode(QLineEdit.Normal)
-        else:
-            self.biz_pkg_url.setEchoMode(QLineEdit.Password)
 
     def _on_browse_dir(self):
         """弹目录选择"""
@@ -546,14 +522,6 @@ class InstallerWindow(QMainWindow):
         # v2.6: 大模型 4 个字段已移除 —— 由飞书「模型配置」表按地块下发。
         # 地块是否已配置不作为阻断条件（现场可能网络不通、或先装机后配表），
         # 只在 ① 下方给出醒目提示，见 _on_site_changed()。
-
-        # ⑩ 业务包下载 URL (王大人 2026-07-02 20:56 拍板)
-        if hasattr(self, "biz_pkg_url"):
-            v = self.biz_pkg_url.text().strip()
-            if not v:
-                errors.append("⑩ 业务包下载 URL 不能为空")
-            elif not v.startswith("http"):
-                errors.append("⑩ 业务包 URL 必须以 http 开头")
 
         return (len(errors) == 0, errors)
 
@@ -640,8 +608,8 @@ class InstallerWindow(QMainWindow):
             "site_name":      self._current_plot_name(),
             "biz_app_token":  self.biz_token.text().strip(),
             "biz_table_id":   self.biz_table_id.text().strip(),
-            # 王大人 2026-07-02 20:56 拍板: 加业务包 URL (Tab ① 配, 隐藏显示)
-            "biz_pkg_url":    self.biz_pkg_url.text().strip() or DEFAULT_BIZ_PKG_URL,
+            # v2.6: UI 不再收 URL；留空 → installer_core 走 DEFAULT_BIZ_PKG_URL 兜底
+            "biz_pkg_url":    "",
             # 王大人 2026-07-02 15:25 拍板: 加基础表 4 字段
             "base_token":     self.base_token.text().strip() or DEFAULT_BASE_TOKEN,
             "table_units":    self.table_units.text().strip() or DEFAULT_TABLE_UNITS,
