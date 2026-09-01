@@ -1195,6 +1195,34 @@ def _find_business_config_template(installer_self):
     return None
 
 
+def _set_scalar(content: str, key: str, value: str, *, indented: bool = True) -> tuple[str, bool]:
+    """替换 YAML 里 `key: value` 的值，返回 (新内容, 是否替换成功)
+
+    ⭐ 现场教训：原先每个字段各写一条正则，形如
+         r"(^[ \t]*key:[ \t]*[\"']?)([^\"'\n]+)([\"']?[ \t]*$)"
+       值后面必须紧跟行尾，**行尾有注释就整条匹配不上**，re.sub 静默什么也不做。
+       模板里 `site_name: "松云雅苑"   # 标准地块…` 就这样没被替换，
+       结果装到玉龙湾的机器上，site_name 还是开发机的值，
+       地块匹配不到 → 启动即失败。
+
+    这里统一处理：保留缩进与行尾注释，只换值；并把"有没有换成功"返回给调用方，
+    让 patch 完能验证，而不是继续静默。
+    """
+    prefix = r"^([ \t]*)" if indented else r"^()"
+    pat = re.compile(
+        prefix + re.escape(key) + r":[ \t]*(?P<val>\"[^\"\n]*\"|'[^'\n]*'|[^#\n]*?)"
+        r"(?P<tail>[ \t]*(?:#[^\n]*)?)$",
+        flags=re.MULTILINE,
+    )
+
+    def _rep(m: "re.Match") -> str:
+        quote = '"' if m.group("val").startswith(('"', "'")) or " " in str(value) else '"'
+        return f'{m.group(1)}{key}: {quote}{value}{quote}{m.group("tail")}'
+
+    new, n = pat.subn(_rep, content, count=1)
+    return new, n > 0
+
+
 def _patch_config_template(content: str, site: str, biz_token: str, biz_table: str,
                           base_token: str, table_units: str, table_points: str, table_rules: str,
                           ptype: str, base_url: str, model: str, api_key_env: str) -> str:
@@ -1296,7 +1324,53 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
     )
     # BUG 36a: 4 个 ai_provider 嵌套字段 (用 unique value pattern 锚定, 避免误改 logging.level 等)
     content = _patch_ai_provider(content, ptype, base_url, model, api_key_env)
+
+    # ⭐ 用统一替换器兜住带行尾注释的字段（site_name / models 都是这么漏掉的），
+    # 并逐项校验 —— patch 失败必须报出来，不能像之前那样静默留着模板里的旧值。
+    failed = []
+    fields = [("site_name", site)]
+    # models 为空 = 远端配置特性关闭。这种情况不去改模板，免得把模板里
+    # 本来正确的表 ID 覆盖成空串，静默把特性关掉。
+    if FEISHU_BASE_TABLES.get("models"):
+        fields.append(("models", FEISHU_BASE_TABLES["models"]))
+    for key, want in fields:
+        content, ok = _set_scalar(content, key, want)
+        if not ok:
+            failed.append(key)
+    if failed:
+        raise InstallerError(
+            "Step 4",
+            f"config.yaml 模板里这些字段没能写入: {failed}\n"
+            f"   业务包模板可能缺少对应的行，请检查 config.yaml。",
+        )
+    _verify_patched(content, site)
     return content
+
+
+def _verify_patched(content: str, site: str) -> None:
+    """解析 patch 后的 config.yaml，确认关键字段真的写进去了
+
+    WHY: patch 全靠正则，任何一条不匹配都是**静默无操作** —— 装出来的
+    config.yaml 会保留模板（开发机）的值，而安装器照样报成功。
+    现场就是这么装出一台 site_name 还是 '松云雅苑' 的玉龙湾机器的。
+    """
+    import yaml as _yaml
+    try:
+        d = _yaml.safe_load(content) or {}
+    except Exception as e:
+        raise InstallerError("Step 4", f"patch 后的 config.yaml 不是合法 YAML: {e}")
+    problems = []
+    if str(d.get("site_name") or "").strip() != site:
+        problems.append(f"site_name 期望 {site!r}，实际 {d.get('site_name')!r}")
+    units = str(d.get("inspection_unit") or "")
+    if site not in units:
+        problems.append(f"inspection_unit 不含地块名 {site!r}，实际 {units!r}")
+    if problems:
+        raise InstallerError(
+            "Step 4",
+            "config.yaml 写入校验失败（装了也起不来，故中止）:\n   "
+            + "\n   ".join(problems),
+        )
 
 
 def _patch_ai_provider(content: str, ptype: str, base_url: str, model: str, api_key_env: str) -> str:
