@@ -39,6 +39,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = HERE.parent
 
+# Windows 上 Python 的 stdout 默认走 cp1252/GBK，本文件里的中文 print 会直接
+# 抛 UnicodeEncodeError 把打包中断（GitHub Actions runner 上实测如此）。
+# 在这里兜住，手动在 Windows 上跑 build.py 时同样有效。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 
 # ── 凭证注入（不入版本库）────────────────────────────
 #
