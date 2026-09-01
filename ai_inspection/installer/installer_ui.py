@@ -6,14 +6,17 @@
 日期: 2026-07-01
 依据: 银柱架构文档 docs/UI_INSTALLER_ARCHITECTURE.md
 
-3 页签 + 9 字段 + 安装目录 + 服务可选 + 进度条:
-  Tab 1 业务配置: ① 地块/小区名称  ② 业务表 token  ③ 业务表 id
-  Tab 2 应用配置: ④ APP ID  ⑤ App Secret
-  Tab 3 大模型配置: ⑥ 大模型厂商  ⑦ 接口地址  ⑧ 模型版本  ⑨ API Key
+页签 + 安装目录 + 服务可选 + 进度条:
+  Tab 1 业务配置: ① 地块/小区名称(下拉)  ② 业务表 token  ③ 业务表 id  ④ 业务包 URL
+  Tab 2 基础表配置: app_token + units/points/rules
+  Tab 3 应用配置: APP ID + App Secret
 
-王大人 10:23 拍板:
-  - ⑨ API Key 加进 Tab 3 当第 9 字段 (避免运维漏填)
-  - DeepSeek 弹窗默认 [No] 切回智谱
+v2.6 变更 —— 安装人员不再填任何大模型参数:
+  - 删除原「大模型配置」页签(厂商/接口地址/模型版本/API Key 四项)
+  - 地块从自由文本改为从飞书「模型配置」表拉取的下拉框，并显示该地块
+    是否已配置模型。改下拉是因为名称打错一个字，程序就永远匹配不到那一行，
+    而且是静默回落本地、不报错 —— 自由文本是这套机制最大的隐患点。
+  - 拉不到列表时不阻断安装，下拉保持可编辑（小区机房网络不通是常态）
 
 铁律:
   - 不动 src/inspector.py / feishu_api.py / feishu_business.py / feishu_constants.py
@@ -42,13 +45,15 @@ from installer_constants import (
     DEFAULT_TABLE_RULES,
     DEFAULT_TABLE_POINTS,
     DEFAULT_TABLE_UNITS,
+    DEFAULT_TABLE_MODELS,
 )
+from feishu_lookup import FeishuLookupError, fetch_plots
 
 # 引入安装器核心 (8 步安装逻辑)
 # 实际类名是 Installer, 不是 InstallerCore (王大人 2026-07-02 13:39 踩坑, 我猜错了)
 from installer_core import Installer as InstallerCore
 
-from PyQt5.QtCore import Qt, QRegExp, pyqtSignal
+from PyQt5.QtCore import Qt, QRegExp, QTimer, pyqtSignal
 from PyQt5.QtGui import QRegExpValidator, QFont, QIcon
 from PyQt5.QtWidgets import (
     QApplication,
@@ -109,7 +114,7 @@ class InstallerWindow(QMainWindow):
         title.setFont(title_font)
         outer.addWidget(title)
 
-        subtitle = QLabel("9 个字段必填, 切换厂商自动填默认值, DeepSeek 无视觉会被警告。")
+        subtitle = QLabel("选择本机所在小区即可，大模型参数由飞书「模型配置」表按地块自动下发。")
         subtitle.setStyleSheet("color: #666;")
         outer.addWidget(subtitle)
 
@@ -118,7 +123,6 @@ class InstallerWindow(QMainWindow):
         self._build_tab1_business()
         self._build_tab2_base()  # 王大人 2026-07-02 15:25 拍板: 加基础表配置
         self._build_tab3_app()  # 原 _build_tab2_app 改名
-        self._build_tab4_ai()   # 原 _build_tab3_ai 改名
         outer.addWidget(self.tabs)
 
         # ── 安装目录 ──
@@ -166,16 +170,13 @@ class InstallerWindow(QMainWindow):
         btn_layout.addWidget(self.next_btn)
         outer.addLayout(btn_layout)
 
-        # ── 联动: 厂商切换 → 自动填 ⑦⑧ ──
-        self.provider_combo.currentTextChanged.connect(self._on_provider_changed)
-
-        # 9 字段都做 textChanged → 实时校验
+        # 实时校验（site_name 是下拉，用 currentTextChanged）
         for w in (
-            self.site_name, self.biz_token, self.biz_table_id, self.biz_pkg_url,
+            self.biz_token, self.biz_table_id, self.biz_pkg_url,
             self.app_id, self.app_secret,
-            self.base_url, self.model, self.api_key,
         ):
             w.textChanged.connect(self._refresh_next_btn)
+        self.site_name.currentTextChanged.connect(self._on_site_changed)
 
         # 默认填王大人的飞书应用 (王大人 2026-07-02 11:55 拍板: 默认填好, Secret 隐藏)
         self.app_id.setText(DEFAULT_APP_ID)
@@ -184,12 +185,10 @@ class InstallerWindow(QMainWindow):
         self.app_secret.setEchoMode(QLineEdit.Password)
         self.show_secret.setChecked(False)
 
-        # 默认厂商 = 智谱, 触发一次联动
-        # 王大人 2026-07-03 11:50 拍板: setCurrentText 不触发 currentTextChanged, 用 setCurrentIndex
-        idx = self.provider_combo.findText(DEFAULT_PROVIDER)
-        if idx >= 0:
-            self.provider_combo.setCurrentIndex(idx)  # 触发 currentTextChanged → 填 URL+model
         self._refresh_next_btn()
+        # 窗口画完后再去拉地块列表：网络调用会阻塞 GUI 线程最多 8 秒，
+        # 放在构造函数里会让窗口迟迟不显示，像卡死。
+        QTimer.singleShot(200, self._load_plots)
 
     # ─────────────────────────────────────────────
     # Tab 1: 业务配置
@@ -200,9 +199,26 @@ class InstallerWindow(QMainWindow):
         form.setSpacing(8)
         form.setLabelAlignment(Qt.AlignRight)
 
-        self.site_name = QLineEdit()
-        self.site_name.setPlaceholderText("如: 逸天峰3地块")
-        form.addRow("① 地块/小区名称:", self.site_name)
+        # v2.6: 地块改为从飞书「模型配置」表拉取的下拉框。
+        # WHY: 这是整套远端配置最大的隐患点 —— 名称打错一个字，程序就永远
+        #      匹配不到那一行，而且是**静默回落本地、不报错**。
+        #      保留 editable=True 是为了现场网络不通时还能手填。
+        self.site_name = QComboBox()
+        self.site_name.setEditable(True)
+        self.site_name.setInsertPolicy(QComboBox.NoInsert)
+        self.site_name.lineEdit().setPlaceholderText("从飞书加载后选择，或直接输入")
+        site_box = QHBoxLayout()
+        site_box.addWidget(self.site_name, 1)
+        self.reload_plots_btn = QPushButton("重新加载")
+        self.reload_plots_btn.setMaximumWidth(90)
+        self.reload_plots_btn.clicked.connect(self._load_plots)
+        site_box.addWidget(self.reload_plots_btn)
+        form.addRow("① 地块/小区名称:", _wrap(site_box))
+
+        self.site_status = QLabel("正在加载地块列表…")
+        self.site_status.setWordWrap(True)
+        self.site_status.setStyleSheet("color: #888; font-size: 11px;")
+        form.addRow("", self.site_status)
 
         self.biz_token = QLineEdit()
         self.biz_token.setPlaceholderText("如: PhyBb8Pbla9rSUsgjfZcqvLqn9t (业务多维表 app_token)")
@@ -317,95 +333,116 @@ class InstallerWindow(QMainWindow):
         self.tabs.addTab(tab, "③ 应用配置")
 
     # ─────────────────────────────────────────────
-    # Tab 3: 大模型配置
-    # ─────────────────────────────────────────────
-    def _build_tab4_ai(self):
-        tab = QWidget()
-        form = QFormLayout(tab)
-        form.setSpacing(8)
-        form.setLabelAlignment(Qt.AlignRight)
-
-        self.provider_combo = QComboBox()
-        self.provider_combo.addItems(list(PROVIDER_DEFAULTS.keys()))
-        form.addRow("⑦ 大模型厂商:", self.provider_combo)
-
-        self.base_url = QLineEdit()
-        self.base_url.setPlaceholderText("以 http(s):// 开头")
-        form.addRow("⑧ 接口地址:", self.base_url)
-
-        self.model = QLineEdit()
-        self.model.setPlaceholderText("模型版本, 如 glm-4.6v")
-        form.addRow("⑨ 模型版本:", self.model)
-
-        self.api_key = QLineEdit()
-        self.api_key.setEchoMode(QLineEdit.Password)
-        self.api_key.setPlaceholderText("API Key, 至少 20 字符")
-        form.addRow("⑩ 大模型 API Key:", self.api_key)
-
-        hint = QLabel(
-            "💡 切换厂商自动填 ⑦⑧ 默认值, 手动可改。\n"
-            "   ⚠️ DeepSeek 只有 deepseek-chat 文本模型, 不支持视觉, 选它会弹警告。\n"
-            "   API Key 会用 Fernet 加密后存到 .env。\n"
-            "\n"
-            "   王大人 7/10 13:52 拍板: 不限于预设 5 厂商, 任何 OpenAI 兼容大模型\n"
-            "   (Anthropic / Azure / Moonshot / Kimi / 自建 / ...) 都能用. 选「其他(custom)」\n"
-            "   后, ⑦⑧⑨ 填对应厂商的 base_url + model + API key 即可, 不限 URL 和 key 长度。"
-        )
-        hint.setStyleSheet("color: #888; font-size: 11px;")
-        hint.setWordWrap(True)
-        form.addRow("", hint)
-
-        self.tabs.addTab(tab, "④ 大模型配置")
+    # 大模型配置已移除（v2.6）
+    # 厂商 / 接口地址 / 模型版本 / API KEY 现在全部由飞书「模型配置」表下发，
+    # 按 ① 选的地块精确匹配。安装人员不再需要填任何模型参数。
+    # config.yaml 里仍会写一套兜底 ai_provider 段（见 collect_fields），
+    # 仅在表里没有本地块配置时作为基准。
 
     # ─────────────────────────────────────────────
     # 联动 + 校验
     # ─────────────────────────────────────────────
-    def _on_provider_changed(self, text: str):
-        """切换厂商 → 自动填 ⑦⑧, DeepSeek 时弹警告"""
-        if text in PROVIDER_DEFAULTS:
-            url, model = PROVIDER_DEFAULTS[text]
-            # BUG 38 (王大人 7/10 13:52 拍板): "其他(custom)" 默认是空, 需要清空让用户填
-            if text == "其他(custom)":
-                self.base_url.setText("")
-                self.model.setText("")
-            else:
-                self.base_url.setText(url)
-                self.model.setText(model)
+    # ─────────────────────────────────────────────
+    # v2.6 地块列表（来自飞书「模型配置」表）
+    # ─────────────────────────────────────────────
+    def _current_plot_name(self) -> str:
+        """下拉条目带 ✓/◻ 状态前缀，取值时必须剥掉，否则会把前缀写进 config.yaml"""
+        name = self.site_name.currentText().strip()
+        return name[2:].strip() if name[:2] in ("✓ ", "◻ ") else name
 
-        if text == "DeepSeek":
-            ret = QMessageBox.warning(
-                self,
-                "⚠️ DeepSeek 不支持视觉",
-                "DeepSeek 只有 deepseek-chat 文本模型, 没有视觉能力!\n\n"
-                "本项目需要分析摄像头截图, 用 DeepSeek 会导致 AI 判定失败。\n\n"
-                "[Yes] 强行用 DeepSeek (不推荐, 跑不通)\n"
-                "[No]  换回 智谱 (推荐, 王大人默认)",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,  # 王大人 10:23 拍板: 默认 [No]
+    def _load_plots(self):
+        """从飞书拉地块清单并填进下拉框
+
+        网络调用跑在 GUI 线程上，最长阻塞 8 秒。放后台线程能更顺滑，但
+        安装器是一次性交互、且引入 QThread 会显著增加不可测的复杂度，
+        所以这里选择"阻塞 + 明确的加载提示"。
+
+        拉不到时**不阻断安装**：下拉保持可编辑，安装人员手填即可 ——
+        小区机房网络不通是常态，不能让安装器直接不可用。
+        """
+        if not DEFAULT_TABLE_MODELS:
+            self.site_status.setText("未配置模型配置表，地块请手工输入")
+            self.site_status.setStyleSheet("color: #888; font-size: 11px;")
+            return
+        current = self._current_plot_name()   # 必须剥前缀，否则重新加载会选不回原地块
+        self.site_status.setText("正在从飞书加载地块列表…")
+        self.site_status.setStyleSheet("color: #06C; font-size: 11px;")
+        self.reload_plots_btn.setEnabled(False)
+        QApplication.processEvents()      # 先把"加载中"画出来
+        try:
+            plots = fetch_plots(
+                self.app_id.text().strip(),
+                self.app_secret.text(),
+                self.base_token.text().strip() or DEFAULT_BASE_TOKEN,
+                DEFAULT_TABLE_MODELS,
             )
-            if ret == QMessageBox.No:
-                self.provider_combo.blockSignals(True)
-                self.provider_combo.setCurrentText("智谱")
-                self.provider_combo.blockSignals(False)
-                # 重新触发联动 (智谱默认值)
-                url, model = PROVIDER_DEFAULTS["智谱"]
-                self.base_url.setText(url)
-                self.model.setText(model)
-                self.base_url.setStyleSheet("")
+        except FeishuLookupError as e:
+            self._plots = {}
+            self.site_status.setText(
+                f"⚠️ 加载地块列表失败（{e}）。可直接手工输入地块名，"
+                f"但**必须与飞书「模型配置」表中的名称完全一致**，否则该小区拿不到模型配置。"
+            )
+            self.site_status.setStyleSheet("color: #A60; font-size: 11px;")
+            return
+        finally:
+            self.reload_plots_btn.setEnabled(True)
+
+        self._plots = {p.name: p for p in plots}
+        self.site_name.blockSignals(True)
+        self.site_name.clear()
+        self.site_name.addItem("")
+        for p in plots:
+            self.site_name.addItem(("✓ " if p.ready else "◻ ") + p.name)
+        self.site_name.blockSignals(False)
+        ready = sum(1 for p in plots if p.ready)
+        if current:
+            self._select_plot(current)
+        else:
+            self.site_status.setText(
+                f"已加载 {len(plots)} 个地块（✓ 表示模型配置已就绪，共 {ready} 个）。请选择本机所在小区。"
+            )
+            self.site_status.setStyleSheet("color: #888; font-size: 11px;")
+        self._refresh_next_btn()
+
+    def _select_plot(self, name: str):
+        """按名称选中下拉项（条目带 ✓/◻ 前缀，需按后缀匹配）"""
+        for i in range(self.site_name.count()):
+            if self.site_name.itemText(i)[2:] == name:
+                self.site_name.setCurrentIndex(i)
+                return
+        self.site_name.setEditText(name)
+
+    def _on_site_changed(self, _text: str):
+        """选中地块后提示其模型配置状态
+
+        不阻断安装：现场可能先装机后配表，或网络不通拉不到列表。
+        但必须让"装完起不来"这件事在安装时就可见，而不是事后现场排查。
+        """
+        name = self._current_plot_name()
+        plots = getattr(self, "_plots", {})
+        if name and plots:
+            p = plots.get(name)
+            if p is None:
+                self.site_status.setText(
+                    f"⚠️ 「{name}」不在「模型配置」表的地块清单中，该小区将拿不到模型配置。"
+                )
+                self.site_status.setStyleSheet("color: #C30; font-size: 11px;")
+            elif p.ready:
+                self.site_status.setText(f"✓ {p.describe()}")
+                self.site_status.setStyleSheet("color: #080; font-size: 11px;")
             else:
-                # 强行用 DeepSeek, 红色警告
-                self.base_url.setStyleSheet("background-color: #FFE6E6;")
+                self.site_status.setText(f"⚠️ {p.describe()}")
+                self.site_status.setStyleSheet("color: #C30; font-size: 11px;")
+        self._refresh_next_btn()
 
     def _on_toggle_secret(self, state: int):
         """显示/隐藏 App Secret"""
         if state == Qt.Checked:
             self.app_secret.setEchoMode(QLineEdit.Normal)
-            self.api_key.setEchoMode(QLineEdit.Normal)
             if hasattr(self, "biz_pkg_url"):
                 self.biz_pkg_url.setEchoMode(QLineEdit.Normal)
         else:
             self.app_secret.setEchoMode(QLineEdit.Password)
-            self.api_key.setEchoMode(QLineEdit.Password)
             if hasattr(self, "biz_pkg_url"):
                 self.biz_pkg_url.setEchoMode(QLineEdit.Password)
 
@@ -443,8 +480,8 @@ class InstallerWindow(QMainWindow):
         """9 字段校验: 返回 (ok, errors)"""
         errors = []
 
-        # ① 地块/小区名称
-        v = self.site_name.text().strip()
+        # ① 地块/小区名称（下拉，可手填以兼容离线安装）
+        v = self._current_plot_name()
         if not v:
             errors.append("① 地块/小区名称 不能为空")
         elif len(v) > 50:
@@ -483,27 +520,9 @@ class InstallerWindow(QMainWindow):
         elif len(v) < 16:
             errors.append("⑤ App Secret 长度 ≥ 16")
 
-        # ⑥ 厂商 (下拉, 必选)
-        if not self.provider_combo.currentText():
-            errors.append("⑥ 大模型厂商 必须选")
-
-        # ⑦ 接口地址
-        v = self.base_url.text().strip()
-        if not v:
-            errors.append("⑦ 接口地址 不能为空")
-        elif not v.startswith("http"):
-            errors.append("⑦ 接口地址 必须以 http 开头")
-
-        # ⑧ 模型版本
-        if not self.model.text().strip():
-            errors.append("⑧ 模型版本 不能为空")
-
-        # ⑨ API Key (王大人 10:23 加的, 必填, ≥ 20 字符)
-        v = self.api_key.text()
-        if not v:
-            errors.append("⑨ 大模型 API Key 不能为空")
-        elif len(v) < 20:
-            errors.append("⑨ API Key 至少 20 字符")
+        # v2.6: 大模型 4 个字段已移除 —— 由飞书「模型配置」表按地块下发。
+        # 地块是否已配置不作为阻断条件（现场可能网络不通、或先装机后配表），
+        # 只在 ① 下方给出醒目提示，见 _on_site_changed()。
 
         # ⑩ 业务包下载 URL (王大人 2026-07-02 20:56 拍板)
         if hasattr(self, "biz_pkg_url"):
@@ -589,9 +608,13 @@ class InstallerWindow(QMainWindow):
         if not install_dir.endswith("\\"):
             install_dir += "\\"
 
-        provider = self.provider_combo.currentText()
+        # v2.6: 模型参数不再由用户填。这里写入的是 config.yaml 的**兜底基准**，
+        # 只在飞书「模型配置」表里没有本地块可用配置时才生效。
+        # api_key 留空 → step_5 不写模型 KEY 到 .env。
+        provider = DEFAULT_PROVIDER
+        _fallback_url, _fallback_model = PROVIDER_DEFAULTS[provider]
         fields = {
-            "site_name":      self.site_name.text().strip(),
+            "site_name":      self._current_plot_name(),
             "biz_app_token":  self.biz_token.text().strip(),
             "biz_table_id":   self.biz_table_id.text().strip(),
             # 王大人 2026-07-02 20:56 拍板: 加业务包 URL (Tab ① 配, 隐藏显示)
@@ -605,9 +628,9 @@ class InstallerWindow(QMainWindow):
             "app_secret":     self.app_secret.text(),
             "provider_name":  provider,                      # 中文 (智谱/通义/...)
             "provider_type":  PROVIDER_TYPE_MAP[provider],   # 英文 (zhipu/qwen/...)
-            "base_url":       self.base_url.text().strip(),
-            "model":          self.model.text().strip(),
-            "api_key":        self.api_key.text(),
+            "base_url":       _fallback_url,
+            "model":          _fallback_model,
+            "api_key":        "",
             "api_key_env":    PROVIDER_KEY_ENV_MAP[provider],
             "install_dir":    install_dir,
             "register_service": self.register_service.isChecked(),

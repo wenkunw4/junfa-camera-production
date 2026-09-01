@@ -12,9 +12,11 @@ feishu:
     rules:   "tblu5NVTkmgm8mE7"
     records: "tblZG7z1DfMDkOIj"
     orders:  "tblTZ3tyC1FO9Ly8"
+    models:  "tblsq0qKGr9gh2Iu"   # v2.6 模型配置表（留空=关闭远端配置）
   http_timeout_sec: 15
   max_retries: 3
 inspection_unit: "松云雅苑秩序,松云雅苑环境"
+site_name: "松云雅苑"   # v2.6 标准地块（须与模型配置表单选值一致）
 ai_provider:
   type: zhipu
   api_key_env: ZHIPU_KEY_1

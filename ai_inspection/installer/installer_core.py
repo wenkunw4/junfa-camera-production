@@ -46,6 +46,11 @@ import yaml
 from cryptography.fernet import Fernet
 
 
+try:
+    from installer_constants import DEFAULT_TABLE_MODELS as _DEFAULT_TABLE_MODELS
+except ImportError:      # 极端情况下常量模块不可用时不阻断安装，特性自动关闭
+    _DEFAULT_TABLE_MODELS = ""
+
 # ── 银柱架构文档定的硬编码值 ─────────────────
 # 飞书基础表 (王大人共享, 不变)
 FEISHU_BASE_APP_TOKEN = "U7BCbPxHeaA9ZLsnXU9cPVSanag"
@@ -54,6 +59,10 @@ FEISHU_BASE_TABLES = {
     "points": "tblAy24TaPvMEoNQ",
     "rules":  "tblu5NVTkmgm8mE7",
     "orders": "tblTZ3tyC1FO9Ly8",
+    # v2.6 模型配置表：一个地块一行，程序按 site_name 精确匹配后取厂商/
+    # 接口地址/模型版本/API KEY。留空 = 关闭远端配置，回落 config.yaml。
+    # 从 installer_constants 取，避免与安装器 UI 用的表 ID 漂移。
+    "models": _DEFAULT_TABLE_MODELS,
 }
 
 INSTALLER_VERSION = "2.5.8"
@@ -665,6 +674,7 @@ class Installer(QObject):
                     "rules":   table_rules,                    # BUG 37
                     "records": biz_table,                      # ③
                     "orders":  FEISHU_BASE_TABLES["orders"],   # 兜底, UI 不收
+                    "models":  FEISHU_BASE_TABLES["models"],   # v2.6 兜底, UI 不收
                 },
                 "http_timeout_sec": 15,
                 "max_retries": 3,
@@ -757,7 +767,11 @@ class Installer(QObject):
         # 加密 App Secret 和 API Key
         app_secret_enc = fernet.encrypt(self.fields["app_secret"].encode()).decode()
         api_key_env = self.fields["api_key_env"]
-        api_key_enc = fernet.encrypt(self.fields["api_key"].encode()).decode()
+        # v2.6: 安装器不再收模型 API Key（由飞书「模型配置」表下发），
+        # 空值不写进 .env —— 写了会得到一个"加密的空串"，被 config.py 读成空，
+        # 反而制造一个看起来有值实则无效的环境变量。
+        raw_api_key = self.fields.get("api_key") or ""
+        api_key_enc = fernet.encrypt(raw_api_key.encode()).decode() if raw_api_key else ""
 
         env_path = self.install_dir / ".env"
         try:
@@ -765,8 +779,11 @@ class Installer(QObject):
                 f.write(f"# 飞书凭证 (v{INSTALLER_VERSION} 安装器生成)\n")
                 f.write(f"FEISHU_APP_ID={self.fields['app_id']}\n")
                 f.write(f"FEISHU_APP_SECRET={app_secret_enc}\n")
-                f.write(f"\n# 大模型 API Key ({self.fields['provider_name']}, Fernet 加密)\n")
-                f.write(f"{api_key_env}={api_key_enc}\n")
+                if api_key_enc:
+                    f.write(f"\n# 大模型 API Key ({self.fields['provider_name']}, Fernet 加密)\n")
+                    f.write(f"{api_key_env}={api_key_enc}\n")
+                else:
+                    f.write("\n# 大模型 API Key 由飞书「模型配置」表按地块下发, 本地不存\n")
                 f.write(f"\n# Fernet 主密钥 (删了 = 密钥全丢, 需重装)\n")
                 f.write(f"INSTALL_FERNET_KEY={self.fernet_key.decode()}\n")
                 f.write(f"\n# 安装元信息\n")
@@ -784,9 +801,11 @@ class Installer(QObject):
         except Exception as e:
             self._log(f"⚠️ Fernet key 备份失败 (不致命): {e}")
 
-        # 也存一份加密的 api_key.enc (冗余)
+        # 也存一份加密的 api_key.enc (冗余) —— v2.6 起 key 可能为空，空则不落盘
         api_key_enc_path = self.install_dir / "config" / "api_key.enc"
         try:
+            if not api_key_enc:
+                raise FileNotFoundError("no local api key")
             api_key_enc_path.parent.mkdir(parents=True, exist_ok=True)
             api_key_enc_path.write_text(api_key_enc, encoding="utf-8")
         except Exception as e:
@@ -1089,6 +1108,26 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
         content,
         flags=re.MULTILINE,
     )
+    # v2.6: tables.models —— 打开"读远端模型配置"这道闸门。
+    # 模板里已有则替换，没有则追加在 orders 那一行之后（保持缩进）。
+    # 没有这一行，config.py 里三处 `if not tables.models` 守卫会让整个特性静默关闭。
+    _models_tbl = FEISHU_BASE_TABLES["models"]
+    if re.search(r"^[ \t]*models:", content, flags=re.MULTILINE):
+        content = re.sub(
+            r"(^[ \t]*models:[ \t]*[\"']?)([^\"'\n]*)([\"']?[ \t]*$)",
+            rf"\g<1>{_models_tbl}\g<3>",
+            content,
+            flags=re.MULTILINE,
+        )
+    else:
+        content = re.sub(
+            r"^([ \t]*)orders:([ \t]*[\"']?[^\"'\n]*[\"']?[ \t]*)$",
+            rf'\g<1>orders:\g<2>\n\g<1>models:  "{_models_tbl}"',
+            content,
+            count=1,
+            flags=re.MULTILINE,
+        )
+
     # v2.6: site_name（标准地块）—— 模板里已有则替换，没有则追加在 inspection_unit 之后
     # WHY 单独一个字段：inspection_unit 带「秩序/环境」后缀，而模型配置表
     # 的主字段是不带后缀的地块名，必须精确相等才能匹配（前缀匹配不安全：
@@ -1216,6 +1255,7 @@ def _write_config_fresh(installer_self, cfg_path, site, biz_token, biz_table,
                 "rules":   table_rules,
                 "records": biz_table,
                 "orders":  FEISHU_BASE_TABLES["orders"],  # 兜底, UI 不收
+                "models":  FEISHU_BASE_TABLES["models"],  # v2.6 兜底, UI 不收
             },
             "http_timeout_sec": 15,
             "max_retries": 3,

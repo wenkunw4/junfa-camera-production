@@ -23,7 +23,7 @@ from typing import Any
 
 import yaml
 
-from src.utils import ConfigError, require_env
+from src.utils import ConfigError, get_env, require_env
 
 
 # ─── 子配置 dataclass ──────────────────────────────────────
@@ -414,6 +414,11 @@ class AppConfig:
         # ⭐v2.4：双模式加载
         # 模式 1（新）：api_keys: list[{env: "ZHIPU_KEY_1"}, ...]
         # 模式 2（兼容）：api_key_env: "AI_API_KEY"（单 KEY）
+        # ⭐v2.6：配了 models 表时 KEY 可能整个来自飞书，本地环境变量缺失不算错。
+        # 必须在这里放行，不能只放宽 validate() —— require_env 会在 _from_dict
+        # 阶段就抛 ConfigError，进程连配置都加载不完，根本走不到远端降级那一步。
+        # 真正的"必须有 KEY"校验在 main.resolve_ai_config 三级降级之后。
+        _key_from_env = get_env if tables.models else require_env
         api_keys: list[APIKey] = []
         raw_keys = ai_raw.get("api_keys")
         if raw_keys:
@@ -423,12 +428,12 @@ class AppConfig:
                     raise ConfigError(
                         f"ai_provider.api_keys 项缺少 env 字段: {item!r}"
                     )
-                api_keys.append(APIKey(env=env_name, key=require_env(env_name)))
+                api_keys.append(APIKey(env=env_name, key=_key_from_env(env_name)))
         # 单 KEY 兼容模式
         api_key_env = ai_raw.get("api_key_env", "")
         api_key_value = ""
         if not api_keys and api_key_env:
-            api_key_value = require_env(api_key_env)
+            api_key_value = _key_from_env(api_key_env)
         backoff_raw = ai_raw.get("retry_backoff", [1, 2, 4])
         # 统一转成 list[float]（YAML 可能是 int）
         backoff_list: list[float] = [float(x) for x in backoff_raw]

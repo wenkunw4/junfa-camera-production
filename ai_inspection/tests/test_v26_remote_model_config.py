@@ -384,7 +384,86 @@ def test_resolve_raises_when_no_key_anywhere(
         main_mod.resolve_ai_config(cfg, MagicMock(), str(tmp_path / "config.yaml"))
 
 
-# ─── 6) 表路由与启动校验 ────────────────────────────────────
+# ─── 6) 从 YAML 加载：KEY 可以整个来自远端 ──────────────────
+
+
+_YAML = """
+feishu:
+  app_token: "at"
+  app_id_env: "T_APP_ID"
+  app_secret_env: "T_APP_SECRET"
+  tables:
+    units: "tu"
+    points: "tp"
+    rules: "tr"
+    records: "trec"
+    orders: "tord"
+{models_line}
+inspection_unit: "俊发城茉莉苑秩序,俊发城茉莉苑环境"
+site_name: "俊发城茉莉苑"
+ai_provider:
+  type: zhipu
+  api_key_env: "T_MODEL_KEY"
+  base_url: "https://open.bigmodel.cn/api/paas/v4/"
+  model: "glm-4.6v"
+screenshot:
+  source: screenshot
+schedule: {{}}
+"""
+
+
+def _write_yaml(tmp_path: Any, with_models: bool) -> str:
+    line = '    models: "tblmodels"' if with_models else ""
+    p = tmp_path / "config.yaml"
+    p.write_text(_YAML.format(models_line=line), encoding="utf-8")
+    return str(p)
+
+
+def test_load_without_local_model_key_when_models_table_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any,
+) -> None:
+    """⭐ 安装器不再写模型 KEY 后，配置必须仍能加载
+
+    这个缺陷在 _from_dict 阶段就发作：api_key_env 指向的环境变量不存在时
+    require_env 直接抛 ConfigError，进程连配置都读不完，**根本走不到**
+    resolve_ai_config 的远端降级。只放宽 validate() 是不够的。
+    """
+    monkeypatch.setenv("T_APP_ID", "cli_x")
+    monkeypatch.setenv("T_APP_SECRET", "sec_x")
+    monkeypatch.delenv("T_MODEL_KEY", raising=False)
+
+    cfg = AppConfig.load(_write_yaml(tmp_path, with_models=True))
+    assert cfg.feishu.tables.models == "tblmodels"
+    assert cfg.ai_provider.get_all_keys() == [], "本地无 KEY，等远端补"
+    assert cfg.site_name == "俊发城茉莉苑"
+
+
+def test_load_without_models_table_still_requires_local_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any,
+) -> None:
+    """没配 models 表 → 保持 v2.5 行为：缺 KEY 就拒绝启动"""
+    monkeypatch.setenv("T_APP_ID", "cli_x")
+    monkeypatch.setenv("T_APP_SECRET", "sec_x")
+    monkeypatch.delenv("T_MODEL_KEY", raising=False)
+
+    with pytest.raises(ConfigError, match="T_MODEL_KEY"):
+        AppConfig.load(_write_yaml(tmp_path, with_models=False))
+
+
+def test_load_uses_local_key_when_present(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any,
+) -> None:
+    """本地有 KEY 时仍照常读入，作为远端不可用时的兜底"""
+    monkeypatch.setenv("T_APP_ID", "cli_x")
+    monkeypatch.setenv("T_APP_SECRET", "sec_x")
+    monkeypatch.setenv("T_MODEL_KEY", "local_fallback_key")
+
+    cfg = AppConfig.load(_write_yaml(tmp_path, with_models=True))
+    assert cfg.ai_provider.get_all_keys() == ["local_fallback_key"]
+    assert cfg.local_ai_provider is not None, "load() 必须钉住本地基准"
+
+
+# ─── 7) 表路由与启动校验 ────────────────────────────────────
 
 
 def test_models_table_routes_to_own_app_token() -> None:

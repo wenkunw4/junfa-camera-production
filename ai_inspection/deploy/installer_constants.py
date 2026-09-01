@@ -90,6 +90,9 @@ DEFAULT_BASE_TOKEN = "U7BCbPxHeaA9ZLsnXU9cPVSanag"     # 基础表 app_token (�
 DEFAULT_TABLE_RULES  = "tblu5NVTkmgm8mE7"               # 巡检规则表 id
 DEFAULT_TABLE_POINTS = "tblAy24TaPvMEoNQ"               # 巡检点位表 id
 DEFAULT_TABLE_UNITS  = "tblzcmn03kwGznpY"               # 巡检单位表 id
+# v2.6 模型配置表：一个地块一行，安装器据此把「地块」做成下拉并校验该地块
+# 是否已配置模型。留空 = 关闭远端配置（config.yaml 的 tables.models 也会留空）。
+DEFAULT_TABLE_MODELS = "tblsq0qKGr9gh2Iu"
 
 # ── 业务包下载 URL (王大人 7/2 20:35 拍板, 隐藏可改) ──
 # 隐藏: 不在 UI 显示 URL 字段, 不让用户改
