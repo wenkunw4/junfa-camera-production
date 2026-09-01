@@ -141,12 +141,19 @@ def register_service(install_dir: Path, service_name: str = SERVICE_NAME) -> boo
 
     # 2. install
     print(f"  [1] nssm install {service_name}")
-    _run_nssm(nssm, ["install", service_name, str(python_exe), str(main_py), "--as-service"])
+    # ⭐ 必须经 set_env.py 启动，不能直接跑 main.py：
+    # main.py 只读 os.environ，自己不解析 .env；而安装器写的 .env 里
+    # FEISHU_APP_SECRET 是 Fernet 密文。set_env.py 负责
+    # 读 .env → 解密 → 注入环境变量 → 再拉起 main.py。
+    # 直接跑 main.py 会拿不到任何飞书凭证，启动即 ConfigError。
+    set_env_py = install_dir / "deploy" / "set_env.py"
+    entry = set_env_py if set_env_py.exists() else main_py
+    _run_nssm(nssm, ["install", service_name, str(python_exe), str(entry), "--as-service"])
 
     # 3. set 各种参数
     sets = [
         ["set", service_name, "AppDirectory", str(install_dir)],
-        ["set", service_name, "AppParameters", "main.py --as-service"],
+        ["set", service_name, "AppParameters", f"{entry.name if entry == main_py else 'deploy/set_env.py'} --as-service"],
         ["set", service_name, "DisplayName", DISPLAY_NAME],
         ["set", service_name, "Description", DESCRIPTION],
         ["set", service_name, "Start", "SERVICE_AUTO_START"],

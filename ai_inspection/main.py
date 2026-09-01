@@ -104,6 +104,10 @@ def parse_args() -> argparse.Namespace:
         "--inspection-unit", default=None,
         help="巡检单位（v2.4.18+ 仅记录；改 config.yaml 即可）",
     )
+    p.add_argument(
+        "--as-service", action="store_true",
+        help="以 Windows 服务方式运行（NSSM 注册时会带上；当前仅作标记）",
+    )
     return p.parse_args()
 
 

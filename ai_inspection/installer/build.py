@@ -149,18 +149,23 @@ def download_wheels(dest: Path) -> Path | None:
     Linux 的构建机上也能准备 Windows 的 wheel。
     """
     dest.mkdir(parents=True, exist_ok=True)
-    if any(dest.glob("*.whl")):
+    if any(dest.glob("pip-*.whl")) and len(list(dest.glob("*.whl"))) > 5:
         print(f"  ✅ wheels 已存在: {dest}")
         return dest
     req = PROJECT_ROOT / "requirements.txt"
-    cmd = [sys.executable, "-m", "pip", "download", "-d", str(dest), "-r", str(req),
-           "--platform", "win_amd64", "--python-version", "310",
-           "--only-binary=:all:"]
-    print("  ⬇️  下载 win_amd64/cp310 wheels…")
-    r = subprocess.run(cmd, capture_output=True, text=True)
-    if r.returncode != 0:
-        print(f"  ⚠️ wheels 下载失败，离线安装将回落在线镜像:\n{r.stderr[-400:]}")
-        return None
+    base = [sys.executable, "-m", "pip", "download", "-d", str(dest),
+            "--platform", "win_amd64", "--python-version", "310",
+            "--only-binary=:all:"]
+    # ⭐ pip 自身也要带：embeddable python 不含 pip，而 get-pip.py 需要联网
+    #    才能取到 pip。pip 的 wheel 本身是可执行 zip，装机时直接从里面
+    #    引导即可，全程不碰网络（现场断网实测踩过这个坑）。
+    for label, args in (("pip 引导包", ["pip", "setuptools", "wheel"]),
+                        ("业务依赖", ["-r", str(req)])):
+        print(f"  ⬇️  下载 {label}…")
+        r = subprocess.run(base + args, capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"  ⚠️ {label} 下载失败，离线安装将回落在线镜像:\n{r.stderr[-400:]}")
+            return None
     total = sum(f.stat().st_size for f in dest.glob("*.whl")) / 1024 / 1024
     print(f"  ✅ wheels: {len(list(dest.glob('*.whl')))} 个, {total:.1f} MB")
     return dest

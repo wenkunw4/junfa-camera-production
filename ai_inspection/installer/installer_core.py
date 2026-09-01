@@ -175,6 +175,10 @@ def _get_biz_pkg_url() -> str:
 
 
 # ── 异常类 ───────────────────────────────────
+class _SkipBackup(Exception):
+    """内部信号：无本地模型 KEY 时跳过 api_key.enc 备份（不是错误）"""
+
+
 class InstallerError(Exception):
     """安装过程中任何一步失败的统一异常"""
     def __init__(self, step: str, message: str, log_path: str = None):
@@ -818,11 +822,15 @@ class Installer(QObject):
 
         # 也存一份加密的 api_key.enc (冗余) —— v2.6 起 key 可能为空，空则不落盘
         api_key_enc_path = self.install_dir / "config" / "api_key.enc"
+        if not api_key_enc:
+            self._log("   (未配本地模型 KEY, 跳过 api_key.enc 备份)")
         try:
             if not api_key_enc:
-                raise FileNotFoundError("no local api key")
+                raise _SkipBackup()
             api_key_enc_path.parent.mkdir(parents=True, exist_ok=True)
             api_key_enc_path.write_text(api_key_enc, encoding="utf-8")
+        except _SkipBackup:
+            pass
         except Exception as e:
             self._log(f"⚠️ api_key.enc 备份失败: {e}")
 
@@ -919,9 +927,16 @@ class Installer(QObject):
                 self._log(f"  ⚠️ 镜像 {mirror} 异常: {e}")
 
         if last_err:
-            # pip 失败不致命, 警告即可 (王大人可能手动 pip install)
-            self._log(f"⚠️ pip install 全部失败, 继续安装. 用户可手动: {py_exe} -m pip install -r requirements.txt")
-            self._log(f"   最后错误: {last_err}")
+            # ⭐ 改为致命：依赖装不上，服务必然起不来。
+            # 之前只打警告继续，结果安装器报"✅ 安装完成"，服务却因
+            # ModuleNotFoundError 反复重启 —— 现场根本看不出装失败了。
+            raise InstallerError(
+                "Step 6",
+                f"依赖安装失败，装完服务也起不来，故中止安装。\n"
+                f"   最后错误: {last_err}\n\n"
+                f"   离线包排查: EXE 内是否带了 wheels（本次找到: {wheels}）\n"
+                f"   联网环境可手动补: {py_exe} -m pip install -r {req_file}"
+            )
 
         self._log("✅ Step 6 完成")
 
@@ -936,40 +951,75 @@ class Installer(QObject):
         return None
 
     def _ensure_pip(self, py_exe: Path):
-        """embeddable python 没 pip, 装一个"""
+        """给 embeddable python 装上 pip
+
+        ⭐ 现场实测教训：内置 get-pip.py 并**不足以**离线装 pip ——
+        get-pip.py 只是引导脚本，本身不含 pip，运行时要去 PyPI 下载。
+        断网现场它会一直重试到超时（实测卡满 120 秒），随后离线 wheels
+        安装因为"No module named pip"连锁失败，最终装出一个起不来的系统。
+
+        正确做法：pip 的 wheel 本身就是可执行 zip，直接从里面运行 pip
+        来安装 pip —— 这是官方推荐的无网引导方式，全程不碰网络。
+        """
         try:
-            r = subprocess.run([str(py_exe), "-m", "pip", "--version"], capture_output=True, text=True, timeout=10)
+            r = subprocess.run([str(py_exe), "-m", "pip", "--version"],
+                               capture_output=True, text=True, timeout=20)
             if r.returncode == 0:
-                return  # 已有 pip
+                self._log("  pip 已就绪")
+                return
         except Exception:
             pass
 
-        self._log("  embedded python 缺 pip, 装 get-pip.py...")
-        # 先找内置副本（离线全包）；找不到再下载到**安装目录**而不是 _MEIPASS
-        # —— _MEIPASS 是 PyInstaller 的临时解包目录，往里写没有意义且可能只读。
+        wheels = self._find_wheels_dir()
+
+        # 方案 A（首选，纯离线）：从 pip 的 wheel 内部运行 pip
+        if wheels:
+            pip_whls = sorted(wheels.glob("pip-*.whl"))
+            if pip_whls:
+                boot = pip_whls[-1] / "pip"
+                self._log(f"  离线引导 pip: {pip_whls[-1].name}")
+                try:
+                    r = subprocess.run(
+                        [str(py_exe), str(boot), "install", "--no-index",
+                         f"--find-links={wheels}", "pip", "setuptools", "wheel",
+                         "--disable-pip-version-check", "--no-warn-script-location"],
+                        capture_output=True, text=True, timeout=180,
+                    )
+                    if r.returncode == 0:
+                        self._log("  ✅ pip 离线安装成功")
+                        return
+                    self._log(f"  ⚠️ 离线引导 pip 失败: {r.stderr[-300:]}")
+                except Exception as e:
+                    self._log(f"  ⚠️ 离线引导 pip 异常: {e}")
+            else:
+                self._log("  ⚠️ 内置 wheels 里没有 pip-*.whl")
+
+        # 方案 B：get-pip.py（内置副本 + 指向本地 wheels，仍不联网）
         meipass = Path(getattr(sys, "_MEIPASS", "."))
         local = None
-        for cand in (meipass / "deploy" / "get-pip.py",
-                     meipass / "get-pip.py",
+        for cand in (meipass / "deploy" / "get-pip.py", meipass / "get-pip.py",
                      Path(__file__).parent / "deploy" / "get-pip.py"):
             if cand.exists():
                 local = cand
-                self._log(f"  用内置 get-pip.py: {cand}")
                 break
         if local is None:
             local = self.install_dir / "get-pip.py"
             try:
                 import urllib.request
                 self._log("  下载 get-pip.py...")
-                urllib.request.urlretrieve(
-                    "https://bootstrap.pypa.io/get-pip.py",
-                    str(local),
-                )
+                urllib.request.urlretrieve("https://bootstrap.pypa.io/get-pip.py", str(local))
             except Exception as e:
-                self._log(f"  ⚠️ 下载 get-pip.py 失败: {e}, 跳过 pip 装")
+                self._log(f"  ⚠️ 下载 get-pip.py 失败: {e}")
                 return
+        cmd = [str(py_exe), str(local), "--no-warn-script-location"]
+        if wheels:
+            # 关键：带上 --no-index，否则 get-pip 会去连 PyPI 并卡到超时
+            cmd += ["--no-index", f"--find-links={wheels}"]
         try:
-            subprocess.run([str(py_exe), str(local)], check=True, timeout=120)
+            self._log(f"  用 get-pip.py 装 pip{'（离线）' if wheels else ''}")
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if r.returncode != 0:
+                self._log(f"  ⚠️ 装 pip 失败: {r.stderr[-300:]}")
         except Exception as e:
             self._log(f"  ⚠️ 装 pip 失败: {e}")
 
