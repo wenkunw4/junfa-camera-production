@@ -36,9 +36,9 @@ jobs:
       # 目标机器用的是 Python 3.10 embeddable（兼容小区里的老 Windows）
       PY_EMBED_URL: https://www.python.org/ftp/python/3.10.2/python-3.10.2-embed-amd64.zip
       NSSM_URL: https://nssm.cc/release/nssm-2.24.zip
-      GET_PIP_URL: https://bootstrap.pypa.io/pip/3.10/get-pip.py
+      GET_PIP_URL: https://bootstrap.pypa.io/get-pip.py
       # 仓库里没有 ffmpeg.exe 时的兜底来源（固定 tag，不用 latest，保证可复现）
-      FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2024-11-06-14-19/ffmpeg-n7.1-latest-win64-gpl-7.1.zip
+      FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/ffmpeg-n8.1.2-50-g1a748fe2cd-win64-gpl-8.1.zip
 
     steps:
       - uses: actions/checkout@v4
@@ -55,17 +55,25 @@ jobs:
         shell: pwsh
         working-directory: ai_inspection/installer
         run: |
+          # 任一下载 404/超时都要立刻停并说清楚是哪个 URL —— 第一次跑就是
+          # 栽在两个我拼错的 URL 上，光看 Invoke-WebRequest 的异常很难定位
+          $ErrorActionPreference = 'Stop'
+          function Fetch($url, $out) {
+            Write-Host "下载 $url"
+            try { Invoke-WebRequest -Uri $url -OutFile $out }
+            catch { throw "下载失败: $url`n$($_.Exception.Message)" }
+          }
           New-Item -ItemType Directory -Force -Path deploy | Out-Null
 
           $embed = "deploy/python-3.10.2-embed-amd64.zip"
           if (-not (Test-Path $embed)) {
             Write-Host "下载 Python embeddable…"
-            Invoke-WebRequest -Uri $env:PY_EMBED_URL -OutFile $embed
+            Fetch $env:PY_EMBED_URL $embed
           }
 
           if (-not (Test-Path "deploy/nssm.exe")) {
             Write-Host "下载 NSSM…"
-            Invoke-WebRequest -Uri $env:NSSM_URL -OutFile "$env:TEMP/nssm.zip"
+            Fetch $env:NSSM_URL "$env:TEMP/nssm.zip"
             Expand-Archive "$env:TEMP/nssm.zip" -DestinationPath "$env:TEMP/nssm" -Force
             Copy-Item (Get-ChildItem "$env:TEMP/nssm" -Recurse -Filter nssm.exe |
                        Where-Object { $_.FullName -match 'win64' } |
@@ -75,7 +83,7 @@ jobs:
           # embeddable 版没有 pip，靠 get-pip.py 装；内置它才能完全离线
           if (-not (Test-Path "deploy/get-pip.py")) {
             Write-Host "下载 get-pip.py…"
-            Invoke-WebRequest -Uri $env:GET_PIP_URL -OutFile "deploy/get-pip.py"
+            Fetch $env:GET_PIP_URL "deploy/get-pip.py"
           }
 
           Get-ChildItem deploy | Format-Table Name, Length
@@ -92,7 +100,7 @@ jobs:
           } else {
             Write-Host "仓库无 ffmpeg.exe，从固定发行版下载…"
             New-Item -ItemType Directory -Force -Path ffmpeg | Out-Null
-            Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile "$env:TEMP/ffmpeg.zip"
+            Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile "$env:TEMP/ffmpeg.zip" -ErrorAction Stop
             Expand-Archive "$env:TEMP/ffmpeg.zip" -DestinationPath "$env:TEMP/ff" -Force
             Copy-Item (Get-ChildItem "$env:TEMP/ff" -Recurse -Filter ffmpeg.exe |
                        Select-Object -First 1).FullName "ffmpeg/ffmpeg.exe"
@@ -108,11 +116,13 @@ jobs:
           AI_INSPECTION_APP_ID: ${{ secrets.AI_INSPECTION_APP_ID }}
           AI_INSPECTION_APP_SECRET: ${{ secrets.AI_INSPECTION_APP_SECRET }}
         run: |
-          $args = @()
-          if ('${{ inputs.offline }}' -ne 'false') { $args += '--offline' }
-          if ('${{ inputs.debug }}'   -eq 'true')  { $args += '--debug' }
-          Write-Host "python build.py $args"
-          python build.py @args
+          # 注意：不能用 $args —— 那是 PowerShell 的自动变量
+          $buildArgs = @()
+          if ('${{ inputs.offline }}' -ne 'false') { $buildArgs += '--offline' }
+          if ('${{ inputs.debug }}'   -eq 'true')  { $buildArgs += '--debug' }
+          Write-Host "python build.py $buildArgs"
+          python build.py @buildArgs
+          if ($LASTEXITCODE -ne 0) { throw "build.py 退出码 $LASTEXITCODE" }
 
       - name: 校验产物
         shell: pwsh

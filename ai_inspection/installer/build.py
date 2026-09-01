@@ -266,7 +266,9 @@ def build(debug: bool = False, onedir: bool = False, offline: bool = False):
         "--windowed",
         "--noconfirm",
         "--clean",
-        "--noupx" if debug else "--upx-dir=upx",  # 调试时不压
+        # 仓库里没带 upx，传一个不存在的 --upx-dir 会让 PyInstaller 报警告；
+        # 目录不在就直接 --noupx，少一个不确定因素。
+        "--noupx" if (debug or not (HERE / "upx").is_dir()) else "--upx-dir=upx",
         # 排除大模块, 减小体积
         "--exclude-module=tkinter",
         "--exclude-module=unittest",
