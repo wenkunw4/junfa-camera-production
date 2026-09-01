@@ -13,6 +13,9 @@
   - 王大人 10:23: DeepSeek 弹窗默认 [No] 切回智谱
 """
 
+import os
+
+
 # ── 6 厂商下拉联动默认值 (银柱已对齐 6 厂商, BUG 38 拍板加 custom) ──
 # 王大人 2026-07-10 13:52 拍板: 加 "其他(custom)" 让用户填任意 OpenAI 兼容大模型
 PROVIDER_DEFAULTS = {
@@ -56,8 +59,32 @@ PROVIDER_VISION_SUPPORT = {
 
 # v2.5.8 王大人当前用的默认值 (从 .env 读不到时 fallback)
 # 王大人 2026-07-02 11:55 拍板: 改为王大人新飞书应用, 默认填好, Secret 隐藏显示
-DEFAULT_APP_ID      = "<REDACTED_SEE_GITHUB_SECRETS>"   # 王大人新飞书应用 (20 字符, 不是 18)
-DEFAULT_APP_SECRET  = "<REDACTED_SEE_GITHUB_SECRETS>"  # 隐藏显示 (王大人拍板)
+
+# ── 飞书应用凭证（不硬编码，见下）──────────────────────
+#
+# WHY 不写死在这里：本文件在版本库中，硬编码等于把生效中的飞书应用凭证
+# 明文提交。取值顺序：
+#   ① 环境变量 AI_INSPECTION_APP_ID / AI_INSPECTION_APP_SECRET
+#   ② 打包时由 build.py 生成的 _secrets.py（已 .gitignore，只存在于构建机与 exe 内）
+#   ③ 空串 —— UI 字段留空，由安装人员现场填写
+#
+# 打包前在构建机上先 export 这两个环境变量，build.py 会把它们烧进 exe。
+
+
+def _load_secret(name: str) -> str:
+    """按 环境变量 → _secrets.py → 空串 的顺序取凭证"""
+    val = os.environ.get(f"AI_INSPECTION_{name}", "").strip()
+    if val:
+        return val
+    try:
+        import _secrets  # 打包产物，源码树中不存在
+    except ImportError:
+        return ""
+    return str(getattr(_secrets, name, "") or "").strip()
+
+
+DEFAULT_APP_ID      = _load_secret("APP_ID")
+DEFAULT_APP_SECRET  = _load_secret("APP_SECRET")
 DEFAULT_PROVIDER    = "智谱"
 
 # 业务包下载 URL (王大人 2026-07-02 15:00 拍板)

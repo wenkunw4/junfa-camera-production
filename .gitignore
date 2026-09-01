@@ -50,3 +50,6 @@ bad_responses/
 # DEPLOY.md 含明文实时凭证（FEISHU_APP_SECRET / 智谱 Key）
 # 脱敏后删掉下面这行即可入库
 ai_inspection/DEPLOY.md
+
+# ── 打包时注入的凭证（build.py 从环境变量生成）──────
+_secrets.py

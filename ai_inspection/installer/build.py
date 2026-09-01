@@ -38,6 +38,39 @@ HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = HERE.parent
 
 
+# ── 凭证注入（不入版本库）────────────────────────────
+#
+# WHY: installer_constants.py 在版本库里，硬编码飞书凭证等于明文提交。
+#      改为打包时从构建机的环境变量生成 _secrets.py，值只存在于构建机与
+#      产出的 exe 内。_secrets.py 已在 .gitignore 中。
+_SECRET_ENVS = ("APP_ID", "APP_SECRET")
+
+
+def write_secrets() -> bool:
+    """从环境变量生成 installer/_secrets.py；返回是否拿到了全部凭证"""
+    values = {
+        name: os.environ.get(f"AI_INSPECTION_{name}", "").strip()
+        for name in _SECRET_ENVS
+    }
+    missing = [n for n, v in values.items() if not v]
+    target = HERE / "_secrets.py"
+    body = [
+        "# -*- coding: utf-8 -*-",
+        '"""打包时由 build.py 从环境变量生成 —— 不要提交，不要手改。"""',
+        "",
+    ]
+    for name, val in values.items():
+        body.append(f"{name} = {val!r}")
+    target.write_text("\n".join(body) + "\n", encoding="utf-8")
+    if missing:
+        print(f"  ⚠️  未设置环境变量: {', '.join('AI_INSPECTION_' + m for m in missing)}")
+        print("      打出的 EXE 里对应字段将留空，需安装人员现场手填。")
+        print("      要预填请先: export AI_INSPECTION_APP_ID=... AI_INSPECTION_APP_SECRET=...")
+        return False
+    print(f"  ✅ 凭证已注入 {target.name}（{', '.join(values)}）")
+    return True
+
+
 def build(debug: bool = False, onedir: bool = False):
     """跑 PyInstaller 打包"""
     # 1. 检查依赖
@@ -50,6 +83,8 @@ def build(debug: bool = False, onedir: bool = False):
     except ImportError:
         print("  ❌ PyInstaller 没装, 请: pip install pyinstaller")
         sys.exit(1)
+
+    write_secrets()
 
     for mod in ["PyQt5", "cryptography"]:
         try:
@@ -133,6 +168,9 @@ def build(debug: bool = False, onedir: bool = False):
         "--hidden-import=win32com",
         "--hidden-import=win32com.client",
         "--hidden-import=winshell",
+        # _secrets 是 build 时生成的，且在 try/except ImportError 里被引用，
+        # PyInstaller 静态分析扫不到，必须显式声明
+        "--hidden-import=_secrets",
         # 单独 EXE vs 目录
         "--onefile" if not onedir else "--onedir",
     ] + icon_arg
