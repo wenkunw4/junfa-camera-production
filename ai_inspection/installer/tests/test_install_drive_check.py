@@ -346,3 +346,76 @@ def test_ui_appends_on_browse_and_drive_root() -> None:
     browse = src[src.index("def _on_browse_dir"):src.index("def _refresh_next_btn")]
     assert "ensure_install_subdir(d)" in browse, "浏览后没补子目录"
     assert "is_windows_drive_root(install_dir)" in src, "手输盘根没兜住"
+
+
+# ─── 重启前配置校验（deploy/check_config.py）──────────────
+
+
+def _load_checker():
+    import importlib.util
+    path = INSTALLER_DIR.parent / "deploy" / "check_config.py"
+    spec = importlib.util.spec_from_file_location("check_config", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@pytest.mark.parametrize("path, expect", [
+    ("D:\\ai_inspection\\screenshots", "D:"),
+    ("Q:/ai_inspection/screenshots", "Q:"),   # 正斜杠也要认（patch 后就是这种）
+    ("logs/app.log", ""),
+    ("/opt/x", ""),
+])
+def test_checker_parses_drive(path: str, expect: str) -> None:
+    """⭐ 必须用 PureWindowsPath
+
+    macOS/Linux 上 Path("Q:/x") 是相对路径，mkdir 会建一个名叫 "Q:" 的目录，
+    盘符检查等于没做 —— 而且开发机上测不出来。
+    """
+    assert _load_checker()._windows_drive(path) == expect
+
+
+def test_checker_blocks_missing_drive(monkeypatch: pytest.MonkeyPatch) -> None:
+    """⭐ 配置里的盘不存在时必须拦下，这正是现场那台 E 盘机器踩的坑"""
+    c = _load_checker()
+    # 只动模块自己的函数。改全局 os.name 会让 pathlib 在 macOS 上尝试构造
+    # WindowsPath，直接把 pytest 进程干崩（踩过）。
+    monkeypatch.setattr(c, "_is_windows", lambda: True)
+    monkeypatch.setattr(c, "_available_drives", lambda: ["C:", "E:"])
+    monkeypatch.setattr(c.Path, "exists", lambda self: str(self) in ("C:\\", "E:\\"))
+    c.problems.clear(); c.notes.clear()
+    c.check_paths({"screenshot": {"output_dir": "D:\\ai_inspection\\screenshots"}})
+    assert c.problems and "没有这个盘" in c.problems[0]
+
+
+def test_checker_flags_empty_site_name() -> None:
+    c = _load_checker()
+    c.problems.clear()
+    c.check_required({"site_name": "  ", "feishu": {}, "ai_provider": {}})
+    assert any("site_name" in p for p in c.problems)
+
+
+def test_restart_cmd_validates_before_restarting() -> None:
+    """⭐ 校验必须跑在 nssm stop 之前
+
+    顺序反了这个脚本就没有意义：配置改坏时服务照样被停掉，
+    然后起来无限刷「配置加载失败」—— 比不重启还糟。
+    """
+    src = (INSTALLER_DIR.parent / "deploy" / "restart.cmd").read_text(encoding="utf-8")
+    assert src.index("check_config.py") < src.index('stop "%SERVICE_NAME%"')
+    assert "Config check FAILED" in src and "NOT restarted" in src
+
+
+def test_restart_cmd_has_no_hardcoded_drive() -> None:
+    """安装目录必须从脚本自身位置推导 —— 现在装哪个盘都有可能"""
+    src = (INSTALLER_DIR.parent / "deploy" / "restart.cmd").read_text(encoding="utf-8")
+    assert '%%~fI' in src and '"%~dp0.."' in src
+    import re
+    for hit in re.findall(r"[A-Za-z]:\\\\ai_inspection", src):
+        pytest.fail(f"restart.cmd 里有写死的路径: {hit}")
+
+
+def test_restart_cmd_is_pure_ascii() -> None:
+    """历史坑 v2.4.40：cmd 里出现中文会因代码页解析失败"""
+    raw = (INSTALLER_DIR.parent / "deploy" / "restart.cmd").read_bytes()
+    assert all(b < 128 for b in raw)
