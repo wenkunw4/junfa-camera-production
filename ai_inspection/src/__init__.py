@@ -11,7 +11,7 @@
 - utils.py             基础设施（日志 / 时间 / 异常基类）
 """
 
-__version__ = "2.6.1"
+__version__ = "2.6.2"
 __all__ = [
     "ai_provider",
     "config",

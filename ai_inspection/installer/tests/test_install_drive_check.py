@@ -288,3 +288,61 @@ def test_original_exe_name_kept_for_inno_setup() -> None:
     src = (INSTALLER_DIR / "build.py").read_text(encoding="utf-8")
     assert '"--name=installer_ui"' in src
     assert 'dist" / "installer_ui.exe"' in src
+
+
+# ─── 安装目录自动补二级目录 ─────────────────────────────────
+
+
+@pytest.mark.parametrize("picked, expect", [
+    ("E:\\",                  "E:\\ai_inspection\\"),   # 选盘 —— 对话框就返回这个
+    ("E:",                    "E:\\ai_inspection\\"),   # 盘相对路径也要补成绝对
+    ("E:\\软件",              "E:\\软件\\ai_inspection\\"),
+    ("C:\\Program Files",     "C:\\Program Files\\ai_inspection\\"),
+])
+def test_browse_appends_subdir(picked: str, expect: str) -> None:
+    """⭐ 浏览对话框返回的是已存在的目录，选 E 盘就是 "E:\\"
+
+    直接拿它当安装目录会把业务包/python/ffmpeg/logs 全摊在盘根上，
+    而且 uninstall.cmd 的盘根保护会拒绝执行 —— 装完卸不掉。
+    """
+    assert ic.ensure_install_subdir(picked) == expect
+
+
+@pytest.mark.parametrize("picked", [
+    "E:\\ai_inspection",
+    "E:\\ai_inspection\\",
+    "D:\\AI_Inspection",      # Windows 路径大小写不敏感
+])
+def test_no_double_append(picked: str) -> None:
+    """已经以 ai_inspection 结尾的不重复追加，否则会变成 …\\ai_inspection\\ai_inspection"""
+    out = ic.ensure_install_subdir(picked)
+    assert out.rstrip("\\").lower().count("ai_inspection") == 1, out
+
+
+def test_empty_input_unchanged() -> None:
+    """空串交回调用方走默认值逻辑，不在这里编一个出来"""
+    assert ic.ensure_install_subdir("") == ""
+
+
+@pytest.mark.parametrize("path, expect", [
+    ("E:\\", True), ("E:", True),
+    ("E:\\ai_inspection", False), ("E:\\x\\y", False),
+    ("/opt/ai", False), ("", False),
+])
+def test_drive_root_detection(path: str, expect: bool) -> None:
+    assert ic.is_windows_drive_root(path) is expect
+
+
+def test_drive_relative_path_is_made_absolute() -> None:
+    """⭐ "E:" 不是 "E:\\" —— 拼出 E:ai_inspection 是盘相对路径，
+    装到哪要看进程 cwd，等于把安装位置交给运气。"""
+    out = ic.ensure_install_subdir("E:")
+    assert out.startswith("E:\\"), out
+
+
+def test_ui_appends_on_browse_and_drive_root() -> None:
+    """UI 两处都要接上：浏览之后、以及手输光秃秃盘符点下一步时"""
+    src = (INSTALLER_DIR / "installer_ui.py").read_text(encoding="utf-8")
+    browse = src[src.index("def _on_browse_dir"):src.index("def _refresh_next_btn")]
+    assert "ensure_install_subdir(d)" in browse, "浏览后没补子目录"
+    assert "is_windows_drive_root(install_dir)" in src, "手输盘根没兜住"

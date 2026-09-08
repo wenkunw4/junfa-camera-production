@@ -19,7 +19,7 @@ import os
 # ── 版本号唯一来源 ─────────────────────────
 # 以前 installer_core / installer_ui / installer_nssm / config.yaml 各写各的,
 # 结果一路停在 2.5.8 没人同步。安装器这边统一从这里取。
-APP_VERSION = "2.6.1"
+APP_VERSION = "2.6.2"
 
 
 # ── 6 厂商下拉联动默认值 (银柱已对齐 6 厂商, BUG 38 拍板加 custom) ──

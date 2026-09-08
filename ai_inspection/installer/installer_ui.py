@@ -53,7 +53,7 @@ from feishu_lookup import FeishuLookupError, fetch_plots
 # 引入安装器核心 (8 步安装逻辑)
 # 实际类名是 Installer, 不是 InstallerCore (王大人 2026-07-02 13:39 踩坑, 我猜错了)
 from installer_core import Installer as InstallerCore
-from installer_core import check_install_drive
+from installer_core import check_install_drive, ensure_install_subdir, is_windows_drive_root
 
 from PyQt5.QtCore import Qt, QRegExp, QTimer, pyqtSignal
 from PyQt5.QtGui import QRegExpValidator, QFont, QIcon
@@ -462,9 +462,10 @@ class InstallerWindow(QMainWindow):
         if d:
             # 统一用 Windows 风格反斜杠
             d = d.replace("/", "\\")
-            if not d.endswith("\\"):
-                d += "\\"
-            self.install_dir.setText(d)
+            # ⭐ 补上 ai_inspection 这一级：对话框返回的是**已存在**的目录，
+            # 选 E 盘拿到的就是 "E:\\"，直接用会把业务包/python/ffmpeg/logs
+            # 全摊在盘根上，卸载脚本的盘根保护还会拒绝执行 —— 装完卸不掉。
+            self.install_dir.setText(ensure_install_subdir(d))
 
     def _refresh_next_btn(self):
         """实时校验: 9 字段都非空 + 格式对, 才能点下一步"""
@@ -626,6 +627,10 @@ class InstallerWindow(QMainWindow):
         install_dir = self.install_dir.text().strip()
         if not install_dir:
             install_dir = "D:\\ai_inspection\\"
+        # 手输一个光秃秃的盘符也补上子目录。只拦盘根这一种 —— 用户特意写
+        # E:\\myapps\\video 是他自己的选择，不该被改写。
+        if is_windows_drive_root(install_dir):
+            install_dir = ensure_install_subdir(install_dir)
         if not install_dir.endswith("\\"):
             install_dir += "\\"
 

@@ -52,7 +52,7 @@ try:
     from installer_constants import APP_VERSION as _APP_VERSION
 except ImportError:      # 极端情况下常量模块不可用时不阻断安装，特性自动关闭
     _DEFAULT_TABLE_MODELS = ""
-    _APP_VERSION = "2.6.1"   # 常量模块不可用时的兜底, 与 APP_VERSION 保持一致
+    _APP_VERSION = "2.6.2"   # 常量模块不可用时的兜底, 与 APP_VERSION 保持一致
     BIZ_PKG_NAMES = ("ai_inspection_business.tar.gz",
                      "ai_inspection_20260701_final_full.tar.gz")
 
@@ -86,6 +86,40 @@ def parse_windows_drive(install_dir: str) -> str:
     if len(drive) == 2 and drive[1] == ":" and drive[0].isalpha():
         return drive.upper()
     return ""
+
+
+INSTALL_LEAF = "ai_inspection"
+
+
+def ensure_install_subdir(path: str, leaf: str = INSTALL_LEAF) -> str:
+    """确保安装目录带上 ai_inspection 这一级子目录
+
+    浏览对话框返回的是一个**已存在**的目录 —— 选 E 盘拿到的就是 "E:\\"。
+    直接拿它当安装目录, 业务包 / python / ffmpeg / logs 会全摊在盘根上,
+    而且 uninstall.cmd 的盘根保护会拒绝执行, 等于装完卸不掉。
+
+    已经以 leaf 结尾的不重复追加 —— 否则用户浏览到现有的 E:\\ai_inspection
+    就会变成 E:\\ai_inspection\\ai_inspection。Windows 路径大小写不敏感,
+    比较时统一转小写。
+    """
+    from pathlib import PureWindowsPath
+    if not path or not path.strip():
+        return path
+    p = PureWindowsPath(path.strip())
+    # "E:" 不是 "E:\\" —— 前者是"E 盘的当前目录", 拼出来的 E:ai_inspection
+    # 是个盘相对路径, 装到哪要看进程 cwd。补上根分隔符再拼。
+    if p.drive and not p.root:
+        p = PureWindowsPath(p.drive + "\\") / p.relative_to(p.drive)
+    if p.name.lower() != leaf.lower():
+        p = p / leaf
+    return str(p) + "\\"
+
+
+def is_windows_drive_root(path: str) -> bool:
+    """是不是光秃秃一个盘符 (E:\\ / E:) —— 这种绝不能直接当安装目录"""
+    from pathlib import PureWindowsPath
+    p = PureWindowsPath(path.strip()) if path else PureWindowsPath("")
+    return bool(p.drive) and p.name == ""
 
 
 def list_available_drives() -> list[str]:
@@ -819,6 +853,7 @@ class Installer(QObject):
                     content, site, biz_token, biz_table,
                     base_token, table_units, table_points, table_rules,
                     ptype, base_url, model, api_key_env,
+                    self.install_dir,
                 )
                 cfg_path.write_text(content, encoding="utf-8")
                 self._log(f"  使用业务包 config.yaml 模板 (UTF-8) + patch 11 字段")
@@ -1288,7 +1323,8 @@ def _set_scalar(content: str, key: str, value: str, *, indented: bool = True) ->
 
 def _patch_config_template(content: str, site: str, biz_token: str, biz_table: str,
                           base_token: str, table_units: str, table_points: str, table_rules: str,
-                          ptype: str, base_url: str, model: str, api_key_env: str) -> str:
+                          ptype: str, base_url: str, model: str, api_key_env: str,
+                          install_dir: Path) -> str:
     """用 site / biz_token / biz_table / base_token / table_units / table_points / table_rules
     / ptype / base_url / model / api_key_env
     改业务包 config.yaml 模板 (11 个字段)
@@ -1296,6 +1332,9 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
     否则王大人改大模型版本写到 yaml 还是默认 glm-4.6v
     BUG 37 (王大人 2026-07-10 11:50 拍板): 新增基础表 4 字段 patch (app_token + units/points/rules),
     否则王大人换 base 后 yaml 里还是默认 base (U7BCbPxHeaA9ZLsnXU9cPVSanag)
+    v2.6.2: 新增 screenshot.output_dir patch —— 模板里写死 D:\\ai_inspection\\screenshots,
+    装到 E 盘的机器上截图目录还指着 D 盘, 程序起来就报"路径不可写"然后反复重启。
+    另一条 _write_config_fresh 路径早就用了 install_dir, 偏偏平时不走那条。
     """
     import re
     new_unit = f"{site}秩序,{site}环境"
@@ -1391,7 +1430,11 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
     # ⭐ 用统一替换器兜住带行尾注释的字段（site_name / models 都是这么漏掉的），
     # 并逐项校验 —— patch 失败必须报出来，不能像之前那样静默留着模板里的旧值。
     failed = []
-    fields = [("site_name", site)]
+    # 用正斜杠: _set_scalar 会给值加双引号, 而 YAML 双引号里的 \a 是非法转义,
+    # 直接写 E:\ai_inspection\... 会让整个 config.yaml 解析失败。
+    # Windows 认正斜杠, pathlib 也认。
+    shot_dir = str(install_dir / "screenshots").replace("\\", "/")
+    fields = [("site_name", site), ("output_dir", shot_dir)]
     # models 为空 = 远端配置特性关闭。这种情况不去改模板，免得把模板里
     # 本来正确的表 ID 覆盖成空串，静默把特性关掉。
     if FEISHU_BASE_TABLES.get("models"):
@@ -1406,11 +1449,11 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
             f"config.yaml 模板里这些字段没能写入: {failed}\n"
             f"   业务包模板可能缺少对应的行，请检查 config.yaml。",
         )
-    _verify_patched(content, site)
+    _verify_patched(content, site, shot_dir)
     return content
 
 
-def _verify_patched(content: str, site: str) -> None:
+def _verify_patched(content: str, site: str, shot_dir: str = "") -> None:
     """解析 patch 后的 config.yaml，确认关键字段真的写进去了
 
     WHY: patch 全靠正则，任何一条不匹配都是**静默无操作** —— 装出来的
@@ -1428,6 +1471,10 @@ def _verify_patched(content: str, site: str) -> None:
     units = str(d.get("inspection_unit") or "")
     if site not in units:
         problems.append(f"inspection_unit 不含地块名 {site!r}，实际 {units!r}")
+    if shot_dir:
+        got = str((d.get("screenshot") or {}).get("output_dir") or "")
+        if got.replace("\\", "/").rstrip("/") != shot_dir.rstrip("/"):
+            problems.append(f"screenshot.output_dir 期望 {shot_dir!r}，实际 {got!r}")
     if problems:
         raise InstallerError(
             "Step 4",
