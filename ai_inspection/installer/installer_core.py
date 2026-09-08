@@ -71,6 +71,47 @@ FEISHU_BASE_TABLES = {
 INSTALLER_VERSION = "2.5.8"
 
 # 业务包路径 (开发模式: 相对 installer/ 上两级找; 打包模式: 在 _MEIPASS/ai_inspection)
+def parse_windows_drive(install_dir: str) -> str:
+    """从安装路径里取出 Windows 盘符（如 "D:"）；不是盘符路径则返回 ""
+
+    用 PureWindowsPath 而不是 Path：Path 在 macOS/Linux 上是 PosixPath，
+    解析不出 "D:\\..." 的盘符，会让这个检查在非 Windows 上静默失效
+    （也就没法在开发机上测到 Windows 那条分支）。
+    """
+    from pathlib import PureWindowsPath
+    drive = PureWindowsPath(install_dir).drive
+    # UNC 路径（\\server\share）也会有 drive，但没有盘符含义，排除掉
+    if len(drive) == 2 and drive[1] == ":" and drive[0].isalpha():
+        return drive.upper()
+    return ""
+
+
+def list_available_drives() -> list[str]:
+    """列出这台机器上实际存在的盘符（如 ["C:", "D:"]）；非 Windows 返回 []"""
+    if os.name != "nt":
+        return []
+    return [f"{ch}:" for ch in "CDEFGHIJKLMNOPQRSTUVWXYZAB"
+            if Path(f"{ch}:\\").exists()]
+
+
+def check_install_drive(install_dir: str) -> tuple[bool, str, list[str]]:
+    """检查安装目录所在盘符是否存在
+
+    :return: (是否可用, 盘符, 当前可用盘符列表)
+
+    WHY: 部分现场机器没有 D 盘，而安装器默认值是 D:\ai_inspection\。
+    直接往下走会在 8 步流程里以各种难懂的方式失败（解压失败 / 写配置失败），
+    现场很难看出根因是"盘不存在"。这里在点「下一步」时就拦下来。
+
+    刻意**不自动改到 C 盘** —— 装在哪个盘是运维的决定：C 盘可能是小容量
+    SSD、可能有磁盘配额、可能被组策略限制。代码只负责把问题和可选项讲清楚。
+    """
+    drive = parse_windows_drive(install_dir)
+    if not drive or os.name != "nt":
+        return True, drive, []      # 非盘符路径 / 非 Windows：交给磁盘空间预检
+    return Path(drive + "\\").exists(), drive, list_available_drives()
+
+
 def _find_business_package():
     """找业务包 tar.gz
 

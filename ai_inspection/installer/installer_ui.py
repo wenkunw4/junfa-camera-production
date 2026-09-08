@@ -52,6 +52,7 @@ from feishu_lookup import FeishuLookupError, fetch_plots
 # 引入安装器核心 (8 步安装逻辑)
 # 实际类名是 Installer, 不是 InstallerCore (王大人 2026-07-02 13:39 踩坑, 我猜错了)
 from installer_core import Installer as InstallerCore
+from installer_core import check_install_drive
 
 from PyQt5.QtCore import Qt, QRegExp, QTimer, pyqtSignal
 from PyQt5.QtGui import QRegExpValidator, QFont, QIcon
@@ -528,6 +529,28 @@ class InstallerWindow(QMainWindow):
     # ─────────────────────────────────────────────
     # D 盘空间预检 (王大人 2026-07-01 拍板)
     # ─────────────────────────────────────────────
+    def check_install_drive(self) -> bool:
+        """安装盘不存在时拦下来，提示用户改目录（不自动改）
+
+        现场有部分机器没有 D 盘，而默认值是 D:\\ai_inspection\\。
+        这里只报告问题并列出可用盘符，装到哪个盘由运维决定 ——
+        C 盘可能是小容量 SSD、可能有配额或组策略限制，代码不替人做主。
+        """
+        install_dir = self.install_dir.text().strip() or "D:\\ai_inspection\\"
+        ok, drive, avail = check_install_drive(install_dir)
+        if ok:
+            return True
+        QMessageBox.critical(
+            self,
+            "安装盘不存在",
+            f"安装目录指向 {drive} 盘，但这台电脑上没有这个盘。\n\n"
+            f"当前可用盘符：{'  '.join(avail) if avail else '未检测到'}\n\n"
+            f"请点「浏览…」重新选择安装目录后再继续。",
+        )
+        self.install_dir.setFocus()
+        self.install_dir.selectAll()
+        return False
+
     def check_disk_space(self) -> bool:
         """
         检查安装目录所在盘符剩余空间, 不足弹警告并返回 False
@@ -589,7 +612,13 @@ class InstallerWindow(QMainWindow):
             QMessageBox.warning(self, "校验失败", "\n".join(errors))
             return
 
-        # D 盘空间预检 (王大人 2026-07-01 拍板, 早于 8 步安装)
+        # ⭐ 盘符存在性检查 —— 必须排在空间预检**之前**：
+        # 盘不存在时 shutil.disk_usage 会抛异常，而空间预检对异常是
+        # "警告但放行"，于是会一路装到解压那步才失败，现场看不出根因。
+        if not self.check_install_drive():
+            return
+
+        # 磁盘空间预检 (王大人 2026-07-01 拍板, 早于 8 步安装)
         if not self.check_disk_space():
             return  # 弹过警告了, 直接拦
 
