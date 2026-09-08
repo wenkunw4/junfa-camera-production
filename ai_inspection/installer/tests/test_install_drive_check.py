@@ -236,3 +236,55 @@ def test_no_hardcoded_version_in_user_facing_strings() -> None:
         for hit in LITERAL.findall(code):
             assert "APP_VERSION" in hit or "{" in hit, \
                 f"{name} 里仍有写死的版本号: {hit}"
+
+
+# ─── 成品文件名 ─────────────────────────────────────────────
+
+
+def _load_build_module():
+    """build.py 不是包的一部分，按路径加载"""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build", INSTALLER_DIR / "build.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_release_exe_name_carries_version() -> None:
+    """成品文件名必须带版本号
+
+    以前全叫 installer_ui.exe，现场同时存着几版根本分不清，只能靠文件日期猜。
+    """
+    import installer_constants as C
+    name = _load_build_module().RELEASE_EXE_NAME
+    assert name.endswith(".exe")
+    assert C.APP_VERSION in name, f"成品名不含版本号: {name}"
+
+
+def test_release_exe_name_is_ascii() -> None:
+    """⭐ 打包链路上 PyInstaller、PowerShell 校验、artifact 上传三处都碰这个
+    字符串，Windows 的 cp1252 已经坑过一次（build.py 里的中文 print 直接把
+    打包中断）。文件名保持纯 ASCII。"""
+    name = _load_build_module().RELEASE_EXE_NAME
+    assert all(ord(ch) < 128 for ch in name), f"成品名含非 ASCII 字符: {name}"
+
+
+def test_workflow_glob_matches_release_name() -> None:
+    """⭐ 工作流找成品用的通配符必须能匹配 build.py 实际产出的文件名
+
+    两边对不上时打包会失败，但那要等 10 分钟跑完 CI 才知道。
+    """
+    import fnmatch
+    name = _load_build_module().RELEASE_EXE_NAME
+    wf = (INSTALLER_DIR.parent.parent / ".github" / "workflows"
+          / "build-installer.yml").read_text(encoding="utf-8")
+    pattern = "ai_inspection_installer_v*.exe"
+    assert pattern in wf, "工作流里找不到成品通配符"
+    assert fnmatch.fnmatch(name, pattern), f"{name} 匹配不上工作流的 {pattern}"
+
+
+def test_original_exe_name_kept_for_inno_setup() -> None:
+    """installer_ui.exe 原名要保留：两个 .iss 认这个名字，改名会断掉 Inno 链路"""
+    src = (INSTALLER_DIR / "build.py").read_text(encoding="utf-8")
+    assert '"--name=installer_ui"' in src
+    assert 'dist" / "installer_ui.exe"' in src

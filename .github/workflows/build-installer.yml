@@ -132,18 +132,26 @@ jobs:
         shell: pwsh
         working-directory: ai_inspection/installer
         run: |
-          $exe = "dist/installer_ui.exe"
-          if (-not (Test-Path $exe)) { throw "打包产物不存在: $exe" }
-          $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
-          Write-Host "installer_ui.exe = $mb MB"
+          # 用通配符找成品：文件名带版本号，而版本号来自 installer_constants.APP_VERSION，
+          # 工作流不该再写死一份。
+          $found = @(Get-ChildItem "dist/ai_inspection_installer_v*.exe" -ErrorAction SilentlyContinue)
+          if ($found.Count -ne 1) {
+            throw "dist/ 里应恰好有 1 个成品 exe，实际 $($found.Count) 个"
+          }
+          $exe = $found[0]
+          $mb = [math]::Round($exe.Length / 1MB, 1)
+          Write-Host "$($exe.Name) = $mb MB"
           # 离线全包至少应有业务包(约30MB)+wheels(18MB)+PyQt5(约40MB)
           if ('${{ inputs.offline }}' -ne 'false' -and $mb -lt 80) {
             throw "离线包只有 $mb MB，内嵌资源多半没打进去"
           }
+          # 传给下游步骤当 artifact 名，让下载下来的压缩包也带版本号
+          $stem = [IO.Path]::GetFileNameWithoutExtension($exe.Name)
+          "RELEASE_STEM=$stem" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - uses: actions/upload-artifact@v4
         with:
-          name: installer_ui-${{ github.sha }}
-          path: ai_inspection/installer/dist/installer_ui.exe
+          name: ${{ env.RELEASE_STEM }}-${{ github.sha }}
+          path: ai_inspection/installer/dist/ai_inspection_installer_v*.exe
           retention-days: 30
           if-no-files-found: error

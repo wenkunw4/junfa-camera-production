@@ -6,7 +6,6 @@ PyInstaller 打包脚本
 日期: 2026-07-01
 
 把 installer_ui.py 打成单文件 EXE (含 PyQt5 + cryptography)
-给 Inno Setup 调用, 拷到 dist/installer_ui.exe
 
 打包前准备:
   1. pip install pyinstaller pyqt5 cryptography pywin32
@@ -25,7 +24,8 @@ PyInstaller 打包脚本
     wine ~/.wine/drive_c/Python310/python.exe -m PyInstaller installer.spec
 
 输出:
-  dist/installer_ui.exe (单文件, ~30MB, UPX 压后 ~20MB)
+  dist/installer_ui.exe                        PyInstaller 原始产物, Inno Setup 的 .iss 认这个名字
+  dist/ai_inspection_installer_v<版本>.exe     发给现场的成品, 文件名自带版本号
 """
 
 from __future__ import annotations
@@ -38,6 +38,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROJECT_ROOT = HERE.parent
+
+sys.path.insert(0, str(HERE))
+from installer_constants import APP_VERSION   # noqa: E402  版本号唯一来源
+
+# 发给现场的成品名。带版本号是为了让人拿到文件就知道是哪一版 —— 之前全叫
+# installer_ui.exe，现场同时存着几版根本分不清，只能靠文件日期猜。
+# 用 ASCII 不用中文: 打包链路上 PyInstaller --name、PowerShell 校验、
+# artifact 上传三处都碰这个字符串, 之前已经被 Windows 的 cp1252 坑过一次。
+RELEASE_EXE_NAME = f"ai_inspection_installer_v{APP_VERSION}.exe"
 
 # Windows 上 Python 的 stdout 默认走 cp1252/GBK，本文件里的中文 print 会直接
 # 抛 UnicodeEncodeError 把打包中断（GitHub Actions runner 上实测如此）。
@@ -322,29 +331,29 @@ def build(debug: bool = False, onedir: bool = False, offline: bool = False):
         print(f"  ❌ PyInstaller 失败: {e}")
         sys.exit(1)
 
-    # 5. 复制到 dist/ 给 Inno Setup 用
+    # 5. 产出带版本号的成品
     print()
     print("=" * 60)
-    print("Step 5/5: 复制到 dist/ 给 Inno Setup 用...")
+    print("Step 5/5: 产出带版本号的成品...")
     print("=" * 60)
 
     src_dist = HERE / "dist" / "installer_ui.exe"
-    dst_dist = HERE / "dist" / "installer_ui.exe"
-    if src_dist.exists():
-        dst_dist.parent.mkdir(parents=True, exist_ok=True)
-        if src_dist != dst_dist:
-            shutil.copy2(src_dist, dst_dist)
-        size_mb = dst_dist.stat().st_size / 1024 / 1024
-        print(f"  ✅ {dst_dist} ({size_mb:.1f} MB)")
-        print()
-        print("=" * 60)
-        print(f"🎉 打包完成! {dst_dist}")
-        print(f"   大小: {size_mb:.1f} MB")
-        print(f"   下一步: 跑 Inno Setup 装 installer.iss")
-        print("=" * 60)
-    else:
+    if not src_dist.exists():
         print(f"  ❌ 找不到 {src_dist}")
         sys.exit(1)
+
+    # 保留 installer_ui.exe 原名: installer.iss / AiInspection_Setup.iss 认它,
+    # 改名会让那条 Inno Setup 封装链路直接断掉。成品另存一份带版本号的。
+    dst_dist = HERE / "dist" / RELEASE_EXE_NAME
+    shutil.copy2(src_dist, dst_dist)
+    size_mb = dst_dist.stat().st_size / 1024 / 1024
+    print(f"  ✅ {dst_dist} ({size_mb:.1f} MB)")
+    print(f"  ✅ {src_dist} (原名保留, 给 Inno Setup 用)")
+    print()
+    print("=" * 60)
+    print(f"🎉 打包完成! {dst_dist}")
+    print(f"   大小: {size_mb:.1f} MB")
+    print("=" * 60)
 
 
 if __name__ == "__main__":
