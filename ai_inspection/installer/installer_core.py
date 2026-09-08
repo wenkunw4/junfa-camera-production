@@ -52,7 +52,7 @@ try:
     from installer_constants import APP_VERSION as _APP_VERSION
 except ImportError:      # 极端情况下常量模块不可用时不阻断安装，特性自动关闭
     _DEFAULT_TABLE_MODELS = ""
-    _APP_VERSION = "2.6.2"   # 常量模块不可用时的兜底, 与 APP_VERSION 保持一致
+    _APP_VERSION = "2.6.3"   # 常量模块不可用时的兜底, 与 APP_VERSION 保持一致
     BIZ_PKG_NAMES = ("ai_inspection_business.tar.gz",
                      "ai_inspection_20260701_final_full.tar.gz")
 

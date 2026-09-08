@@ -45,7 +45,7 @@ set "INSTALL_DIR=%AI_UNINST_DIR%"
 set SERVICE_NAME=AiInspection
 
 echo ========================================
-echo  ai_inspection uninstaller v2.6.2
+echo  ai_inspection uninstaller v2.6.3
 echo ========================================
 echo.
 echo Will remove:
