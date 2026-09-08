@@ -60,12 +60,22 @@ except ImportError:
 # ─────────────────────────────────────────────
 def _make_test_fields(provider_cn: str = "智谱") -> dict:
     """9 字段全填好的 fields dict, 集成测默认数据"""
-    from installer_constants import PROVIDER_TYPE_MAP, PROVIDER_KEY_ENV_MAP
+    from installer_constants import (PROVIDER_TYPE_MAP, PROVIDER_KEY_ENV_MAP,
+                                     DEFAULT_BASE_TOKEN, DEFAULT_TABLE_UNITS,
+                                     DEFAULT_TABLE_POINTS, DEFAULT_TABLE_RULES)
     ptype = PROVIDER_TYPE_MAP[provider_cn]
     return {
         "site_name":      "逸天峰3地块",
         "biz_app_token":  "PhyBb8Pbla9rSUsgjfZcqvLqn9t",
         "biz_table_id":   "tblZG7z1DfMDkOIj",
+        # BUG 37 (2026-07-10) 起 step_4 必读的基础表 4 字段, 与 installer_ui._on_next 对齐。
+        # 夹具漏了这 4 个 key, step_4 直接 KeyError, 15 条用例从 7 月起一直是红的。
+        # 直接取常量而不是编假 ID: UI 里这 4 个框留空就回落到这些默认值,
+        # 下游断言校的也是默认值, 写死假 ID 反而会把用例带偏。
+        "base_token":     DEFAULT_BASE_TOKEN,
+        "table_units":    DEFAULT_TABLE_UNITS,
+        "table_points":   DEFAULT_TABLE_POINTS,
+        "table_rules":    DEFAULT_TABLE_RULES,
         "app_id":         "cli_aa86b0b33a7b9bb4",
         "app_secret":     "this_is_integration_test_secret_long_enough",
         "provider_name":  provider_cn,
@@ -412,8 +422,12 @@ class TestReinstallScenario:
             inst2 = Installer(fields2, lambda m: None, lambda p, t: None)
             inst2.step_4_write_config()
             cfg2 = yaml.safe_load((install_dir / "config.yaml").read_text())
-            assert cfg2["ai_provider"]["type"] == "qwen"
-            assert cfg2["ai_provider"]["api_key_env"] == "QWEN_KEY_1"
+            # BUG 38 把「通义千问」的 type 从 "qwen" 改成了 "tongyi"（业务侧
+            # ai_provider 注册表不认 qwen）。这里改成从映射表取值而不是写死，
+            # 免得下次再改厂商标识时这条又变成一直红着没人看的用例。
+            from installer_constants import PROVIDER_TYPE_MAP, PROVIDER_KEY_ENV_MAP
+            assert cfg2["ai_provider"]["type"] == PROVIDER_TYPE_MAP["通义千问"] == "tongyi"
+            assert cfg2["ai_provider"]["api_key_env"] == PROVIDER_KEY_ENV_MAP["通义千问"]
 
     def test_reinstall_preserves_logs(self):
         """重装 → 旧的 installer.log 应保留 (不删)"""
@@ -514,6 +528,9 @@ class TestSchemaAlignment:
             expected_keys = {
                 "feishu", "inspection_unit", "ai_provider",
                 "screenshot", "schedule", "notifier", "logging",
+                # v2.6: 顶层 site_name —— 远端大模型配置靠它在飞书「模型配置」表里
+                # 精确匹配本地块, 不能少
+                "site_name",
             }
             assert set(cfg.keys()) == expected_keys, \
                 f"顶层 key 不匹配, 应有 {expected_keys}, 实际 {set(cfg.keys())}"

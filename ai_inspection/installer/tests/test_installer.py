@@ -186,7 +186,9 @@ class TestProviderDefaults:
     def test_provider_defaults_count(self):
         """5 厂商齐全"""
         from installer_constants import PROVIDER_DEFAULTS
-        assert len(PROVIDER_DEFAULTS) == 5
+        # 5 个具名厂商 + "其他(custom)" 兜底项 (v2.6 加的, 用户可手填 URL/model)
+        assert len(PROVIDER_DEFAULTS) == 6
+        assert "其他(custom)" in PROVIDER_DEFAULTS
         assert "智谱" in PROVIDER_DEFAULTS
         assert "通义千问" in PROVIDER_DEFAULTS
         assert "文心" in PROVIDER_DEFAULTS
@@ -631,10 +633,20 @@ class TestDiskSpacePrecheck:
 # ─────────────────────────────────────────────
 def _make_test_fields() -> dict:
     """9 字段全填好的 fields dict, 给测试用"""
+    from installer_constants import (DEFAULT_BASE_TOKEN, DEFAULT_TABLE_UNITS,
+                                     DEFAULT_TABLE_POINTS, DEFAULT_TABLE_RULES)
     return {
         "site_name":      "逸天峰3地块",
         "biz_app_token":  "PhyBb8Pbla9rSUsgjfZcqvLqn9t",
         "biz_table_id":   "tblZG7z1DfMDkOIj",
+        # BUG 37 (2026-07-10) 起 step_4 必读的基础表 4 字段, 与 installer_ui._on_next 对齐。
+        # 夹具漏了这 4 个 key, step_4 直接 KeyError, 15 条用例从 7 月起一直是红的。
+        # 直接取常量而不是编假 ID: UI 里这 4 个框留空就回落到这些默认值,
+        # 下游断言校的也是默认值, 写死假 ID 反而会把用例带偏。
+        "base_token":     DEFAULT_BASE_TOKEN,
+        "table_units":    DEFAULT_TABLE_UNITS,
+        "table_points":   DEFAULT_TABLE_POINTS,
+        "table_rules":    DEFAULT_TABLE_RULES,
         "app_id":         "cli_aa86b0b33a7b9bb4",
         "app_secret":     "this_is_test_secret_at_least_16_chars",
         "provider_name":  "智谱",
