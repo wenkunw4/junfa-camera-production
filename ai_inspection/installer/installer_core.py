@@ -230,23 +230,43 @@ class InstallerError(Exception):
 
 
 # ── 全局异常处理 (王大人 2026-07-03 15:50 拍板: 防止 --windowed 闪退) ───
+def _crash_log_candidates() -> list:
+    """未捕获异常的落盘位置, 按优先级排列
+
+    D 盘排第一是因为现场排障的习惯就是去 D:/ai_inspection/logs/ 翻 installer.log。
+    但 v2.6.1 起安装目录可以不在 D 盘 —— 部分机器根本没有 D 盘, 这时 mkdir 直接抛
+    异常、traceback 被外层 try 吞掉, 崩溃现场就彻底没了。而没有 D 盘的机器恰恰是
+    最容易装出问题、最需要这份日志的那批。所以必须有回落。
+    """
+    cands = [Path("D:/ai_inspection/logs")]
+    local = os.environ.get("LOCALAPPDATA")
+    if local:
+        cands.append(Path(local) / "ai_inspection" / "logs")
+    import tempfile
+    cands.append(Path(tempfile.gettempdir()) / "ai_inspection_logs")
+    return cands
+
+
 def _global_excepthook(exc_type, exc_value, exc_tb):
     """PyInstaller --windowed 模式下未捕获异常 → 写 log, 不闪退"""
     import traceback
     import datetime
     tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
-    # 写 installer.log (路径固定 D:/ai_inspection/logs/)
-    try:
-        log_path = Path("D:/ai_inspection/logs/installer.log")
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(f"\n[UNCAUGHT @ {datetime.datetime.now()}]\n")
-            f.write(tb_text)
-            f.write("\n")
-    except Exception:
-        pass
-    # 写 stderr (调试时能看到)
-    sys.stderr.write(f"[UNCAUGHT] {tb_text}\n")
+    written_to = None
+    for log_dir in _crash_log_candidates():
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = log_dir / "installer.log"
+            with open(log_path, "a", encoding="utf-8") as f:
+                f.write(f"\n[UNCAUGHT @ {datetime.datetime.now()}]\n")
+                f.write(tb_text)
+                f.write("\n")
+        except Exception:
+            continue  # 盘不存在 / 无写权限 → 试下一个
+        written_to = log_path
+        break
+    # 写 stderr (调试时能看到); 带上落盘位置, 免得现场对着空的 D 盘找日志
+    sys.stderr.write(f"[UNCAUGHT] 崩溃日志: {written_to or '未能落盘'}\n{tb_text}\n")
     sys.stderr.flush()
 
 

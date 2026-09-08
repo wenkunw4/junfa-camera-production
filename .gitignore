@@ -61,3 +61,4 @@ ai_inspection/installer/build/
 ai_inspection/installer/deploy/python-*.zip
 ai_inspection/installer/deploy/nssm.exe
 ai_inspection/installer/deploy/get-pip.py
+ai_inspection/releases/

@@ -109,3 +109,100 @@ def test_does_not_silently_switch_to_c_drive() -> None:
     block = src[src.index("def check_install_drive(self)"):
                 src.index("def check_disk_space(self)")]
     assert "setText(" not in block, "检查方法不应改写用户填的安装目录"
+
+
+# ─── 崩溃日志落盘（installer_core._global_excepthook）─────────
+
+
+def test_crash_log_candidates_have_fallbacks() -> None:
+    """⭐ D 盘不能是唯一落点
+
+    v2.6.1 起安装目录可以不在 D 盘，而没有 D 盘的机器恰恰最容易装出问题。
+    如果崩溃日志只往 D 盘写，mkdir 抛异常后 traceback 就被吞了，现场无从查起。
+    """
+    cands = ic._crash_log_candidates()
+    assert len(cands) >= 2, "至少要有一个非 D 盘的回落位置"
+    assert str(cands[0]).replace("\\", "/").startswith("D:/"), "D 盘仍应优先（现场排障习惯）"
+
+
+def test_crash_log_falls_through_to_writable_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """首选位置写不了时必须继续试下一个，而不是放弃"""
+    blocked = tmp_path / "not_a_dir"
+    blocked.write_text("我是文件不是目录", encoding="utf-8")   # mkdir 会抛 NotADirectoryError
+    good = tmp_path / "good_logs"
+    monkeypatch.setattr(ic, "_crash_log_candidates", lambda: [blocked / "logs", good])
+
+    try:
+        raise ValueError("模拟未捕获异常")
+    except ValueError:
+        ic._global_excepthook(*sys.exc_info())
+
+    written = (good / "installer.log").read_text(encoding="utf-8")
+    assert "模拟未捕获异常" in written and "UNCAUGHT" in written
+
+
+def test_crash_log_reports_where_it_landed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """stderr 要说清日志落在哪 —— 否则现场对着空的 D 盘找不到东西"""
+    good = tmp_path / "logs"
+    monkeypatch.setattr(ic, "_crash_log_candidates", lambda: [good])
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        ic._global_excepthook(*sys.exc_info())
+    assert str(good / "installer.log") in capsys.readouterr().err
+
+
+def test_crash_log_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """全部候选都失败也不能抛 —— excepthook 抛异常等于 --windowed 下直接闪退"""
+    monkeypatch.setattr(ic, "_crash_log_candidates", lambda: [])
+    try:
+        raise ValueError("boom")
+    except ValueError:
+        ic._global_excepthook(*sys.exc_info())   # 不抛即通过
+
+
+# ─── 卸载脚本（deploy/uninstall.cmd）────────────────────────
+
+
+UNINSTALL_CMD = INSTALLER_DIR.parent / "deploy" / "uninstall.cmd"
+
+
+def test_uninstall_derives_install_dir_from_own_location() -> None:
+    """⭐ 卸载脚本不能再写死 D:\\ai_inspection
+
+    它被原样拷进 <安装目录>\\deploy\\。写死 D 盘的后果有两种：装在 E: 的机器上
+    安装目录留着不删；同时有 D: 和 E: 的机器上，会删掉不相干的 D:\\ai_inspection。
+    """
+    src = UNINSTALL_CMD.read_text(encoding="utf-8")
+    assert "set INSTALL_DIR=D:\\ai_inspection" not in src
+    assert '%%~fI' in src and '"%~dp0.."' in src, "应从脚本自身位置推导安装目录"
+
+
+def test_uninstall_refuses_drive_root() -> None:
+    """⭐ 解析成盘根就必须拒绝 —— rd /S /Q E:\\ 会清空整个盘"""
+    src = UNINSTALL_CMD.read_text(encoding="utf-8")
+    assert '"%AI_UNINST_DIR:~-1%"=="\\"' in src, "缺少盘根保护"
+    assert "Refusing to continue" in src
+
+
+def test_uninstall_steps_out_before_removing() -> None:
+    """⭐ rd 之前先 cd 出去：cmd 占着自己的工作目录，删不掉自己所在的目录"""
+    src = UNINSTALL_CMD.read_text(encoding="utf-8")
+    assert src.index('cd /d "%SystemDrive%\\"') < src.index('rd /S /Q "%INSTALL_DIR%"')
+
+
+def test_uninstall_reruns_from_temp() -> None:
+    """脚本自己也在待删目录里，就地跑会被删掉后 cmd 读不到后续命令"""
+    src = UNINSTALL_CMD.read_text(encoding="utf-8")
+    assert "%TEMP%\\ai_inspection_uninstall.cmd" in src
+    assert "if defined AI_UNINST_DIR goto main" in src, "子进程要跳过重启逻辑，否则无限递归"
+
+
+def test_uninstall_is_pure_ascii() -> None:
+    """历史坑（v2.4.40）：cmd 里出现中文会因代码页解析失败"""
+    raw = UNINSTALL_CMD.read_bytes()
+    assert all(b < 128 for b in raw), "uninstall.cmd 必须是纯 ASCII"
