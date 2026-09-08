@@ -206,3 +206,33 @@ def test_uninstall_is_pure_ascii() -> None:
     """历史坑（v2.4.40）：cmd 里出现中文会因代码页解析失败"""
     raw = UNINSTALL_CMD.read_bytes()
     assert all(b < 128 for b in raw), "uninstall.cmd 必须是纯 ASCII"
+
+
+# ─── 版本号单一来源 ─────────────────────────────────────────
+
+
+def test_version_has_single_source() -> None:
+    """⭐ 安装器各处的版本号必须都出自 installer_constants.APP_VERSION
+
+    2.5.8 那次就是 installer_core / installer_ui / installer_nssm / config.yaml
+    各写各的，改的时候漏了几处，结果安装日志、窗口标题、服务描述、快捷方式
+    说明四个地方显示的版本各不相同，一路停在 2.5.8 直到 2.6.1 才被发现。
+    """
+    import installer_constants as C
+    import installer_nssm as ns
+    assert ic.INSTALLER_VERSION == C.APP_VERSION
+    assert C.APP_VERSION in ns.DESCRIPTION
+
+
+def test_no_hardcoded_version_in_user_facing_strings() -> None:
+    """窗口标题 / 服务描述 / 快捷方式说明都不得再写死版本号"""
+    import re
+    LITERAL = re.compile(r'"[^"\n]*v\d+\.\d+\.\d+[^"\n]*"')
+    for name in ("installer_ui.py", "installer_nssm.py"):
+        src = (INSTALLER_DIR / name).read_text(encoding="utf-8")
+        # 只看代码行，跳过注释和模块 docstring
+        code = "\n".join(ln for ln in src.splitlines()
+                         if not ln.lstrip().startswith("#"))
+        for hit in LITERAL.findall(code):
+            assert "APP_VERSION" in hit or "{" in hit, \
+                f"{name} 里仍有写死的版本号: {hit}"

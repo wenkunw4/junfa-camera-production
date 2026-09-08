@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-摄像头智能巡检 v2.5.8 — NSSM 服务注册模块
+摄像头智能巡检 — NSSM 服务注册模块
 ==========================================
 角色: 金柱 (全栈开发)
 日期: 2026-07-01
@@ -30,11 +30,16 @@ import subprocess
 import platform
 from pathlib import Path
 
+try:
+    from installer_constants import APP_VERSION
+except ImportError:     # 单独拷到 deploy/ 跑时常量模块可能不在
+    APP_VERSION = "2.6.1"
+
 
 # Windows 服务名
 SERVICE_NAME = "AiInspection"
 DISPLAY_NAME = "摄像头智能巡检"
-DESCRIPTION = "AI 视频智能巡检系统 v2.5.8 - 24/7 后台"
+DESCRIPTION = f"AI 视频智能巡检系统 v{APP_VERSION} - 24/7 后台"
 
 # 日志滚动: 10MB 单文件, 共保留 5 个
 LOG_ROTATE_BYTES = 10485760  # 10MB

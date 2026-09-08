@@ -211,7 +211,10 @@ class TestFullInstallFlow:
             # 7) logs/ 目录 + 日志
             assert (install_dir / "logs").exists()
             log_content = (install_dir / "logs" / "installer.log").read_text(encoding="utf-8")
-            assert "v2.5.8" in log_content
+            # 从常量取而不是写死版本号: 这条断言一路停在 v2.5.8, 直到 2.6.1
+            # 才被发现 —— 写死字面量正是版本号在 8 个地方各写各的那个老毛病。
+            from installer_constants import APP_VERSION
+            assert f"v{APP_VERSION}" in log_content
             assert "Step 1" in log_content
             assert "Step 8" in log_content
             assert "✅ 安装完成" in log_content

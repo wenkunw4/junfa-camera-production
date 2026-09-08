@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-摄像头智能巡检 v2.5.8 — Windows EXE 安装器 (PyQt5 GUI)
+摄像头智能巡检 — Windows EXE 安装器 (PyQt5 GUI)
 ======================================================
 角色: 金柱 (全栈开发)
 日期: 2026-07-01
@@ -34,6 +34,7 @@ REQUIRED_FREE_MB = 250  # 60MB 完整包 + 10MB Python + 10MB venv + 50MB ffmpeg
 
 # 引入无 PyQt5 依赖的常量
 from installer_constants import (
+    APP_VERSION,
     PROVIDER_DEFAULTS,
     PROVIDER_TYPE_MAP,
     PROVIDER_KEY_ENV_MAP,
@@ -97,7 +98,7 @@ class InstallerWindow(QMainWindow):
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("摄像头智能巡检 v2.5.8 — 安装向导")
+        self.setWindowTitle(f"摄像头智能巡检 v{APP_VERSION} — 安装向导")
         self.setMinimumSize(720, 580)
         self.setWindowIcon(QIcon(str(Path(__file__).parent / "assets" / "installer.ico")))
 
@@ -109,7 +110,7 @@ class InstallerWindow(QMainWindow):
         outer.setSpacing(10)
 
         # ── 标题 ──
-        title = QLabel("摄像头智能巡检 v2.5.8 — 安装向导")
+        title = QLabel(f"摄像头智能巡检 v{APP_VERSION} — 安装向导")
         title_font = QFont()
         title_font.setPointSize(13)
         title_font.setBold(True)
@@ -670,7 +671,7 @@ class InstallerWindow(QMainWindow):
         self.cancel_btn.setText("取消" if not locked else "后台跑, 关窗不退出")
         # 关窗时弹确认
         if locked:
-            self.setWindowTitle("摄像头智能巡检 v2.5.8 — 安装中 (请勿关闭)")
+            self.setWindowTitle(f"摄像头智能巡检 v{APP_VERSION} — 安装中 (请勿关闭)")
 
     def set_progress(self, percent: int, text: str):
         """后台 worker 回调: 更新进度条 + 状态"""

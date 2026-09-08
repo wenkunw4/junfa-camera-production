@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-摄像头智能巡检 v2.5.8 — 后台 8 步安装器
+摄像头智能巡检 — 后台 8 步安装器
 ========================================
 角色: 金柱 (全栈开发)
 日期: 2026-07-01
@@ -49,8 +49,10 @@ from cryptography.fernet import Fernet
 try:
     from installer_constants import DEFAULT_TABLE_MODELS as _DEFAULT_TABLE_MODELS
     from installer_constants import BIZ_PKG_NAMES
+    from installer_constants import APP_VERSION as _APP_VERSION
 except ImportError:      # 极端情况下常量模块不可用时不阻断安装，特性自动关闭
     _DEFAULT_TABLE_MODELS = ""
+    _APP_VERSION = "2.6.1"   # 常量模块不可用时的兜底, 与 APP_VERSION 保持一致
     BIZ_PKG_NAMES = ("ai_inspection_business.tar.gz",
                      "ai_inspection_20260701_final_full.tar.gz")
 
@@ -68,7 +70,7 @@ FEISHU_BASE_TABLES = {
     "models": _DEFAULT_TABLE_MODELS,
 }
 
-INSTALLER_VERSION = "2.5.8"
+INSTALLER_VERSION = _APP_VERSION
 
 # 业务包路径 (开发模式: 相对 installer/ 上两级找; 打包模式: 在 _MEIPASS/ai_inspection)
 def parse_windows_drive(install_dir: str) -> str:
@@ -1116,11 +1118,11 @@ class Installer(QObject):
             if monitor_cmd.exists():
                 shortcut.Targetpath = str(monitor_cmd)
                 shortcut.WorkingDirectory = str(self.install_dir / "deploy")
-                shortcut.Description = "摄像头智能巡检 v2.5.10 - Web 监控 (http://127.0.0.1:8765)"
+                shortcut.Description = f"摄像头智能巡检 v{INSTALLER_VERSION} - Web 监控 (http://127.0.0.1:8765)"
             else:
                 shortcut.Targetpath = str(self.install_dir / "start.bat")
                 shortcut.WorkingDirectory = str(self.install_dir)
-                shortcut.Description = "摄像头智能巡检 v2.5.8 - 双击启动"
+                shortcut.Description = f"摄像头智能巡检 v{INSTALLER_VERSION} - 双击启动"
             icon_path = self.install_dir / "assets" / "icon.ico"
             if icon_path.exists():
                 shortcut.IconLocation = str(icon_path)
