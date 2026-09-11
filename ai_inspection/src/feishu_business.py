@@ -15,7 +15,10 @@ from src.feishu_constants import (
     FIELDS,
     MODEL_STATUS_ACTIVE,
     POINT_STATUS_ACTIVE,
+    POINT_STATUS_INACTIVE,
     RECORD_TYPE_SCREENSHOT,
+    RELEASE_ENABLED_YES,
+    RULE_STATUS_INACTIVE,
     AI_VIOLATION,
 )
 from src.utils import get_logger
@@ -37,6 +40,21 @@ _history_cache: dict[tuple[str, str], tuple[float, dict | None]] = {}
 _SORT_INVALID_CODE = "1254016"
 
 
+def _quote(value: str) -> str:
+    """把值嵌进飞书 filter 公式的双引号里，不安全则返回空串
+
+    飞书没有文档化的公式转义语法，含 " 或 \\ 的值没法安全内联。
+    这类值一律返回 ""，调用方据此**放弃服务端 filter、降级为全表 + Python 侧过滤**。
+
+    这不是 SQL 注入那种静默风险：公式畸形时飞书直接回非零 code，
+    list_records 抛错，点位加载整体失败 —— 响亮但致命，所以必须挡住。
+    """
+    v = str(value)
+    if '"' in v or "\\" in v:
+        return ""
+    return f'"{v}"'
+
+
 def _build_history_filter_expr(point_auto: str, rule_auto: str) -> str:
     """BUG 33 修法: 构造飞书 filter 公式精确过滤 records 表
 
@@ -45,9 +63,15 @@ def _build_history_filter_expr(point_auto: str, rule_auto: str) -> str:
     """
     parts: list[str] = []
     if point_auto:
-        parts.append(f'CurrentValue.[巡检点位]="{point_auto}"')
+        q = _quote(point_auto)
+        if not q:
+            return ""      # 含引号 → 放弃 filter，调用方降级全表扫
+        parts.append(f"CurrentValue.[巡检点位]={q}")
     if rule_auto:
-        parts.append(f'CurrentValue.[巡检规则]="{rule_auto}"')
+        q = _quote(rule_auto)
+        if not q:
+            return ""
+        parts.append(f"CurrentValue.[巡检规则]={q}")
     parts.append('CurrentValue.[AI判定结果]="违规"')
     return f"AND({','.join(parts)})"
 
@@ -76,57 +100,167 @@ def invalidate_history_cache(point_id: str = "", rule_id: str = "") -> None:
 # ─── 业务方法（直接绑定到 FeishuAPI 类）─────────────────────
 
 
-def get_active_points_for_units(api: FeishuAPI, unit_names: list[str]) -> list[dict]:
-    """按单位名称 + 状态=有效 查点位
+def get_active_points_for_site(
+    api: FeishuAPI, site_name: str, sub_plot: str = "",
+) -> list[dict]:
+    """按（标准地块, 子地块）拉本机要巡检的点位
 
-    飞书 list 接口不返回 link 字段内容（只返回 id），所以在 list 阶段
-    用飞书 filter 公式（CurrentValue.[巡检单位]="单位名"）过滤，比在
-    Python 里后过滤可靠。状态字段未设时默认视为有效。
+    v2.7 换表 + 换匹配方式（原 get_active_points_for_units）：
+    旧版拿 f"{地块}秩序,{地块}环境" 去点位表的「巡检单位」link 字段做等值匹配，
+    还要先查一遍单位表当存在性闸门（查完结果直接丢掉）。新点位表把
+    「标准地块」「子地块」做成两个单选，单位表就此彻底退出查询链路。
 
-    飞书 filter 公式语法：CurrentValue.[字段名]="值"
+    **子地块严格精确相等，空只配空。**
+    逸天峰拆成「逸天峰2地块」「逸天峰3地块」两台机器，模糊匹配会让一台
+    抢走另一台的摄像头 —— 宁可拉空（有响亮的 ERROR 日志）也不要串地块。
+
+    子地块**不进飞书公式**：飞书 filter 里 CurrentValue.[子地块]="" 对空单选
+    的行为不可靠，而"空对空成立"正是这里的核心语义。标准地块已经把 137 个
+    地块收敛到一个，回来的行数很小，Python 侧再比一次代价可以忽略。
+
+    状态 / 录制类型同样在 Python 侧比，沿用既有的"空值 = 通过"约定。
     """
-    if not unit_names:
-        return []
-    # Step 1: 查单位记录
-    if len(unit_names) == 1:
-        unit_filter = f'CurrentValue.[单位名称]="{unit_names[0]}"'
-    else:
-        name_conds = ",".join([f'CurrentValue.[单位名称]="{n}"' for n in unit_names])
-        unit_filter = f"OR({name_conds})"
-    unit_records = api.list_records(
-        api._cfg.tables.units, filter_expr=unit_filter,
-    )
-    if not unit_records:
-        log.warning("按名称 %s 未找到任何单位", unit_names)
+    site_name = str(site_name or "").strip()
+    sub_plot = str(sub_plot or "").strip()
+    if not site_name:
+        log.error("未配置 site_name（标准地块），无法拉取点位")
         return []
 
-    # Step 2: 拉点位（飞书 filter 公式：录制类型=截图 + 巡检单位=单位名）
-    # 状态过滤在 Python 侧处理（飞书 filter 中 status 为空值可能匹配空记录）
-    unit_name_conds = "OR(" + ",".join(
-        [f'CurrentValue.[巡检单位]="{n}"' for n in unit_names]
-    ) + ")"
-    type_filter = f'CurrentValue.[录制类型]="截图"'
-    points_filter = f"AND({unit_name_conds},{type_filter})"
-    all_points = api.list_records(
-        api._cfg.tables.points, filter_expr=points_filter, page_size=500,
+    quoted = _quote(site_name)
+    if quoted:
+        filter_expr = f"CurrentValue.[{FIELDS.F_POINTS_PLOT}]={quoted}"
+    else:
+        # 地块名含引号（理论上不该出现，137 个单选值都是正常中文），
+        # 降级为全表扫 + Python 侧过滤，行为一致只是慢。
+        log.warning("标准地块 %r 含引号，无法构造 filter 公式，降级全表扫描", site_name)
+        filter_expr = None
+
+    raw = api.list_records(
+        api._cfg.tables.points, filter_expr=filter_expr, page_size=500,
     )
+    if filter_expr is None:
+        raw = [
+            r for r in raw
+            if _cell_text(r.get("fields", {}), FIELDS.F_POINTS_PLOT) == site_name
+        ]
+
     results: list[dict] = []
-    for p in all_points:
-        # 状态过滤：未设或=有效 都算有效
-        status = p.get("fields", {}).get(FIELDS.F_POINTS_STATUS)
-        if status and status not in (POINT_STATUS_ACTIVE,):
+    for p in raw:
+        f = p.get("fields", {})
+        # 子地块：严格相等，"" == "" 成立
+        if _cell_text(f, FIELDS.F_POINTS_SUBPLOT) != sub_plot:
+            continue
+        # 状态：未设或 = 有效 都算有效
+        status = _cell_text(f, FIELDS.F_POINTS_STATUS)
+        if status and status != POINT_STATUS_ACTIVE:
+            continue
+        # 录制类型：未设视为通过（新表里该字段可能整列没填）
+        rec_type = _cell_text(f, FIELDS.F_POINTS_RECORD_TYPE)
+        if rec_type and rec_type != RECORD_TYPE_SCREENSHOT:
             continue
         results.append(p)
-    log.info("按单位 %s 查到 %d 个有效点位", unit_names, len(results))
+
+    # 0 命中是"严格匹配"最常见的表现形式，日志必须直说是哪一环空的，
+    # 否则现场只会看到"程序起来了但什么都不干"。
+    if not raw:
+        log.error(
+            "标准地块 %r 在点位表 %s 里 0 行 —— 检查 feishu.tables.points 是否已指向"
+            "新表，以及 site_name 是否与「标准地块」单选值完全一致",
+            site_name, api._cfg.tables.points,
+        )
+    elif not results:
+        log.error(
+            "标准地块 %r 有 %d 行，但按 子地块=%r / 状态 / 录制类型 过滤后 0 个可用点位"
+            " —— 最常见的原因是 config.yaml 的 sub_plot 没配或配错",
+            site_name, len(raw), sub_plot,
+        )
+    else:
+        log.info(
+            "地块 (%s, %s) 命中 %d/%d 个有效点位",
+            site_name, sub_plot or "无子地块", len(results), len(raw),
+        )
     return results
 
 
-def get_rules_by_ids(api: FeishuAPI, rule_ids: list[str]) -> dict[str, dict]:
-    """批量查规则，返回 {rule_id: record}"""
-    if not rule_ids:
+def extract_rule_code(cell: Any) -> str:
+    """把点位表「巡检规则」(查找引用 19) 单元格抹平成规则编码字符串
+
+    v2.7 起点位表用查找引用直接产出**规则编码文本**（如 "20260624003"），
+    不再是 link(18) 的 record_id。已知单元格形态：
+      [{"number": "20260624003", "sequence": "3"}]   ← 最常见
+      [{"text": "20260624003", "type": "text"}]
+      {"value": [ ...上面两种... ]}
+      "20260624003" / 20260624003 / 20260624003.0
+      None / []
+
+    规则表自己的「规则编码」是自动编号(1005)，**也走这个函数**归一化 ——
+    两边口径必须一致，否则 "20260624003" 和 20260624003 会匹配不上。
+    """
+    if cell is None:
+        return ""
+    if isinstance(cell, dict):
+        cell = cell.get("value", cell)
+    items = cell if isinstance(cell, list) else [cell]
+    for item in items:
+        val: Any = None
+        if isinstance(item, dict):
+            val = item.get("number") or item.get("text")
+            if val is None:
+                arr = item.get("text_arr")
+                if isinstance(arr, list) and arr:
+                    val = arr[0]
+        else:
+            val = item
+        if val is None:
+            continue
+        if isinstance(val, float) and val.is_integer():
+            val = int(val)
+        text = str(val).strip()
+        # 飞书偶尔把自动编号回成 "20260624003.0"
+        if text.endswith(".0") and text[:-2].isdigit():
+            text = text[:-2]
+        if text:
+            return text
+    return ""
+
+
+def get_rules_by_codes(api: FeishuAPI, codes: set[str]) -> dict[str, dict]:
+    """按「规则编码」文本批量取规则，返回 {规则编码: record}
+
+    v2.7 换键（原 get_rules_by_ids 按 record_id）：点位表的「巡检规则」现在
+    是文本编码，不再有 record_id 可用。
+
+    规则表只有十来行，继续全表扫。
+
+    **尊重规则表「状态」**：只有显式 "无效" 才停用，空值和其他值一律放行。
+    今天的代码完全无视这个字段，等于停用一条规则的唯一办法是删行。
+    不做"非有效即停用"是因为该字段的选项里混进了 "仅记录违规" 这类脏值，
+    从严会把线上正在用的规则误杀。
+    """
+    if not codes:
         return {}
     all_rules = api.list_records(api._cfg.tables.rules, page_size=500)
-    return {r["record_id"]: r for r in all_rules if r["record_id"] in rule_ids}
+    out: dict[str, dict] = {}
+    for r in all_rules:
+        f = r.get("fields", {})
+        code = extract_rule_code(f.get(FIELDS.F_RULES_AUTO))
+        if not code or code not in codes:
+            continue
+        status = _cell_text(f, FIELDS.F_RULES_STATUS)
+        if status == RULE_STATUS_INACTIVE:
+            log.warning(
+                "规则 %s(%s) 状态=无效，已停用，关联点位本轮将被跳过",
+                code, _cell_text(f, FIELDS.F_RULES_SCENE),
+            )
+            continue
+        out[code] = r
+    missing = codes - out.keys()
+    if missing:
+        log.warning(
+            "规则编码 %s 在规则表里查不到或已停用（规则表共 %d 行）",
+            sorted(missing), len(all_rules),
+        )
+    return out
 
 
 def get_latest_record_for_point_rule(
@@ -170,30 +304,41 @@ def get_latest_record_for_point_rule(
     # BUG 33 修法: 飞书 filter 公式精确过滤
     filter_expr = _build_history_filter_expr(point_auto, rule_auto)
     sort_expr = '[{"field_name":"AI判定结果","desc":false}]'
-    try:
-        records = api.list_records(
-            api._cfg.tables.records,
-            filter_expr=filter_expr,
-            sort=sort_expr,
-            page_size=1,  # BUG 33: 倒序只拿最新一条
+    if not filter_expr:
+        # v2.7: 编号里含引号，公式没法安全内联 → 直接全表扫。
+        # 下面的 Python 侧兜底本来就会再筛一遍，结果一致，只是慢。
+        # ⚠️ 不能带着空 filter 走 page_size=1 —— 那会只拿回 1 条随机记录，
+        #    然后"查无历史"，静默丢工单。
+        log.warning(
+            "点位编号 %r / 规则编码 %r 含引号，无法构造 filter 公式，降级全表扫描",
+            point_auto, rule_auto,
         )
-    except FeishuClientError as e:
-        # BUG 33 修法: 1254016 InvalidSort → fallback 不带 sort
-        if _SORT_INVALID_CODE in str(e):
-            log.debug("BUG 33: sort 1254016 不支持, fallback 无 sort")
+        records = api.list_records(api._cfg.tables.records, page_size=500)
+    else:
+        try:
             records = api.list_records(
                 api._cfg.tables.records,
                 filter_expr=filter_expr,
-                page_size=1,
+                sort=sort_expr,
+                page_size=1,  # BUG 33: 倒序只拿最新一条
             )
-        else:
+        except FeishuClientError as e:
+            # BUG 33 修法: 1254016 InvalidSort → fallback 不带 sort
+            if _SORT_INVALID_CODE in str(e):
+                log.debug("BUG 33: sort 1254016 不支持, fallback 无 sort")
+                records = api.list_records(
+                    api._cfg.tables.records,
+                    filter_expr=filter_expr,
+                    page_size=1,
+                )
+            else:
+                # 降级: filter 失败, fallback 全表扫描
+                log.warning("BUG 33: get_latest filter 失败, fallback 全表扫描: %s", e)
+                records = api.list_records(api._cfg.tables.records, page_size=500)
+        except Exception as e:
             # 降级: filter 失败, fallback 全表扫描
             log.warning("BUG 33: get_latest filter 失败, fallback 全表扫描: %s", e)
             records = api.list_records(api._cfg.tables.records, page_size=500)
-    except Exception as e:
-        # 降级: filter 失败, fallback 全表扫描
-        log.warning("BUG 33: get_latest filter 失败, fallback 全表扫描: %s", e)
-        records = api.list_records(api._cfg.tables.records, page_size=500)
 
     # Python 侧兑底: 兼容老 records 表 (link 字段) + 过滤其他点位
     result: dict | None = None
@@ -275,15 +420,21 @@ def _cell_text(fields: dict, name: str) -> str:
     return str(val).strip()
 
 
-def get_ai_provider_override(api: FeishuAPI, site_name: str) -> dict[str, Any] | None:
-    """按「标准地块」读本机的大模型配置；无可用配置返回 None
+def get_ai_provider_override(
+    api: FeishuAPI, site_name: str, sub_plot: str = "",
+) -> dict[str, Any] | None:
+    """按（标准地块, 子地块）读本机的大模型配置；无可用配置返回 None
 
-    :param site_name: 本机地块名（来自 AppConfig.resolve_site_name）
+    :param site_name: 本机标准地块（来自 AppConfig.plot_key）
+    :param sub_plot:  本机子地块，空串表示"无子地块"
     :return: 归一化 dict（英文键），或 None 表示应回落本地配置
 
-    匹配规则（方案定稿 §4）：
-    - **精确相等**，不做前缀匹配。134 个地块中「俊发城芙蓉苑」是
+    匹配规则（方案定稿 §4，v2.7 扩成二元组）：
+    - **精确相等**，不做前缀匹配。137 个地块中「俊发城芙蓉苑」是
       「俊发城芙蓉苑公寓」的前缀，前缀匹配会让后者同时命中两行。
+    - v2.7: 子地块一并参与匹配，且同样精确相等（空只配空），
+      口径与 get_active_points_for_site 保持一致 —— 两处不一致就会出现
+      "拉到了点位却拿不到模型配置"这种最难查的半瘫状态。
     - 没有"全局默认行"：表里没有本地块 = 本机不受远端管，用本地值。
     - 状态=无效 → 该地块单独退出远端配置（就地回滚的开关，不影响其他地块）。
 
@@ -296,20 +447,25 @@ def get_ai_provider_override(api: FeishuAPI, site_name: str) -> dict[str, Any] |
     if not site_name:
         log.warning("v2.6: 未能确定本机地块名，跳过远端大模型配置")
         return None
+    sub_plot = str(sub_plot or "").strip()
 
     rows = api.list_records(table, page_size=500)
-    hits = [r for r in rows
-            if _cell_text(r.get("fields", {}), FIELDS.F_MODEL_PLOT) == site_name]
+    hits = [
+        r for r in rows
+        if _cell_text(r.get("fields", {}), FIELDS.F_MODEL_PLOT) == site_name
+        and _cell_text(r.get("fields", {}), FIELDS.F_MODEL_SUBPLOT) == sub_plot
+    ]
     if not hits:
         log.warning(
-            "v2.6: 模型配置表中没有地块 %r 的行（共 %d 行），回落本地配置。"
+            "v2.6: 模型配置表中没有地块 (%s, %s) 的行（共 %d 行），回落本地配置。"
             "新装小区需先在表里建行，否则不受远端管理。",
-            site_name, len(rows),
+            site_name, sub_plot or "无子地块", len(rows),
         )
         return None
     if len(hits) > 1:
         log.warning(
-            "v2.6: 地块 %r 命中 %d 行（应唯一），取第一行", site_name, len(hits),
+            "v2.6: 地块 (%s, %s) 命中 %d 行（应唯一），取第一行",
+            site_name, sub_plot or "无子地块", len(hits),
         )
     fields = hits[0].get("fields", {})
 
@@ -348,15 +504,45 @@ def get_ai_provider_override(api: FeishuAPI, site_name: str) -> dict[str, Any] |
     }
 
 
-def mark_point_inactive(api: FeishuAPI, point_id: str, reason: str) -> None:
-    """标记点位为无效（连续 RTSP 失败时调用）"""
+#: 报错日志字段的长度上限。飞书文本字段本身能存更多，但一条错误原因写到
+#: 几百字就没人看了，而且 update_record 的 body 越大越容易撞超时。
+_ERR_LOG_MAX_CHARS = 500
+
+
+def mark_point_inactive(
+    api: FeishuAPI, point_id: str, reason: str,
+    *, fail_count: int = 0, when: float | None = None,
+) -> bool:
+    """标记点位为无效 + 写报错日志/最后检测时间；**写入成功才返回 True**
+
+    v2.7 两处关键变化：
+
+    1) 一次写三个字段。原来只写「状态=无效」，失败原因只进本地 log，
+       飞书上完全看不出点位为什么坏 —— 运维得上机器翻日志。
+
+    2) **不再吞异常**。原实现 catch 掉 FeishuError 后正常返回 None，
+       调用方（rtsp_capture._maybe_mark_inactive）据此以为标记成功，
+       走 else 分支把失败计数清零 —— 飞书根本没写进去，计数却归零了，
+       点位继续留在轮转里，下一轮从头再来，永远标不成无效。
+       返回 bool 让调用方能区分"标记成功"和"没写进去"。
+
+    :param fail_count: 连续失败次数，写进报错日志正文
+    :param when: 检测时间戳（秒），默认取当前时间
+    """
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when or time.time()))
+    err_log = f"[{ts}] 连续{fail_count}次截图失败: {reason}"[:_ERR_LOG_MAX_CHARS]
     try:
         api.update_record(api._cfg.tables.points, point_id, {
-            FIELDS.F_POINTS_STATUS: "无效",
+            FIELDS.F_POINTS_STATUS: POINT_STATUS_INACTIVE,
+            FIELDS.F_POINTS_ERR_LOG: err_log,
+            # 飞书日期字段收 epoch 毫秒 int
+            FIELDS.F_POINTS_LAST_CHECK: int((when or time.time()) * 1000),
         })
-        log.warning("点位 %s 已标记为无效，原因: %s", point_id, reason)
     except FeishuError as e:
-        log.error("标记点位 %s 无效失败: %s", point_id, e)
+        log.error("标记点位 %s 无效失败（计数保留，下轮重试）: %s", point_id, e)
+        return False
+    log.warning("点位 %s 已标记为无效: %s", point_id, err_log)
+    return True
 
 
 def get_table_revision(api: FeishuAPI, table_id: str) -> int:
@@ -402,3 +588,133 @@ def _extract_link_ids(link: Any) -> list[str]:
     if isinstance(link, str):
         return [link]
     return []
+
+
+# ─── v2.7 远程升级：版本发布表 ──────────────────────────────
+
+#: SHA256 必须是 64 位 hex，别的一律拒收
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def get_release_for_site(
+    api: FeishuAPI, site_name: str, sub_plot: str = "",
+) -> dict[str, Any] | None:
+    """按（标准地块, 子地块）读本机的升级指令；没有可执行的发布返回 None
+
+    结构刻意照抄 get_ai_provider_override —— 同一套"按地块下发运维配置"的模式，
+    同样的精确相等（不做前缀匹配，理由见那边的 134 地块前缀碰撞），
+    同样的"表里没有本地块 = 本机不受管"。
+
+    与模型配置表的区别只有一个：开关字段叫「是否升级」而不是「状态」，
+    **默认「否」**，运维显式改成「是」才会触发。客户端只读不写这个字段。
+
+    这里把所有"格式不对"的情况挡在下载之前 —— 下载一个 URL 是本机上
+    最危险的动作，能编辑这张表的人等于能让机器执行任意二进制。
+    """
+    table = api._cfg.tables.releases
+    if not table:
+        return None                       # 未配置该表 → 自动升级关闭
+    if not site_name:
+        log.warning("v2.7: 未能确定本机地块名，跳过升级检查")
+        return None
+    sub_plot = str(sub_plot or "").strip()
+
+    rows = api.list_records(table, page_size=500)
+    hits = [
+        r for r in rows
+        if _cell_text(r.get("fields", {}), FIELDS.F_REL_PLOT) == site_name
+        and _cell_text(r.get("fields", {}), FIELDS.F_REL_SUBPLOT) == sub_plot
+    ]
+    if not hits:
+        # 这里用 info 不用 warning：多数地块本来就没有待发布的版本，
+        # 用 warning 会把日志刷满，真出事时反而看不见。
+        log.info(
+            "v2.7: 版本发布表中没有地块 (%s, %s) 的行，跳过升级检查",
+            site_name, sub_plot or "无子地块",
+        )
+        return None
+    if len(hits) > 1:
+        log.warning(
+            "v2.7: 地块 (%s, %s) 在版本发布表命中 %d 行（应唯一），取第一行",
+            site_name, sub_plot or "无子地块", len(hits),
+        )
+    fields = hits[0].get("fields", {})
+    record_id = hits[0].get("record_id", "")
+
+    enabled = _cell_text(fields, FIELDS.F_REL_ENABLED)
+    if enabled != RELEASE_ENABLED_YES:
+        log.debug(
+            "v2.7: 地块 (%s, %s) 的「是否升级」=%r，不升级",
+            site_name, sub_plot or "无子地块", enabled or "（空）",
+        )
+        return None
+
+    version = _cell_text(fields, FIELDS.F_REL_VERSION)
+    url = _cell_text(fields, FIELDS.F_REL_URL)
+    sha256 = _cell_text(fields, FIELDS.F_REL_SHA256).lower()
+    if not all((version, url, sha256)):
+        log.warning(
+            "v2.7: 地块 (%s, %s) 的「是否升级」=是，但 目标版本/安装包URL/SHA256 "
+            "有空项（%r / %r / %r），本轮不升级",
+            site_name, sub_plot or "无子地块", version, url, sha256,
+        )
+        return None
+    if not _SHA256_RE.match(sha256):
+        log.error("v2.7: SHA256 格式非法（应为 64 位 hex）: %r，拒绝升级", sha256)
+        return None
+    if not url.startswith(("http://", "https://")):
+        log.error("v2.7: 安装包URL 协议不支持（只接受 http/https）: %r，拒绝升级", url)
+        return None
+    if url.startswith("http://"):
+        log.warning(
+            "v2.7: 安装包URL 是明文 http，包体可被中途替换。SHA256 校验能挡住"
+            "篡改，但建议换成 https: %s", url,
+        )
+
+    effective_at = fields.get(FIELDS.F_REL_EFFECTIVE_AT)
+    if effective_at:
+        try:
+            # 飞书日期字段是 epoch 毫秒
+            if float(effective_at) / 1000.0 > time.time():
+                log.info(
+                    "v2.7: 地块 (%s, %s) 的发布 %s 生效时间未到，本轮不升级",
+                    site_name, sub_plot or "无子地块", version,
+                )
+                return None
+        except (TypeError, ValueError):
+            log.warning("v2.7: 生效时间 %r 解析失败，按「立即生效」处理", effective_at)
+
+    return {
+        "version": version,
+        "url": url,
+        "sha256": sha256,
+        "note": _cell_text(fields, FIELDS.F_REL_NOTE),
+        "record_id": record_id,
+        "_plot": site_name,
+        "_sub_plot": sub_plot,
+    }
+
+
+def report_upgrade_result(
+    api: FeishuAPI, record_id: str, result: str, err_log: str = "",
+) -> bool:
+    """把升级结果回写版本发布表的同一行
+
+    由**新版本启动时**调用（见 main._report_pending_upgrade）：更新器够不到飞书，
+    它正在替换的就是 src 树，而且解 .env 要的凭证链在它手上是断的。
+
+    **不写「是否升级」** —— 那是运维的开关，客户端碰它就会和人抢方向盘。
+    留在「是」也不会重复触发：轮询里的版本比较已经短路（目标版本不再大于当前）。
+    """
+    if not api._cfg.tables.releases or not record_id:
+        return False
+    payload: dict[str, Any] = {FIELDS.F_REL_RESULT: result[:_ERR_LOG_MAX_CHARS]}
+    if err_log:
+        payload[FIELDS.F_REL_ERR_LOG] = err_log[:_ERR_LOG_MAX_CHARS]
+    try:
+        api.update_record(api._cfg.tables.releases, record_id, payload)
+    except FeishuError as e:
+        log.error("v2.7: 升级结果回写失败（不影响运行）: %s", e)
+        return False
+    log.info("v2.7: 升级结果已回写飞书: %s", result)
+    return True

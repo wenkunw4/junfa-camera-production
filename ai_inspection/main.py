@@ -19,10 +19,14 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
+import urllib.request
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: F401  # 保留供其他模块引用 (inspector._inspect_point_phased 内部用)
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -31,12 +35,16 @@ from typing import Any
 from apscheduler.executors.pool import ThreadPoolExecutor as APSThreadPoolExecutor
 from apscheduler.schedulers.blocking import BlockingScheduler
 
+from src import __version__
 from src.ai_provider import get_ai_provider
 from src.config import AIProviderConfig, AppConfig
 from src.feishu_api import FeishuAPI
 from src.feishu_business import (
-    get_active_points_for_units,
+    extract_rule_code,
+    get_active_points_for_site,
     get_ai_provider_override,
+    get_release_for_site,
+    report_upgrade_result,
 )
 from src.feishu_constants import FIELDS
 from src.inspector import Inspector
@@ -101,8 +109,22 @@ def parse_args() -> argparse.Namespace:
         help="截图源（覆盖 config.screenshot.source）",
     )
     p.add_argument(
+        "--site-name", default=None,
+        help="标准地块（覆盖 config.site_name）",
+    )
+    p.add_argument(
+        "--sub-plot", default=None,
+        help="子地块（覆盖 config.sub_plot；空串表示无子地块）",
+    )
+    p.add_argument(
+        "--self-check", action="store_true",
+        help="自检后退出：加载配置 → 连飞书拉点位 → 解析大模型配置，"
+             "全通过 exit 0。deploy/apply_update.py 用它验证新版本能不能吃下这台机器的配置",
+    )
+    p.add_argument(
+        # v2.7 已废弃：身份改成 site_name + sub_plot。留着只为老的服务注册命令行不报错。
         "--inspection-unit", default=None,
-        help="巡检单位（v2.4.18+ 仅记录；改 config.yaml 即可）",
+        help=argparse.SUPPRESS,
     )
     p.add_argument(
         "--as-service", action="store_true",
@@ -159,9 +181,13 @@ def resolve_ai_config(
         cfg.local_ai_provider = cfg.ai_provider
     local = cfg.local_ai_provider
     site, src = cfg.resolve_site_name()
+    sub_plot = cfg.sub_plot.strip()
     if src != "config.site_name" and site:
         log.warning("v2.6: site_name 未配置，%s → %r", src, site)
-    log.info("v2.6: 本机地块 = %r（来源: %s）", site, src)
+    log.info(
+        "本机地块 = (%s, %s)（来源: %s）",
+        site, sub_plot or "无子地块", src,
+    )
 
     cache = _ai_cache_path(config_path)
 
@@ -177,7 +203,7 @@ def resolve_ai_config(
     #     运营把某地块置为无效想回滚，进程却继续用缓存里的旧远端配置。
     #     清缓存还让这个回滚是持久的 —— 之后飞书即使挂了也不会把它捡回来。
     try:
-        remote = get_ai_provider_override(feishu, site)
+        remote = get_ai_provider_override(feishu, site, sub_plot)
     except Exception as e:  # 远端任何问题都不能挡住启动
         log.warning("v2.6: 远端大模型配置读取失败（%s），尝试本地缓存", e)
     else:
@@ -470,13 +496,13 @@ def _inspect_single_point(inspector: Inspector, point_id: str) -> None:
         # 确保规则缓存有
         if not inspector._rules_cache:
             # 重新拉一次
-            rule_ids = list({
-                Inspector._extract_link_id(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
+            rule_codes = {
+                extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
                 for p in inspector._points_cache or []
-            } - {None})
-            from src.feishu_business import get_rules_by_ids
+            } - {""}
+            from src.feishu_business import get_rules_by_codes
             try:
-                inspector._rules_cache = get_rules_by_ids(inspector._feishu, rule_ids)
+                inspector._rules_cache = get_rules_by_codes(inspector._feishu, rule_codes)
             except InspectionError as e:
                 log.error("加载规则失败，跳过点位 %s: %s", point_id, e)
                 return
@@ -592,6 +618,284 @@ def _rebuild_scheduler_jobs(
     _add_per_point_jobs(scheduler, inspector, new_points)
 
 
+# ─── v2.7 远程升级 ──────────────────────────────────────
+#
+# 结构刻意与上面的 v2.6 热切换保持一致：TTL 节流 + 独立锁 + 全程 try/except。
+# 差别只在 TTL —— 升级是罕见事件，30 分钟查一次足够；模型配置 10 分钟一次
+# 是因为它是"随时可能被运营改"的运行参数。
+_UPGRADE_TTL_SEC = 1800
+_upgrade_lock = threading.Lock()
+_upgrade_last_check: float = 0.0
+#: 已经失败过的目标版本，不再重试。启动时从 updates/BLOCKED_* 恢复 ——
+#: 没有这层持久化，一个坏发布会跨重启每 30 分钟重下一次，直到有人发现。
+_upgrade_blocked: set[str] = set()
+
+#: 下载安装包的硬上限。业务包实测 ~100MB，500MB 足够，同时挡住
+#: "URL 填错指向一个超大文件"把系统盘写满这种事故。
+_UPGRADE_MAX_BYTES = 500 * 1024 * 1024
+_UPGRADE_TIMEOUT_SEC = 60
+
+
+def _install_dir() -> Path:
+    """安装根目录 = main.py 所在目录"""
+    return Path(__file__).resolve().parent
+
+
+def _parse_version(v: str) -> tuple[int, ...]:
+    """"2.7.1" → (2, 7, 1)；解析不了返回空元组（比较时恒小于任何真版本）"""
+    parts = str(v).strip().lstrip("vV").split(".")
+    try:
+        return tuple(int(x) for x in parts)
+    except (TypeError, ValueError):
+        return ()
+
+
+def _load_blocked_versions() -> None:
+    """启动时把 updates/BLOCKED_* 标记读进内存"""
+    updates = _install_dir() / "updates"
+    if not updates.is_dir():
+        return
+    for marker in updates.glob("BLOCKED_*"):
+        ver = marker.name[len("BLOCKED_"):]
+        if ver:
+            _upgrade_blocked.add(ver)
+    if _upgrade_blocked:
+        log.warning(
+            "v2.7: 以下版本曾升级失败，已被拉黑不再重试: %s"
+            "（确认修好后删掉 updates/BLOCKED_<版本> 即可解封）",
+            sorted(_upgrade_blocked),
+        )
+
+
+def _block_version(ver: str, reason: str) -> None:
+    """把某个版本拉黑：内存 + 磁盘标记"""
+    _upgrade_blocked.add(ver)
+    try:
+        updates = _install_dir() / "updates"
+        updates.mkdir(parents=True, exist_ok=True)
+        (updates / f"BLOCKED_{ver}").write_text(
+            f"{time.strftime('%Y-%m-%d %H:%M:%S')} {reason}\n", encoding="utf-8",
+        )
+    except OSError as e:
+        log.error("v2.7: 写 BLOCKED 标记失败（重启后会重试该版本）: %s", e)
+    log.error("v2.7: 版本 %s 已拉黑，不再重试。原因: %s", ver, reason)
+
+
+def _download_and_verify(url: str, dest: Path, sha256: str) -> bool:
+    """流式下载 + SHA256 校验；校验不过一律删文件返回 False"""
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256()
+    total = 0
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "ai-inspection-updater"})
+        with urllib.request.urlopen(req, timeout=_UPGRADE_TIMEOUT_SEC) as resp, \
+                tmp.open("wb") as fh:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > _UPGRADE_MAX_BYTES:
+                    raise ValueError(
+                        f"安装包超过 {_UPGRADE_MAX_BYTES // 1024 // 1024}MB 上限，已中止",
+                    )
+                digest.update(chunk)
+                fh.write(chunk)
+    except Exception as e:
+        log.error("v2.7: 下载失败: %s", e)
+        tmp.unlink(missing_ok=True)
+        return False
+
+    got = digest.hexdigest()
+    if got != sha256.lower():
+        # ⭐ 校验不过绝不解压、绝不安装、绝不重试。
+        # 哈希不符是发布事故或中间人，不是瞬时故障 —— 重试只会每 30 分钟
+        # 重下一次同一个坏包。恢复路径是**用新版本号**重新发布
+        # （同一个版本号换了字节，本身就是个 bug）。
+        log.error("v2.7: SHA256 不匹配！期望 %s，实际 %s", sha256.lower(), got)
+        tmp.unlink(missing_ok=True)
+        return False
+    tmp.replace(dest)
+    log.info("v2.7: 安装包已下载并校验通过: %s (%.1f MB)", dest.name, total / 1024 / 1024)
+    return True
+
+
+def _spawn_updater(updater: Path, install_dir: Path, ver: str) -> bool:
+    """拉起分离的更新器进程
+
+    DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP 是关键：没有它，更新器
+    在 `nssm stop` 杀服务进程树时会被一起杀掉 —— 机器正好停在
+    "旧服务已停、新服务没起"的状态，等于远程把自己搞挂。
+    """
+    python_exe = install_dir / "python" / "python.exe"
+    if not python_exe.exists():
+        python_exe = Path(sys.executable)
+    flags = 0
+    if sys.platform == "win32":
+        flags = (
+            subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_NO_WINDOW
+        )
+    try:
+        subprocess.Popen(
+            [str(python_exe), str(updater),
+             "--install-dir", str(install_dir), "--version", ver],
+            cwd=str(updater.parent),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
+    except Exception as e:
+        log.error("v2.7: 拉起更新器失败: %s", e)
+        return False
+    log.warning(
+        "v2.7: 更新器已拉起（目标 %s）。本进程继续巡检，直到更新器停掉本服务。", ver,
+    )
+    return True
+
+
+def _maybe_self_upgrade(inspector: Inspector) -> bool:
+    """按 TTL 检查版本发布表；需要升级就下载+校验+拉起更新器
+
+    :return: 是否真的拉起了更新器
+
+    本函数只负责"决定要不要升 + 把包准备好 + 拉起分离进程"，随后立刻返回，
+    巡检照常跑。真正的停服务/换目录/起新服务由 deploy/apply_update.py 做 ——
+    运行中的进程没法覆盖自己正在用的文件，这是 Windows 的硬约束。
+    """
+    global _upgrade_last_check
+    cfg = inspector._cfg
+    if not cfg.feishu.tables.releases:
+        return False
+    with _upgrade_lock:
+        now = time.monotonic()
+        if _upgrade_last_check and now - _upgrade_last_check < _UPGRADE_TTL_SEC:
+            return False
+        _upgrade_last_check = now
+
+        rel = get_release_for_site(inspector._feishu, *cfg.plot_key())
+        if not rel:
+            return False
+
+        ver = rel["version"]
+        if ver in _upgrade_blocked:
+            log.info("v2.7: 版本 %s 在拉黑名单里，跳过", ver)
+            return False
+
+        cur, target = _parse_version(__version__), _parse_version(ver)
+        if not target:
+            log.error("v2.7: 目标版本 %r 解析不了，跳过", ver)
+            return False
+        if target == cur:
+            log.debug("v2.7: 已经是目标版本 %s", ver)
+            return False
+        if target < cur:
+            # 自动降级是回滚决策，需要人：老包未必读得懂新表结构。
+            log.warning(
+                "v2.7: 发布表要求 %s → %s，是降级，已忽略（不支持自动降级，请人工处理）",
+                __version__, ver,
+            )
+            return False
+
+        log.warning("v2.7: 检测到新版本 %s → %s，开始下载", __version__, ver)
+        install_dir = _install_dir()
+        work = install_dir / "updates" / ver
+        pkg = work / "pkg.zip"
+        if not _download_and_verify(rel["url"], pkg, rel["sha256"]):
+            _block_version(ver, "下载或 SHA256 校验失败")
+            return False
+
+        payload = work / "payload"
+        try:
+            if payload.exists():
+                shutil.rmtree(payload)
+            with zipfile.ZipFile(pkg) as zf:
+                zf.extractall(payload)
+        except Exception as e:
+            _block_version(ver, f"解压失败: {e}")
+            return False
+
+        root = _find_payload_root(payload)
+        if root is None:
+            _block_version(ver, "包里找不到 main.py / src / deploy，不是有效的业务包")
+            return False
+        got_ver = (root / "VERSION").read_text(encoding="utf-8").strip() \
+            if (root / "VERSION").exists() else ""
+        if got_ver != ver:
+            _block_version(ver, f"包里的 VERSION 是 {got_ver!r}，与目标版本对不上")
+            return False
+
+        # 更新器必须住在它要操作的目录树**之外** —— 它马上就要覆盖 deploy/
+        updater = work / "apply_update.py"
+        try:
+            shutil.copy2(root / "deploy" / "apply_update.py", updater)
+        except OSError as e:
+            _block_version(ver, f"取不出更新器脚本: {e}")
+            return False
+
+        # 记下这次升级是从哪一行飞书记录来的，新版本起来后照着回写结果
+        try:
+            (work / "pending.json").write_text(json.dumps({
+                "version": ver,
+                "from": __version__,
+                "record_id": rel.get("record_id", ""),
+                "at": time.time(),
+            }, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            log.warning("v2.7: 写 pending.json 失败（升级结果将无法回写飞书）: %s", e)
+
+        return _spawn_updater(updater, install_dir, ver)
+
+
+def _find_payload_root(payload: Path) -> "Path | None":
+    """在解压出来的目录里找业务包根（有的包多套一层顶层目录）"""
+    for cand in [payload, *[d for d in payload.iterdir() if d.is_dir()]]:
+        if (cand / "main.py").exists() and (cand / "src").is_dir() \
+                and (cand / "deploy" / "apply_update.py").exists():
+            return cand
+    return None
+
+
+def _report_pending_upgrade(feishu: FeishuAPI) -> None:
+    """启动时把上一次升级的结果回写飞书
+
+    WHY 由新版本启动时写、而不是更新器写：更新器够不到飞书 ——
+    它正在替换的就是 src 树，解 .env 要的凭证链在它手上是断的。
+    这里复用已经建好的客户端，一次升级一个 PUT。
+    """
+    updates = _install_dir() / "updates"
+    if not updates.is_dir():
+        return
+    for result_file in sorted(updates.glob("*/result.json")):
+        try:
+            data = json.loads(result_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            log.warning("v2.7: 读升级结果失败 %s: %s", result_file, e)
+            continue
+        record_id = str(data.get("record_id") or "")
+        ok = bool(data.get("ok"))
+        ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(data.get("at") or time.time()))
+        summary = (
+            f"{ts} {data.get('from', '?')}→{data.get('version', '?')} "
+            f"{'成功' if ok else '失败'}"
+        )
+        if record_id:
+            report_upgrade_result(
+                feishu, record_id, summary,
+                err_log="" if ok else str(data.get("reason") or ""),
+            )
+        else:
+            log.info("v2.7: 升级结果（无飞书记录可回写）: %s", summary)
+        try:
+            result_file.unlink()
+        except OSError:
+            pass
+
+
 def _safe_global_tick(
     inspector: Inspector,
     scheduler: BlockingScheduler,
@@ -622,6 +926,13 @@ def _safe_global_tick(
         _maybe_swap_ai_provider(inspector)
     except Exception as e:
         log.exception("v2.6 热切换检查异常（不影响巡检）: %s", e)
+    # v2.7 自动升级：同样放在调度锁**之外**、自带 try/except、自带 TTL 节流。
+    # 理由与热切换一模一样：要访问飞书可能耗时数秒，不该延长
+    # _scheduler_rebuild_lock 的持有时间；失败绝不能让巡检停摆。
+    try:
+        _maybe_self_upgrade(inspector)
+    except Exception as e:
+        log.exception("v2.7 升级检查异常（不影响巡检）: %s", e)
     try:
         with _scheduler_rebuild_lock:
             # 1) revision 检查
@@ -630,9 +941,8 @@ def _safe_global_tick(
             # 3) 若点位缓存被清空（revision 变化或首次启动），重新加载 + 重建 jobs
             if inspector._points_cache is None:
                 try:
-                    _units_list = [u.strip() for u in ",".join(inspector._cfg.inspection_units).replace("，", ",").split(",") if u.strip()]
-                    new_points = get_active_points_for_units(
-                        inspector._feishu, _units_list,
+                    new_points = get_active_points_for_site(
+                        inspector._feishu, *inspector._cfg.plot_key(),
                     )
                 except InspectionError as e:
                     log.error("全局兜底：加载点位失败: %s", e)
@@ -790,9 +1100,8 @@ def run_scheduler(
     """
     # 启动期加载点位 + 规则
     try:
-        _units_list = [u.strip() for u in ",".join(inspector._cfg.inspection_units).replace("，", ",").split(",") if u.strip()]
-        points = get_active_points_for_units(
-            inspector._feishu, _units_list,
+        points = get_active_points_for_site(
+            inspector._feishu, *inspector._cfg.plot_key(),
         )
     except InspectionError as e:
         log.error("启动期加载点位失败: %s", e)
@@ -801,27 +1110,22 @@ def run_scheduler(
 
     # 预加载规则
     try:
-        rule_ids = list({
-            Inspector._extract_link_id(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
+        rule_codes = {
+            extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
             for p in points
-        } - {None})
-        from src.feishu_business import get_rules_by_ids
-        rules = get_rules_by_ids(inspector._feishu, rule_ids)
+        } - {""}
+        from src.feishu_business import get_rules_by_codes
+        rules = get_rules_by_codes(inspector._feishu, rule_codes)
         inspector._rules_cache = rules
         # v2.4.50+ 王大人: 删了工单缓存
         # v2.4.31: 预查 revision 后立即重载点位, 不等全局兜底
         # 预查只是为了让 _point_table_revision 初始化, 但点位的 work_start
         # 等字段需要在 pre-load 时就用最新值, 不能等全局兜底
-        try:
-            _units_list = [u.strip() for u in ",".join(inspector._cfg.inspection_units).replace("，", ",").split(",") if u.strip()]
-            points = get_active_points_for_units(
-                inspector._feishu, _units_list,
-            )
-            inspector._points_cache = list(points)
-            inspector._points_cache_by_id = {p["record_id"]: p for p in points}
-            log.info("预加载点位缓存 (%d 个), 包含最新 work_start/work_dur", len(points))
-        except InspectionError as e:
-            log.warning("预加载点位缓存失败: %s (兑底将重试)", e)
+        # v2.7: 原来这里又拉了一次点位（同样的参数、紧挨着上面那次），
+        # 纯属重复调用。上面 points 就是最新的，直接进缓存即可。
+        inspector._points_cache = list(points)
+        inspector._points_cache_by_id = {p["record_id"]: p for p in points}
+        log.info("预加载点位缓存 (%d 个), 包含最新 work_start/work_dur", len(points))
     except InspectionError as e:
         log.warning("启动期预加载部分失败: %s（兜底将重试）", e)
         # 兜底时仍会重试加载
@@ -863,9 +1167,15 @@ def main() -> int:
     if args.capture_source is not None:
         cfg.screenshot.source = args.capture_source
         log.info("CLI 覆盖 screenshot.source = %s", args.capture_source)
-    # v2.4.18+ 不再通过 CLI 覆盖 inspection_units，改 config.yaml 即可
+    if args.site_name is not None:
+        cfg.site_name = args.site_name.strip()
+    if args.sub_plot is not None:
+        cfg.sub_plot = args.sub_plot.strip()
     if args.inspection_unit is not None:
-        log.info("CLI inspection-unit=%s 已忽略（v2.4.18+ 由 config.yaml 统一管理）", args.inspection_unit)
+        log.warning(
+            "--inspection-unit 已废弃（v2.7 改用 --site-name / --sub-plot），本次忽略: %s",
+            args.inspection_unit,
+        )
 
     # 3) 初始化日志
     log_level = args.log_level or cfg.logging.level
@@ -875,8 +1185,11 @@ def main() -> int:
         max_size_mb=cfg.logging.max_size_mb,
         backup_count=cfg.logging.backup_count,
     )
-    log.info("AI 视频智能巡检系统启动，配置: %s", args.config)
-    log.info("巡检单位: %s", ", ".join(cfg.inspection_units))
+    # ⭐ 这一行的格式被 deploy/apply_update.py 的升级验证按 "启动 v<版本>" grep,
+    #    改格式前先改那边。只看 sc query 判不出崩溃重启循环 ——
+    #    NSSM 的 AppExit Default Restart 会让崩溃的服务一直显示 RUNNING。
+    log.info("启动 v%s | AI 视频智能巡检系统，配置: %s", __version__, args.config)
+    log.info("本机地块: %s / %s", cfg.site() or "（未配置）", cfg.sub_plot or "无子地块")
     log.info("大模型: %s (%s)", cfg.ai_provider.type, cfg.ai_provider.model)
     log.info("截图源: %s", cfg.screenshot.source)
     log.info("调度: %s", "once" if args.once else f"per-point (default={cfg.schedule.default_point_freq_sec}s)")
@@ -900,10 +1213,57 @@ def main() -> int:
     # 6) 构造 Inspector
     inspector = Inspector(cfg, feishu, ai, rtsp, notifier)
 
-    # 7) 运行
+    # 7) v2.7 自检模式：deploy/apply_update.py 用它验证"新版本能不能吃下
+    #    这台机器的配置"。必须是**一次性前台进程**，不能并行起一个服务 ——
+    #    新旧两个服务同时在跑会对同一批点位重复巡检、往飞书写重复记录。
+    if args.self_check:
+        return _self_check(inspector)
+
+    # 8) v2.7 回写上一次升级的结果（如果这次启动是升级后的第一次）
+    try:
+        _load_blocked_versions()
+        _report_pending_upgrade(feishu)
+    except Exception as e:
+        log.warning("v2.7: 升级结果回写异常（不影响运行）: %s", e)
+
+    # 9) 运行
     if args.once:
         return run_once(inspector, notifier)
     return run_scheduler(inspector, notifier, cfg.schedule.interval_minutes)
+
+
+def _self_check(inspector: Inspector) -> int:
+    """升级前置自检：配置能加载、飞书能连、点位能拉、大模型配置能解析
+
+    比 deploy/check_config.py 多一步"真的连一次飞书"。check_config 只做
+    静态校验（YAML 合法、字段齐全、路径可写），而升级最怕的恰恰是
+    "配置看着没问题，但新代码按新表结构一拉，一个点位都没有"。
+
+    :return: 0 = 全部通过，非 0 = 新版本别上
+    """
+    cfg = inspector._cfg
+    site, sub_plot = cfg.plot_key()
+    log.info("自检: v%s | 地块 (%s, %s)", __version__, site, sub_plot or "无子地块")
+    try:
+        points = get_active_points_for_site(inspector._feishu, site, sub_plot)
+    except Exception as e:
+        log.error("自检失败: 拉点位出错: %s", e)
+        return 1
+    if not points:
+        # 0 个点位在严格匹配下是最常见的"配置对不上"表现，
+        # 让升级停在这里，比升上去之后空转好。
+        log.error(
+            "自检失败: 地块 (%s, %s) 一个可用点位都没有 —— "
+            "检查 tables.points 是否指向新表、site_name/sub_plot 是否与表里的值完全一致",
+            site, sub_plot or "无子地块",
+        )
+        return 1
+    rule_codes = {
+        extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
+        for p in points
+    } - {""}
+    log.info("自检通过: %d 个点位, %d 条规则编码", len(points), len(rule_codes))
+    return 0
 
 
 if __name__ == "__main__":
