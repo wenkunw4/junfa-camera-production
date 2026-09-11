@@ -192,6 +192,20 @@ class RTSPCapture:
         if self._cfg.source == "screenshot":
             # screenshot 模式不支持 crop（桌面截屏不适用多边形）
             return self._capture_screenshot(point_id)
+        if rtsp_url is not None and not isinstance(rtsp_url, str):
+            # 拿到 list/dict 说明上游漏了公式字段的拍平：飞书把 link 从文本改成
+            # 公式(20) 之后回的是 [{"type":"text","text":"rtsp://..."}]。
+            # 这是调用方的 bug，但必须在这里拦住并**说清楚是什么** —— 不拦的话
+            # 它一路传到 subprocess，报的是 "expected str, bytes or
+            # os.PathLike object, not list"，完全指不到根因，
+            # 现场拿着这条报错什么也查不出来（这正是它在生产上发生过的样子）。
+            # 拦在公共入口而不是 _capture_camera：裁剪那条路同样会中招。
+            return self._fail(
+                point_id,
+                f"RTSP 地址不是字符串而是 {type(rtsp_url).__name__}"
+                f"（上游未拍平飞书公式字段）: {str(rtsp_url)[:120]}",
+                time.monotonic(),
+            )
         if detect_regions:
             return self._capture_camera_with_crop(
                 point_id, rtsp_url or "", detect_regions,

@@ -97,7 +97,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>AI Inspection Service Monitor v2.8.1</title>
+<title>AI Inspection Service Monitor v2.8.2</title>
 <style>
   * { box-sizing: border-box; }
   body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; margin: 0; padding: 0; background: #1e1e1e; color: #d4d4d4; }
@@ -132,7 +132,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <div class="header">
-  <h1>AI Inspection Service Monitor (v2.8.1)</h1>
+  <h1>AI Inspection Service Monitor (v2.8.2)</h1>
   <span>状态:</span>
   <span id="status" class="status Unknown">查询中</span>
   <span class="info" id="meta">读取中…</span>

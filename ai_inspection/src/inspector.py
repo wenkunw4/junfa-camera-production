@@ -1051,7 +1051,9 @@ class Inspector:
                 try:
                     cap = self._rtsp.capture_frame(
                         point_id,
-                        point.get("fields", {}).get(FIELDS.F_POINTS_LINK, ""),
+                        # 双保险：装载处已拍平，这里再过一道 —— 点位也可能来自
+                        # 缓存或测试构造，不一定都经过 get_active_points_for_site
+                        _link_text(point.get("fields", {}).get(FIELDS.F_POINTS_LINK)),
                         detect_regions=parse_detect_region(
                             point.get("fields", {}).get(FIELDS.F_POINTS_DETECT),
                         ),

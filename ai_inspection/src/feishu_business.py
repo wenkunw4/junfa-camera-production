@@ -158,6 +158,16 @@ def get_active_points_for_site(
         rec_type = _cell_text(f, FIELDS.F_POINTS_RECORD_TYPE)
         if rec_type and rec_type != RECORD_TYPE_SCREENSHOT:
             continue
+        # ⭐ 在装载处就把公式字段拍平成字符串。
+        # 飞书把 link 从文本改成公式(20) 之后，它回的是
+        # [{"type":"text","text":"rtsp://..."}]。下游有两条消费路径
+        # （老的 _inspect_point_locked 和流水线 capture worker），v2.7 只在其中
+        # 一条加了 _link_text，另一条继续裸取 —— 结果生产上 ffmpeg 收到个 list，
+        # 报 "expected str, bytes or os.PathLike object, not list"，
+        # 而报错信息完全指不到根因。
+        # 与其指望每个消费点都记得转换，不如让它们**永远拿不到 list**。
+        if FIELDS.F_POINTS_LINK in f:
+            f[FIELDS.F_POINTS_LINK] = _cell_text(f, FIELDS.F_POINTS_LINK)
         results.append(p)
 
     # 0 命中是"严格匹配"最常见的表现形式，日志必须直说是哪一环空的，
