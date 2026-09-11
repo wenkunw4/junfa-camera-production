@@ -7,6 +7,7 @@ WHY: 这是整个系统最核心的逻辑（架构 §1.2 五星模块）。
 """
 from __future__ import annotations
 
+import json
 import queue
 import threading
 import time
@@ -14,6 +15,7 @@ from datetime import time as dtime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from src.ai_provider import AIProvider, AIResult, AIJSONError
@@ -27,6 +29,8 @@ from src.feishu_business import (
 )
 from src.feishu_constants import (
     AI_NORMAL,
+    AI_NO_IMAGE,
+    AI_UNCERTAIN,
     AI_VIOLATION,
     FIELDS,
     REC_STATUS_FIRST,
@@ -304,6 +308,95 @@ def _format_cycle_summary(report: InspectionReport) -> str:
     )
 
 
+class AlarmStreakCounter:
+    """按点位记「持续报警次数」：违规 +1，正常归零
+
+    **持久化到本地**而不是只放内存：这套系统重启并不罕见 ——
+    NSSM 配了崩溃自启（5 秒延迟）、升级要重启、小区机房断电更是常事。
+    而「持续报警」跟的是**摄像头那边的状态**：一个点位连续违规三天、中间服务
+    重启过一次，违规并没有中断，计数不该从头数。进程重启和"恢复正常"是两回事。
+
+    陈旧数据不需要过期规则：**下一个巡检周期就会自我纠正** ——
+    还在违规就继续累加（对的），已经正常就归零（对的）。
+
+    文件放 config/ 下，和 ai_provider.cache.json 一起（那里已经是运行时状态的
+    既定位置），且 deploy/apply_update.py 的搬运清单里已经包含 config/，
+    升级换新目录时计数会自动跟过去。
+    """
+
+    #: 「无法判断」「无相关图像」既不加也不清零 —— 那不是"恢复正常"，
+    #: 是这一轮没看清。把它当正常会错误地把连续报警打断。
+    _NEUTRAL = (AI_UNCERTAIN, AI_NO_IMAGE)
+
+    def __init__(self, path: Path | str):
+        self._path = Path(path)
+        self._lock = threading.Lock()
+        self._counts: dict[str, int] = self._load()
+
+    def _load(self) -> dict[str, int]:
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except Exception as e:
+            # 文件损坏（断电写了一半）不该挡住巡检，当空的用即可 ——
+            # 下一个周期就会把真实值重新数回来
+            log.warning("持续报警计数文件读失败，按空处理: %s", e)
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): int(v) for k, v in raw.items()
+                if isinstance(v, (int, float)) and v >= 0}
+
+    def _save(self) -> None:
+        """原子写：先写临时文件再 replace，断电不会留下半个 json"""
+        tmp = self._path.with_suffix(".tmp")
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(self._counts, ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(self._path)
+        except Exception as e:
+            # 写不进去只告警：内存里的计数照常用，只是重启后会丢。
+            # catch Exception 而不是 OSError —— 这是纯副作用的缓存写，
+            # 它抛什么都不该冒泡到巡检循环里去（mkdir 遇到畸形路径抛的是
+            # ValueError，不是 OSError，只 catch OSError 会漏）。
+            log.warning("持续报警计数写盘失败（内存计数仍有效）: %s", e)
+
+    def update(self, point_id: str, ai_status: str) -> int:
+        """按本次 AI 判定推进计数，返回推进后的值
+
+        注意归零也要写：「仅违规」模式下 AI 正常是不写记录的，但计数跟的是
+        现实、不是写没写 —— 这一轮正常了，连续报警就是断了。
+        """
+        with self._lock:
+            if ai_status in self._NEUTRAL:
+                return self._counts.get(point_id, 0)
+            if ai_status == AI_VIOLATION:
+                self._counts[point_id] = self._counts.get(point_id, 0) + 1
+            else:
+                if not self._counts.get(point_id):
+                    return 0                      # 本来就是 0，不用写盘
+                self._counts[point_id] = 0
+            self._save()
+            return self._counts[point_id]
+
+    def get(self, point_id: str) -> int:
+        with self._lock:
+            return self._counts.get(point_id, 0)
+
+    def prune(self, live_point_ids: set[str]) -> None:
+        """清掉已经不在点位表里的键，免得文件无限长"""
+        with self._lock:
+            dead = set(self._counts) - live_point_ids
+            if not dead:
+                return
+            for k in dead:
+                self._counts.pop(k, None)
+            log.info("持续报警计数：清理了 %d 个已删除的点位", len(dead))
+            self._save()
+
+
 class Inspector:
     """巡检编排器：负责拉数据、跑点位、跑状态机、写记录/工单"""
 
@@ -324,6 +417,13 @@ class Inspector:
         # v2.7: 本周期内已经报过警的"查无此规则编码"，同一个 code 只警告一次。
         # 60 个点位共用一条坏编码时，不去重就是每周期 60 行一模一样的日志。
         self._missing_rule_codes: set[str] = set()
+        # v2.8 持续报警次数：按点位计数，持久化到 <安装目录>/config/ 下
+        # （跨重启连续；config/ 在 apply_update 的搬运清单里，跨升级也连续）
+        # 路径按 src/inspector.py → 上两级 = 安装目录，与 src/__init__.py 找
+        # VERSION、main._ai_cache_path 找缓存是同一套算法。
+        self._alarm_streak = AlarmStreakCounter(
+            Path(__file__).resolve().parent.parent / "config" / "alarm_counters.json"
+        )
         # 同一周期内同点位只跑一次（架构 §4.8 幂等性）
         self._cycle_locks: dict[str, threading.Lock] = {}
         self._cycle_locks_guard = threading.Lock()
@@ -384,6 +484,8 @@ class Inspector:
             return report
         # v2.3 任务 1：同步点位 ID 索引缓存（per-point 调度复用）
         self._points_cache_by_id = {p["record_id"]: p for p in points}
+        # v2.8: 点位被删掉后，计数文件里的残留键顺手清掉，免得无限长
+        self._alarm_streak.prune(set(self._points_cache_by_id))
 
         # 3) 加载规则（用缓存）
         rule_codes = {
@@ -708,9 +810,14 @@ class Inspector:
         unit_name = self._resolve_unit_name(fields)
         # v2.3 任务 4：计算总耗时（亳秒）并传递给 _execute_action
         duration_ms = int((time.monotonic() - t0) * 1000)
+        # v2.8: 同流水线路径 —— 场景取自点位表，计数在写之前推进
+        scene = _cell_text_local(fields.get(FIELDS.F_POINTS_SCENE_SELECT))
+        streak = self._alarm_streak.update(point_id, ai_result.status)
         try:
             wrote = self._execute_action(
                 action=action,
+                scene=scene,
+                alarm_streak=streak,
                 point_id=point_id,
                 point_name=point_name,
                 point_auto=point_auto,
@@ -1102,6 +1209,16 @@ class Inspector:
                             marked_file_token = ""
                         log.info("BUG 34: %s step c upload_marked dur=%dms",
                                  point_id, int((time.monotonic() - t_c) * 1000))
+                    # v2.8: 场景直接取点位表的「巡检场景选择」；
+                    # 持续报警次数按本次 AI 判定推进（违规 +1 / 正常归零）。
+                    # ⭐ 计数必须在 NOOP 分支**之前**推进：仅违规模式下 AI 正常
+                    # 是不写记录的，但"恢复正常"这件事照样得让计数归零 ——
+                    # 计数跟的是现实，不是写没写。
+                    scene = _cell_text_local(
+                        point.get("fields", {}).get(FIELDS.F_POINTS_SCENE_SELECT),
+                    )
+                    streak = self._alarm_streak.update(point_id, ai_result.status)
+
                     # d) BUG 34 create_record 原子 (退避重试 1254607/1254002)
                     #    不再调 _execute_action, 直接调 _create_normal_record / _create_first_alarm_record
                     if action == Action.NOOP:
@@ -1125,6 +1242,8 @@ class Inspector:
                                         file_token=file_token,
                                         ai_result=ai_result,
                                         duration_ms=duration_ms,
+                                        scene=scene,
+                                        alarm_streak=streak,
                                     ),
                                 )
                             else:
@@ -1140,6 +1259,8 @@ class Inspector:
                                         marked_file_token=marked_file_token,
                                         ai_result=ai_result,
                                         duration_ms=duration_ms,
+                                        scene=scene,
+                                        alarm_streak=streak,
                                     ),
                                 )
                         except Exception as e:
@@ -1406,6 +1527,50 @@ class Inspector:
     #   - ❌ _cycle_locks_guard / BUG 18-33 修法不动
     #   - ✅ 只在 _inspect_point_phased 写飞书 worker 内部简化, 新增 _create_normal_record /
     #        _create_first_alarm_record 作为可复用的写入原子 (从 _execute_action 里抽出)
+    def _build_record_fields(
+        self,
+        *,
+        point_name: str,
+        point_auto: str,
+        unit_name: str,
+        rule_auto: str,
+        photo_token: str,
+        ai_reason: str,
+        ai_status: str,
+        rec_status: str,
+        duration_ms: int,
+        scene: str = "",
+        alarm_streak: int | None = None,
+    ) -> dict:
+        """拼一条巡检记录的 fields —— 写记录的**唯一**出处
+
+        v2.8 抽出来的：原先四处各拼一遍（两个 _create_*_record 方法 +
+        流水线写 worker 里两份内联），加一个字段要改四个地方，必漏一处。
+
+        4 字段写基础表字段值 (v2.5.1 王大人):
+          巡检点位 ← points.自动编号 (point_auto)
+          巡检单位 ← units.单位名称 (unit_name)
+          巡检规则 ← rules.规则编码 (rule_auto)
+          位置 ← points.巡检点位 (point_name)
+        """
+        fields: dict = {
+            FIELDS.F_REC_POINT: point_auto or point_name,  # 自动编号优先, 兜底 point_name
+            FIELDS.F_REC_RULE: rule_auto or "",            # 规则编码
+            FIELDS.F_REC_PHOTO: [{"file_token": photo_token}],
+            FIELDS.F_REC_AI_REASON: ai_reason,
+            FIELDS.F_REC_AI_RESULT: ai_status,
+            FIELDS.F_REC_STATUS: rec_status,
+            FIELDS.F_REC_DURATION: duration_ms,
+            FIELDS.F_REC_LOCATION: point_name,             # 位置 = points.摄像头名称
+        }
+        if unit_name:
+            fields[FIELDS.F_REC_UNIT] = unit_name
+        if scene:
+            fields[FIELDS.F_REC_SCENE] = scene
+        if alarm_streak is not None:
+            fields[FIELDS.F_REC_ALARM_STREAK] = alarm_streak
+        return fields
+
     def _create_normal_record(
         self,
         point_id: str,
@@ -1416,6 +1581,8 @@ class Inspector:
         file_token: str,
         ai_result: AIResult,
         duration_ms: int,
+        scene: str = "",
+        alarm_streak: int | None = None,
     ) -> bool:
         """BUG 34 原子: 新建"AI判断正常"记录 (v2.4.51+ 王大人 正常+违规模式)
 
@@ -1428,18 +1595,13 @@ class Inspector:
         :return: True=成功写入
         """
         rec_table = self._cfg.feishu.tables.records
-        fields = {
-            FIELDS.F_REC_POINT: point_auto or point_name,  # 自动编号优先, 兜底用 point_name
-            FIELDS.F_REC_RULE: rule_auto or "",             # 规则编码
-            FIELDS.F_REC_PHOTO: [{"file_token": file_token}],
-            FIELDS.F_REC_AI_REASON: ai_result.reason,
-            FIELDS.F_REC_AI_RESULT: AI_NORMAL,
-            FIELDS.F_REC_STATUS: REC_STATUS_NORMAL,
-            FIELDS.F_REC_DURATION: duration_ms,
-            FIELDS.F_REC_LOCATION: point_name,  # 位置 = points.巡检点位
-        }
-        if unit_name:
-            fields[FIELDS.F_REC_UNIT] = unit_name
+        fields = self._build_record_fields(
+            point_name=point_name, point_auto=point_auto, unit_name=unit_name,
+            rule_auto=rule_auto, photo_token=file_token,
+            ai_reason=ai_result.reason, ai_status=AI_NORMAL,
+            rec_status=REC_STATUS_NORMAL, duration_ms=duration_ms,
+            scene=scene, alarm_streak=alarm_streak,
+        )
         self._feishu.create_record(rec_table, fields)
         log.info(
             "BUG 34: 点位 %s 新建AI判断正常记录 (4字段写基础表字段值)",
@@ -1458,6 +1620,8 @@ class Inspector:
         marked_file_token: str,
         ai_result: AIResult,
         duration_ms: int,
+        scene: str = "",
+        alarm_streak: int | None = None,
     ) -> bool:
         """BUG 34 原子: 新建首次报警记录 (v2.4.33+ 王大人 违规新建)
 
@@ -1472,18 +1636,13 @@ class Inspector:
         """
         rec_table = self._cfg.feishu.tables.records
         photo_token = marked_file_token or file_token
-        fields = {
-            FIELDS.F_REC_POINT: point_auto or point_name,
-            FIELDS.F_REC_RULE: rule_auto or "",
-            FIELDS.F_REC_PHOTO: [{"file_token": photo_token}],
-            FIELDS.F_REC_AI_REASON: ai_result.reason,
-            FIELDS.F_REC_AI_RESULT: ai_result.status,
-            FIELDS.F_REC_STATUS: REC_STATUS_FIRST,
-            FIELDS.F_REC_DURATION: duration_ms,
-            FIELDS.F_REC_LOCATION: point_name,
-        }
-        if unit_name:
-            fields[FIELDS.F_REC_UNIT] = unit_name
+        fields = self._build_record_fields(
+            point_name=point_name, point_auto=point_auto, unit_name=unit_name,
+            rule_auto=rule_auto, photo_token=photo_token,
+            ai_reason=ai_result.reason, ai_status=ai_result.status,
+            rec_status=REC_STATUS_FIRST, duration_ms=duration_ms,
+            scene=scene, alarm_streak=alarm_streak,
+        )
         self._feishu.create_record(rec_table, fields)
         log.info(
             "BUG 34: 点位 %s 新建首次报警记录 (4字段写基础表字段值, 照片=框选图=%s)",
@@ -1507,6 +1666,8 @@ class Inspector:
         marked_file_token: str = "",  # v2.4.33+ 王大人: 框选图 token (违规时)
         ai_result: AIResult = None,
         latest_record_id: str | None = None,
+        scene: str = "",
+        alarm_streak: int | None = None,
         duration_ms: int = 0,  # v2.3 任务 4：本次巡检耗时（亳秒）
     ) -> bool:
         """根据 action 执行飞书写操作
@@ -1536,18 +1697,13 @@ class Inspector:
             #   巡检规则 ← rules.规则编码
             #   位置 ← points.巡检点位 (即 point_name)
             # 王大人 05:23 拍板: 都用字符串 (不写 record_id 数组)
-            fields = {
-                FIELDS.F_REC_POINT: point_auto or point_name,  # 自动编号优先, 兜底用 point_name
-                FIELDS.F_REC_RULE: rule_auto or "",             # 规则编码
-                FIELDS.F_REC_PHOTO: [{"file_token": file_token}],
-                FIELDS.F_REC_AI_REASON: ai_result.reason,
-                FIELDS.F_REC_AI_RESULT: AI_NORMAL,
-                FIELDS.F_REC_STATUS: REC_STATUS_NORMAL,
-                FIELDS.F_REC_DURATION: duration_ms,
-                FIELDS.F_REC_LOCATION: point_name,  # 位置 = points.巡检点位
-            }
-            if unit_name:
-                fields[FIELDS.F_REC_UNIT] = unit_name
+            fields = self._build_record_fields(
+                point_name=point_name, point_auto=point_auto, unit_name=unit_name,
+                rule_auto=rule_auto, photo_token=file_token,
+                ai_reason=ai_result.reason, ai_status=AI_NORMAL,
+                rec_status=REC_STATUS_NORMAL, duration_ms=duration_ms,
+                scene=scene, alarm_streak=alarm_streak,
+            )
             self._feishu.create_record(rec_table, fields)
             log.info("点位 %s 新建AI判断正常记录 (4字段写基础表字段值)", point_id)
             return True
@@ -1558,18 +1714,13 @@ class Inspector:
             # v2.5.1 王大人: 4 字段写基础表字段值
             # v2.5.6 王大人: 凡是 AI 违规, 上传框选图
             photo_token = marked_file_token or file_token
-            fields = {
-                FIELDS.F_REC_POINT: point_auto or point_name,
-                FIELDS.F_REC_RULE: rule_auto or "",
-                FIELDS.F_REC_PHOTO: [{"file_token": photo_token}],
-                FIELDS.F_REC_AI_REASON: ai_result.reason,
-                FIELDS.F_REC_AI_RESULT: ai_result.status,
-                FIELDS.F_REC_STATUS: REC_STATUS_MULTI,
-                FIELDS.F_REC_DURATION: duration_ms,
-                FIELDS.F_REC_LOCATION: point_name,
-            }
-            if unit_name:
-                fields[FIELDS.F_REC_UNIT] = unit_name
+            fields = self._build_record_fields(
+                point_name=point_name, point_auto=point_auto, unit_name=unit_name,
+                rule_auto=rule_auto, photo_token=photo_token,
+            ai_reason=ai_result.reason, ai_status=ai_result.status,
+                rec_status=REC_STATUS_MULTI, duration_ms=duration_ms,
+                scene=scene, alarm_streak=alarm_streak,
+            )
             self._feishu.create_record(rec_table, fields)
             log.info("点位 %s 新建跟进报警记录 (4字段写基础表字段值, 照片=框选图=%s)", point_id, "是" if marked_file_token else "否(原图)")
             return True
@@ -1578,18 +1729,13 @@ class Inspector:
             # 违规新建时, 框选图替换原图 (王大人 v2.4.33+ 要求)
             photo_token = marked_file_token or file_token
             # v2.5.1 王大人: 4 字段写基础表字段值
-            fields = {
-                FIELDS.F_REC_POINT: point_auto or point_name,
-                FIELDS.F_REC_RULE: rule_auto or "",
-                FIELDS.F_REC_PHOTO: [{"file_token": photo_token}],
-                FIELDS.F_REC_AI_REASON: ai_result.reason,
-                FIELDS.F_REC_AI_RESULT: ai_result.status,
-                FIELDS.F_REC_STATUS: REC_STATUS_FIRST,
-                FIELDS.F_REC_DURATION: duration_ms,
-                FIELDS.F_REC_LOCATION: point_name,
-            }
-            if unit_name:
-                fields[FIELDS.F_REC_UNIT] = unit_name
+            fields = self._build_record_fields(
+                point_name=point_name, point_auto=point_auto, unit_name=unit_name,
+                rule_auto=rule_auto, photo_token=photo_token,
+            ai_reason=ai_result.reason, ai_status=ai_result.status,
+                rec_status=REC_STATUS_FIRST, duration_ms=duration_ms,
+                scene=scene, alarm_streak=alarm_streak,
+            )
             self._feishu.create_record(rec_table, fields)
             log.info("点位 %s 新建首次报警记录 (4字段写基础表字段值, 照片=框选图=%s)", point_id, "是" if marked_file_token else "否(原图)")
             return True

@@ -100,6 +100,11 @@ class FieldNames:
     F_REC_REVIEW = "复核员判定结果"
     F_REC_STATUS = "状态"
     F_REC_DURATION = "报警时长"
+    # v2.8 新增（业务回填表 tblFSL6TvXDoiKPb）
+    #: 摄像头场景分类 ← 点位表的「巡检场景选择」原样带过来
+    F_REC_SCENE = "摄像头场景分类"
+    #: 持续报警次数：按点位计数，违规 +1、正常归零。数字字段。
+    F_REC_ALARM_STREAK = "持续报警次数"
 
     # 模型配置 (v2.6 新增, tblsq0qKGr9gh2Iu)
     # 一个地块一行; 「标准地块」是主字段(单选), 必填, 不允许空行做全局默认
@@ -110,6 +115,9 @@ class FieldNames:
     F_MODEL_BASE_URL = "接口地址"
     F_MODEL_MODEL = "模型版本"
     F_MODEL_API_KEY = "API KEY"
+    # v2.8 业务表下发：装机只选地块，业务表 token/ID 由这张表带下来
+    F_MODEL_BIZ_TOKEN = "业务表token"
+    F_MODEL_BIZ_TABLE = "业务表id"
     F_MODEL_TIMEOUT = "超时秒数"
     F_MODEL_QPM = "每分钟配额"
     F_MODEL_CONCURRENCY = "并发上限"
