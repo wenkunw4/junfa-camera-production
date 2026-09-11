@@ -50,7 +50,7 @@ if exist "%~dp0service_name.txt" (
 )
 
 echo ========================================
-echo  ai_inspection uninstaller v2.6.3
+echo  ai_inspection uninstaller
 echo ========================================
 echo.
 echo Will remove:

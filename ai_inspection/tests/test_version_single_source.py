@@ -76,6 +76,83 @@ def test_hardcoded_fallbacks_are_current(rel: str) -> None:
     assert not stale, f"{rel} 里有过期的版本号字面量: {stale}（当前 {ver}）"
 
 
+#: 「版本号作为**值**」的写法。只认这些形态，是为了不把
+#: 「v2.4.50+ 王大人新规则」这类历史注释当成过期版本号误报 ——
+#: 那些是"某行为从哪版开始"的史料，本来就该停在旧版本上。
+_VERSION_AS_VALUE = [
+    re.compile(r'\b\w*VERSION\w*\s*=\s*["\'](\d+\.\d+\.\d+)["\']', re.I),
+    re.compile(r'#define\s+\w*Version\s+"(\d+\.\d+\.\d+)"', re.I),
+    re.compile(r'^\s*AppVersion\s*=\s*(\d+\.\d+\.\d+)', re.I | re.M),
+    re.compile(r'OutputBaseFilename\s*=\s*\S*?v(\d+\.\d+\.\d+)', re.I),
+    re.compile(r'<title>[^<]*?v(\d+\.\d+\.\d+)', re.I),
+    re.compile(r'<h1>[^<]*?\(v(\d+\.\d+\.\d+)\)', re.I),
+    # 版本号嵌在**要显示给人看的字符串**里，而变量名不含 VERSION。
+    # deploy/installer_nssm.py 的 DESCRIPTION 就是这样漏掉的 ——
+    # 它会写进 Windows 服务描述，在 services.msc 里显示给现场运维。
+    re.compile(r'^\s*[A-Z][A-Z0-9_]*\s*=\s*f?["\'][^"\']*?\bv(\d+\.\d+\.\d+)',
+               re.M),
+]
+
+#: 不扫：测试夹具、产物、历史副本，以及 CHANGELOG/DEPLOY 这类**史料**
+#: （它们记的就是"哪版做了什么"，版本号必须是旧的）。
+_SKIP_PARTS = ("tests", "releases", "__pycache__", ".git", "backup", "_offline",
+               "venv", ".venv", "site-packages", "node_modules", "dist", "build")
+_SKIP_NAMES = ("CHANGELOG.md", "DEPLOY.md")
+
+
+def _live_files() -> list[Path]:
+    out = []
+    for p in ROOT.rglob("*"):
+        if not p.is_file() or p.suffix not in (".py", ".iss", ".cmd", ".yaml", ".yml"):
+            continue
+        rel = p.relative_to(ROOT)
+        if any(part in _SKIP_PARTS for part in rel.parts) or p.name in _SKIP_NAMES:
+            continue
+        if any(k in p.name for k in ("副本", "inspector1", "inspector2", "inspector3",
+                                     "inspector4", "feishu_api1", "feishu_business1")):
+            continue
+        out.append(p)
+    return out
+
+
+#: 显式的"不知道"哨兵。几处 ImportError 兜底用它表示"连 VERSION 都读不到"——
+#: 那是诚实地报告未知，比假装知道一个过期版本号好，所以不算过期。
+_UNKNOWN_SENTINEL = "0.0.0"
+
+
+def _version_values(text: str) -> list[str]:
+    found = []
+    for pat in _VERSION_AS_VALUE:
+        found += pat.findall(text)
+    return [v for v in found if v != _UNKNOWN_SENTINEL]
+
+
+def test_every_version_value_in_the_tree_is_current() -> None:
+    """⭐ 自动发现，不再靠白名单
+
+    这条替代的是原来那份"手写文件清单"。清单漏过两个真问题：
+    installer_core.py 的 _APP_VERSION 兜底（会经 INSTALLER_VERSION 显示给
+    装机的人）和 deploy/installer_nssm.py 的 DESCRIPTION（会写进 Windows
+    服务描述，在 services.msc 里显示），两个都停在 2.7.0 没人同步 ——
+    正是当初收 VERSION 单一来源要根治的那个毛病，换个文件又长出来了。
+    """
+    ver = _version_file()
+    stale: dict[str, list[str]] = {}
+    for p in _live_files():
+        bad = [v for v in _version_values(p.read_text(encoding="utf-8", errors="replace"))
+               if v != ver]
+        if bad:
+            stale[str(p.relative_to(ROOT))] = sorted(set(bad))
+    assert not stale, f"这些地方的版本号没跟上 {ver}：{stale}"
+
+
+def test_discovery_is_not_vacuous() -> None:
+    """防止上面那条因为"一个都没扫到"而空过"""
+    hits = sum(len(_version_values(p.read_text(encoding="utf-8", errors="replace")))
+               for p in _live_files())
+    assert hits >= 5, f"只扫到 {hits} 处版本值，正则多半失效了"
+
+
 @pytest.mark.parametrize("rel", [
     "installer/installer.iss",
     "installer/AiInspection_Setup.iss",

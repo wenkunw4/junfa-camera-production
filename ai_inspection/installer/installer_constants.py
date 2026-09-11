@@ -23,7 +23,7 @@ import sys
 # v2.7: 真正的源头是仓库根的 VERSION 文件, src/__init__.py 读的是同一份 ——
 # 安装器和运行时各写各的版本号是老毛病, 收到一个文件里才守得住。
 # PyInstaller 打包后路径会变, 所以带硬编码兜底 (build.py 已把 VERSION 打进 add-data)。
-_APP_VERSION_FALLBACK = "2.8.2"
+_APP_VERSION_FALLBACK = "2.8.3"
 
 
 def _read_app_version() -> str:

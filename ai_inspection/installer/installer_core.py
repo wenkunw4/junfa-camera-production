@@ -60,7 +60,24 @@ except ImportError:      # 极端情况下常量模块不可用时不阻断安�
     _DEFAULT_TABLE_UNITS = "tblzcmn03kwGznpY"
     _DEFAULT_TABLE_POINTS = "tblwHKS6ZNVRgtpo"
     _DEFAULT_TABLE_RULES = "tblu5NVTkmgm8mE7"
-    _APP_VERSION = "2.7.0"   # 常量模块不可用时的兜底, 与 APP_VERSION 保持一致
+    # 常量模块不可用时的兜底：直接读仓库/安装包根的 VERSION，
+    # 而不是再手抄一份版本字面量 —— 手抄的那份从 2.7.0 起就没人同步过，
+    # 而它会经 INSTALLER_VERSION 显示给装机的人看。
+    def _read_version_fallback() -> str:
+        _here = os.path.dirname(os.path.abspath(__file__))
+        for _p in (os.path.join(os.path.dirname(_here), "VERSION"),
+                   os.path.join(_here, "VERSION"),
+                   os.path.join(getattr(sys, "_MEIPASS", _here), "VERSION")):
+            try:
+                with open(_p, encoding="utf-8") as _fh:
+                    _v = _fh.read().strip()
+                if _v:
+                    return _v
+            except OSError:
+                continue
+        return "0.0.0"          # 连 VERSION 都读不到：显式的"不知道"，不是假装知道
+
+    _APP_VERSION = _read_version_fallback()
     BIZ_PKG_NAMES = ("ai_inspection_business.tar.gz",
                      "ai_inspection_20260701_final_full.tar.gz")
 

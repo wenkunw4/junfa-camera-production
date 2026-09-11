@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-摄像头智能巡检 v2.7.0 — NSSM 服务注册模块
+摄像头智能巡检 — NSSM 服务注册模块 (deploy 侧副本)
 ==========================================
 角色: 金柱 (全栈开发)
 日期: 2026-07-01
@@ -39,7 +39,15 @@ class InstallerNssmError(Exception):
 # Windows 服务名
 SERVICE_NAME = "AiInspection"
 DISPLAY_NAME = "摄像头智能巡检"
-DESCRIPTION = "AI 视频智能巡检系统 v2.7.0 - 24/7 后台"
+# 版本号从 installer_constants 取（那边读仓库根的 VERSION）。
+# 原来这里硬抄了一份，停在 2.7.0 —— 而这串会写进 Windows 服务描述，
+# 在 services.msc 里显示给现场运维看，版本对不上非常误导。
+try:
+    from installer_constants import APP_VERSION as _APP_VERSION
+except ImportError:
+    _APP_VERSION = "0.0.0"
+
+DESCRIPTION = f"AI 视频智能巡检系统 v{_APP_VERSION} - 24/7 后台"
 
 # 日志滚动: 10MB 单文件, 共保留 5 个
 LOG_ROTATE_BYTES = 10485760  # 10MB
