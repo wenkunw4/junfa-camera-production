@@ -34,7 +34,13 @@ def parse_env_file(env_path: Path) -> dict:
     env_dict = {}
     if not env_path.exists():
         return env_dict
-    for line in env_path.read_text(encoding="utf-8").splitlines():
+    # v2.7: errors="replace" 而不是严格解码。
+    # 现场的 .env 是 Windows 上生成的，注释行常常是 GBK 中文，严格解码会直接抛
+    # UnicodeDecodeError —— 而 check_config.py 是自动升级的前置闸门，
+    # 一个注释行的编码就能让整台机器永远升不上去。
+    # KEY=VALUE 本身都是 ASCII，注释又是跳过的，替换掉坏字节不影响取值。
+    raw = env_path.read_bytes().decode("utf-8", errors="replace")
+    for line in raw.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue

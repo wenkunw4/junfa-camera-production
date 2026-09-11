@@ -3,7 +3,12 @@ REM Pure ASCII, no Chinese (王大人 2026-07-03 19:27 拍板: v2.4.40 坑)
 REM Right click -> Run as administrator (cmd window stays open)
 
 set INSTALL_DIR=D:\ai_inspection
+REM v2.7: service name carries the version; the active one is in
+REM deploy\service_name.txt (written by installer/updater). Legacy fallback below.
 set SERVICE_NAME=AiInspection
+if exist "%~dp0service_name.txt" (
+    for /f "usebackq delims=" %%N in ("%~dp0service_name.txt") do set "SERVICE_NAME=%%N"
+)
 
 echo ========================================
 echo  ai_inspection full uninstaller
