@@ -373,8 +373,10 @@ class TestConfigYamlMapping:
 
             cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
 
-            # ── ① 地块 → inspection_unit ──
-            assert cfg["inspection_unit"] == f"{fields['site_name']}秩序,{fields['site_name']}环境"
+            # ── ① 地块 → site_name + sub_plot（v2.7 取代 inspection_unit）──
+            assert cfg["site_name"] == fields["site_name"]
+            assert cfg["sub_plot"] == fields.get("sub_plot", "")
+            assert "inspection_unit" not in cfg, "v2.7 不该再写 inspection_unit"
 
             # ── ② 业务表 token → feishu.biz_app_token ──
             assert cfg["feishu"]["biz_app_token"] == fields["biz_app_token"]
@@ -394,8 +396,11 @@ class TestConfigYamlMapping:
 
             # ── 基础表不能动 (王大人共享) ──
             assert cfg["feishu"]["app_token"] == FEISHU_BASE_APP_TOKEN
-            assert cfg["feishu"]["tables"]["units"] == "tblzcmn03kwGznpY"
-            assert cfg["feishu"]["tables"]["points"] == "tblAy24TaPvMEoNQ"
+            # 断言对着常量而不是硬编码 ID —— v2.7 换点位表时这里是第三份
+            # 需要同步的硬编码，写死就会变成"改了代码测试红、改了测试没人知道为什么"
+            from installer_core import FEISHU_BASE_TABLES as _BT
+            assert cfg["feishu"]["tables"]["units"] == _BT["units"]
+            assert cfg["feishu"]["tables"]["points"] == _BT["points"]
             assert cfg["feishu"]["tables"]["rules"] == "tblu5NVTkmgm8mE7"
             assert cfg["feishu"]["tables"]["orders"] == "tblTZ3tyC1FO9Ly8"
 

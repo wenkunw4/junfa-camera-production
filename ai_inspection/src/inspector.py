@@ -19,9 +19,10 @@ from typing import Any
 from src.ai_provider import AIProvider, AIResult, AIJSONError
 from src.config import AppConfig
 from src.feishu_business import (
-    get_active_points_for_units,
+    extract_rule_code,
+    get_active_points_for_site,
     get_latest_record_for_point_rule,
-    get_rules_by_ids,
+    get_rules_by_codes,
     get_table_revision,
 )
 from src.feishu_constants import (
@@ -53,6 +54,43 @@ from src.utils import (
 )
 
 log = get_logger("inspector")
+
+
+# ─── v2.7 单元格取值小工具 ──────────────────────────────────
+#
+# 飞书对同一个"文本"会回好几种形状：纯字符串、公式/查找引用回的
+# [{"type":"text","text":...}]、单选回字符串。取值时不抹平，就会出现
+# 「明明表里填了却读成空」这种最难查的问题。
+
+def _cell_text_local(cell: Any) -> str:
+    """把飞书单元格抹平成字符串（文本/单选/公式/查找引用通吃）"""
+    if cell is None:
+        return ""
+    if isinstance(cell, str):
+        return cell.strip()
+    if isinstance(cell, dict):
+        cell = cell.get("value", cell)
+        if isinstance(cell, dict):
+            return str(cell.get("text", "")).strip()
+    if isinstance(cell, list):
+        parts: list[str] = []
+        for item in cell:
+            if isinstance(item, dict):
+                parts.append(str(item.get("text", "")))
+            elif item is not None:
+                parts.append(str(item))
+        return "".join(parts).strip()
+    return str(cell).strip()
+
+
+def _link_text(cell: Any) -> str:
+    """点位表 link 字段取 RTSP URL
+
+    v2.7 起 link 是公式字段(20)。公式通常回纯字符串，但也会回
+    [{"type":"text","text":"rtsp://..."}] —— 直接 .get() 拿到的就是个 list，
+    塞给 ffmpeg 必然失败，而且报错信息完全指不到根因。
+    """
+    return _cell_text_local(cell)
 
 
 # ─── 状态机（架构 §4）──────────────────────────────────────
@@ -283,6 +321,9 @@ class Inspector:
         self._rtsp = rtsp
         self._notifier = notifier
         self._sm = InspectionStateMachine()
+        # v2.7: 本周期内已经报过警的"查无此规则编码"，同一个 code 只警告一次。
+        # 60 个点位共用一条坏编码时，不去重就是每周期 60 行一模一样的日志。
+        self._missing_rule_codes: set[str] = set()
         # 同一周期内同点位只跑一次（架构 §4.8 幂等性）
         self._cycle_locks: dict[str, threading.Lock] = {}
         self._cycle_locks_guard = threading.Lock()
@@ -308,14 +349,17 @@ class Inspector:
         """执行一次完整巡检周期"""
         t0 = time.monotonic()
         report = InspectionReport()
+        # v2.7: 每周期重置"查无此规则编码"的去重集合 —— 运维改好表之后，
+        # 下一周期应该重新警告一次（如果还没改好），而不是永远静默。
+        self._missing_rule_codes.clear()
         # 0) 版本检查 + 热重载（v2.1）
         self._check_and_reload(report)
         report.hot_reload_events = list(self._hot_reload_events)
         # 1) 检查点位（用缓存）
         if self._points_cache is None:
             try:
-                self._points_cache = get_active_points_for_units(
-                    self._feishu, self._cfg.inspection_units,
+                self._points_cache = get_active_points_for_site(
+                    self._feishu, *self._cfg.plot_key(),
                 )
                 # v2.4.50+ 王大人反馈"工作时间不识别": 加详细日志
                 for p in self._points_cache:
@@ -342,13 +386,13 @@ class Inspector:
         self._points_cache_by_id = {p["record_id"]: p for p in points}
 
         # 3) 加载规则（用缓存）
-        rule_ids = list({
-            self._extract_link_id(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
+        rule_codes = {
+            extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
             for p in points
-        } - {None})
+        } - {""}
         if self._rules_cache is None:
             try:
-                self._rules_cache = get_rules_by_ids(self._feishu, rule_ids)
+                self._rules_cache = get_rules_by_codes(self._feishu, rule_codes)
             except InspectionError as e:
                 log.error("加载规则失败: %s", e)
                 report.failed += 1
@@ -496,13 +540,15 @@ class Inspector:
             return PointResult.skipped_result(point_id, point_name, "非工作时间")
 
         # 2) 拿关联规则（预检阶段，不计入 3 步）
-        rule_id = self._extract_link_id(fields.get(FIELDS.F_POINTS_RULE))
-        if not rule_id or rule_id not in rules:
+        # v2.7: 点位表的「巡检规则」是查找引用产出的**规则编码文本**，不是 record_id
+        rule_code = extract_rule_code(fields.get(FIELDS.F_POINTS_RULE))
+        if not rule_code or rule_code not in rules:
+            reason = self._missing_rule_reason(rule_code, point_id)
             point_log.skipped = True
-            point_log.skip_reason = "未关联有效规则"
+            point_log.skip_reason = reason
             log.info(format_step_log(point_log))
-            return PointResult.skipped_result(point_id, point_name, "未关联有效规则")
-        rule = rules[rule_id]
+            return PointResult.skipped_result(point_id, point_name, reason)
+        rule = rules[rule_code]
         prompt = rule.get("fields", {}).get(FIELDS.F_RULES_PROMPT, "")
         if not prompt:
             point_log.skipped = True
@@ -510,12 +556,16 @@ class Inspector:
             log.info(format_step_log(point_log))
             return PointResult.skipped_result(point_id, point_name, "规则 Prompts 为空")
         # v2.4.51+ 王大人: 拿规则的"记录方式"
-        record_mode = (rule.get("fields", {}).get(FIELDS.F_RULES_RECORD_MODE, "仅违规") or "仅违规")
+        record_mode = (
+            rule.get("fields", {}).get(FIELDS.F_RULES_RECORD_MODE, RECORD_MODE_VIOLATION_ONLY)
+            or RECORD_MODE_VIOLATION_ONLY
+        )
 
         # 3) 步骤 1：截图
         step_t0 = time.monotonic()
         log.info("[step=1/3] 截图中: point=%s (%s)", point_id, point_name)
-        rtsp_url = fields.get(FIELDS.F_POINTS_LINK, "")
+        # v2.7: link 已改成公式字段，可能回 [{"type":"text","text":...}] 而非纯字符串
+        rtsp_url = _link_text(fields.get(FIELDS.F_POINTS_LINK))
         # v2.3 任务 2：解析检测点位（双数组多边形 → crop 矩形列表）
         detect_regions = parse_detect_region(
             fields.get(FIELDS.F_POINTS_DETECT),
@@ -611,11 +661,13 @@ class Inspector:
         # 提前算 point_auto 和 rule_auto (查历史时需要)
         point_auto = fields.get(FIELDS.F_POINTS_AUTO, "")
         rule_auto = ""
-        if rule_id and rules and rule_id in rules:
-            rule_auto = rules[rule_id].get("fields", {}).get(FIELDS.F_RULES_AUTO, "")
+        if rule_code and rules and rule_code in rules:
+            rule_auto = extract_rule_code(
+                rules[rule_code].get("fields", {}).get(FIELDS.F_RULES_AUTO),
+            ) or rule_code
         try:
             latest = get_latest_record_for_point_rule(
-                self._feishu, point_id, rule_id,
+                self._feishu, point_id, rule_code,
                 point_auto=point_auto, rule_auto=rule_auto,
             )
         except Exception as e:
@@ -651,9 +703,9 @@ class Inspector:
             "[step=3/3] 写入中: point=%s action=%s",
             point_id, action.value,
         )
-        unit_id = self._extract_link_id(fields.get(FIELDS.F_POINTS_UNIT))
         # v2.5.5 王大人: point_auto / rule_auto 已在 step 6 算过, 这里只算 unit_name
-        unit_name = self._resolve_unit_name(unit_id, fields) if unit_id else ""
+        # v2.7: 单位名直接由标准地块/子地块拼，点位表已无「巡检单位」link
+        unit_name = self._resolve_unit_name(fields)
         # v2.3 任务 4：计算总耗时（亳秒）并传递给 _execute_action
         duration_ms = int((time.monotonic() - t0) * 1000)
         try:
@@ -662,9 +714,8 @@ class Inspector:
                 point_id=point_id,
                 point_name=point_name,
                 point_auto=point_auto,
-                unit_id=unit_id,
                 unit_name=unit_name,
-                rule_id=rule_id,
+                rule_id=rule_code,
                 rule_auto=rule_auto,
                 file_token=file_token,
                 marked_file_token=marked_file_token,
@@ -826,6 +877,8 @@ class Inspector:
         # ─── 预过滤: 跳过无 record_id / 非工作时间 / 无有效规则的点位 ───
         # 复刻 _inspect_point_locked 开头三步 (work hours / rule / prompt)
         # 这些点位不计入有效点位, 不参与 pipeline
+        # v2.7: 与 run_cycle 一致，每轮重置"查无此规则编码"的去重集合
+        self._missing_rule_codes.clear()
         valid_points: list[dict] = []
         for point in points:
             point_id = point.get("record_id")
@@ -841,12 +894,15 @@ class Inspector:
             if not is_in_work_hours(work_start, work_dur):
                 log.info("点位 %s 跳过 (非工作时间)", point_id)
                 continue
-            # 规则关联检查
-            rule_id = self._extract_link_id(fields.get(FIELDS.F_POINTS_RULE))
-            if not rule_id or rule_id not in rules:
-                log.info("点位 %s 跳过 (未关联有效规则)", point_id)
+            # 规则关联检查（v2.7: 按规则编码文本，不再是 record_id）
+            rule_code = extract_rule_code(fields.get(FIELDS.F_POINTS_RULE))
+            if not rule_code or rule_code not in rules:
+                log.info(
+                    "点位 %s 跳过 (%s)", point_id,
+                    self._missing_rule_reason(rule_code, point_id),
+                )
                 continue
-            rule = rules[rule_id]
+            rule = rules[rule_code]
             prompt = rule.get("fields", {}).get(FIELDS.F_RULES_PROMPT, "")
             if not prompt:
                 log.info("点位 %s 跳过 (规则 Prompts 为空)", point_id)
@@ -859,9 +915,9 @@ class Inspector:
 
         # ─── 3 个 queue.Queue + 3 个 worker 流水线 ─────────
         # BUG 32 修法 (王大人 7/7 18:32 拍板):
-        #   - q_capture_in: 主线程投入 (point, rule_id, rule, point_name, ...)
-        #   - q_ai_in: 截图 worker 投入 (point, cap, rule_id, rule, ...)
-        #   - q_write_in: AI worker 投入 (point, cap, ai_result, rule_id, ...)
+        #   - q_capture_in: 主线程投入 (point, rule_code, rule, point_name, ...)
+        #   - q_ai_in: 截图 worker 投入 (point, cap, rule_code, rule, ...)
+        #   - q_write_in: AI worker 投入 (point, cap, ai_result, rule_code, ...)
         #   - sentinel None 在每个 worker 收尾时传给下一阶段
         log.info(
             "BUG 32 pipeline 启动: %d 个点位, 3 worker (capture/ai/write) 各 1 路, 滚动执行",
@@ -882,7 +938,7 @@ class Inspector:
         # 截图失败: 该点位跳过后续阶段, 投 None 跳过 (不投 sentinel, 让下游处理空队列)
         def _pipeline_capture_worker() -> None:
             for item in iter(q_capture_in.get, None):
-                point, rule_id, rule, point_name, record_mode, point_auto, rule_auto, unit_id = item
+                point, rule_code, rule, point_name, record_mode, point_auto, rule_auto = item
                 point_id = point["record_id"]
                 t_cap = time.monotonic()
                 try:
@@ -902,8 +958,8 @@ class Inspector:
                 log.info("BUG 32: %s 截图 dur=%dms ok=%s", point_id, cap_ms, cap.success)
                 # 传给 AI worker (无论成功失败都传, 下游自己判断)
                 q_ai_in.put((
-                    point, cap, rule_id, rule, point_name,
-                    record_mode, point_auto, rule_auto, unit_id,
+                    point, cap, rule_code, rule, point_name,
+                    record_mode, point_auto, rule_auto,
                 ))
             # 收尾: 投 sentinel 让 AI worker 也收尾
             log.info("BUG 32: 截图 worker 收尾, 投 None sentinel")
@@ -914,20 +970,20 @@ class Inspector:
         # AI 失败 (异常): 该点位跳过阶段 3
         def _pipeline_ai_worker() -> None:
             for item in iter(q_ai_in.get, None):
-                point, cap, rule_id, rule, point_name, record_mode, point_auto, rule_auto, unit_id = item
+                point, cap, rule_code, rule, point_name, record_mode, point_auto, rule_auto = item
                 point_id = point["record_id"]
                 # 截图失败: 跳过后续
                 if not cap.success:
-                    log.info(
-                        "BUG 32: 点位 %s 截图失败, 跳过 AI/写飞书 (err=%s)",
-                        point_id, cap.error,
+                    # v2.7 提到 warning：截图失败在飞书上是完全无痕的
+                    # （不写记录行），本地日志是唯一线索，用 info 会被淹掉。
+                    log.warning(
+                        "点位 %s(%s) 截图失败, 跳过 AI/写飞书: %s",
+                        point_id, point_name, cap.error,
                     )
                     continue
-                # 计算 unit_id / unit_name
+                # v2.7: 单位名直接由点位的标准地块/子地块拼，不再走 link
                 fields = point.get("fields", {})
-                if not unit_id:
-                    unit_id = self._extract_link_id(fields.get(FIELDS.F_POINTS_UNIT))
-                unit_name = self._resolve_unit_name(unit_id, fields) if unit_id else ""
+                unit_name = self._resolve_unit_name(fields)
                 prompt = rule.get("fields", {}).get(FIELDS.F_RULES_PROMPT, "")
                 t_ai = time.monotonic()
                 try:
@@ -948,8 +1004,8 @@ class Inspector:
                 duration_ms = cap.duration_ms + ai_ms
                 # 传给写飞书 worker
                 q_write_in.put((
-                    point, cap, ai_result, rule_id, rule, point_name,
-                    record_mode, point_auto, rule_auto, unit_id, unit_name,
+                    point, cap, ai_result, rule_code, rule, point_name,
+                    record_mode, point_auto, rule_auto, unit_name,
                     duration_ms,
                 ))
             # 收尾: 投 sentinel 让写飞书 worker 也收尾
@@ -982,8 +1038,8 @@ class Inspector:
             nonlocal triggered, failed
             for item in iter(q_write_in.get, None):
                 (
-                    point, cap, ai_result, rule_id, rule, point_name,
-                    record_mode, point_auto, rule_auto, unit_id, unit_name,
+                    point, cap, ai_result, rule_code, rule, point_name,
+                    record_mode, point_auto, rule_auto, unit_name,
                     duration_ms,
                 ) = item
                 point_id = point["record_id"]
@@ -1134,23 +1190,28 @@ class Inspector:
         t_wr.start()
 
         # ─── 主线程: 准备每个点位的元信息, 投入截图 worker 的 input ─────────
-        # 元信息: (point, rule_id, rule, point_name, record_mode, point_auto, rule_auto, unit_id)
+        # 元信息: (point, rule_code, rule, point_name, record_mode, point_auto, rule_auto)
+        # v2.7: 去掉了 unit_id —— 点位表已无「巡检单位」link，且它原本只用于
+        # 判空，单位名现在由 _resolve_unit_name 从标准地块/子地块直接拼。
         for point in valid_points:
             fields = point.get("fields", {})
             point_id = point["record_id"]
             point_name = fields.get(FIELDS.F_POINTS_NAME, "")
-            rule_id = self._extract_link_id(fields.get(FIELDS.F_POINTS_RULE))
-            rule = rules[rule_id]
+            rule_code = extract_rule_code(fields.get(FIELDS.F_POINTS_RULE))
+            rule = rules[rule_code]
             record_mode = (
-                rule.get("fields", {}).get(FIELDS.F_RULES_RECORD_MODE, "仅违规")
-                or "仅违规"
+                rule.get("fields", {}).get(
+                    FIELDS.F_RULES_RECORD_MODE, RECORD_MODE_VIOLATION_ONLY,
+                )
+                or RECORD_MODE_VIOLATION_ONLY
             )
             point_auto = fields.get(FIELDS.F_POINTS_AUTO, "")
-            rule_auto = rule.get("fields", {}).get(FIELDS.F_RULES_AUTO, "")
-            unit_id = self._extract_link_id(fields.get(FIELDS.F_POINTS_UNIT))
+            rule_auto = extract_rule_code(
+                rule.get("fields", {}).get(FIELDS.F_RULES_AUTO),
+            ) or rule_code
             q_capture_in.put((
-                point, rule_id, rule, point_name,
-                record_mode, point_auto, rule_auto, unit_id,
+                point, rule_code, rule, point_name,
+                record_mode, point_auto, rule_auto,
             ))
         # 主线程: 投 None sentinel 让截图 worker 收尾
         q_capture_in.put(None)
@@ -1285,31 +1346,42 @@ class Inspector:
             raise last_exc
         raise RuntimeError("BUG 30: _feishu_with_retry 异常路径")
 
-    def _resolve_unit_name(self, unit_id: str, point_fields: dict) -> str:
-        """v2.5.4 王大人: 从 points 表的 F_POINTS_UNIT 关联里拿单位中文名
-        point_fields 是 points 表的 fields dict
-        飞书 link 字段结构: [{'record_ids': ['xxx'], 'text_arr': ['name'], 'text': 'name'}]
-        """
-        unit_link = point_fields.get(FIELDS.F_POINTS_UNIT, [])
-        if not unit_link:
-            return ""
-        # 直接从 list 里拿 text_arr[0] (一个点位一般只关联一个单位)
-        if isinstance(unit_link, list) and unit_link:
-            item = unit_link[0]
-            if isinstance(item, dict):
-                # 优先 text_arr[0]
-                text_arr = item.get("text_arr", [])
-                if text_arr and text_arr[0]:
-                    return str(text_arr[0])
-                # 兜底 text 字段
-                return str(item.get("text", ""))
-        return ""
+    @staticmethod
+    def _resolve_unit_name(point_fields: dict) -> str:
+        """记录表「巡检单位」写什么 —— v2.7 由点位的标准地块 + 子地块拼出
 
-    def _resolve_rule_name(self, rule_id: str, rules: dict) -> str:
-        """v2.5.1 王大人: 从 rules 缓存里拿规则中文名
-        rules 是 {rule_id: rule_record_dict}
+        原来读的是点位表「巡检单位」link 的 text_arr[0]（形如"九语林溪林泉环境"）。
+        v2.7 点位表已无该字段，改成"标准地块"或"标准地块+子地块"。
+        子地块为空时只写标准地块，避免出现"松云雅苑"和"松云雅苑"两种写法。
         """
-        rule = rules.get(rule_id, {})
+        plot = _cell_text_local(point_fields.get(FIELDS.F_POINTS_PLOT))
+        sub = _cell_text_local(point_fields.get(FIELDS.F_POINTS_SUBPLOT))
+        if not plot:
+            return ""
+        return f"{plot}{sub}" if sub else plot
+
+    def _missing_rule_reason(self, rule_code: str, point_id: str) -> str:
+        """规则编码没匹配上时的跳过原因 + 每周期每编码只警告一次
+
+        **刻意不停用点位**：查无此码是表配置错误（编码填错、规则行被删、
+        规则状态改成无效），不是摄像头故障。把点位标成无效会掩盖真问题，
+        修好表之后还得人工一条条改回"有效"。
+        """
+        if not rule_code:
+            reason = "点位未填「巡检规则」（查找引用没产出规则编码）"
+        else:
+            reason = f"规则编码 {rule_code!r} 未匹配到有效规则"
+        key = rule_code or "<空>"
+        if key not in self._missing_rule_codes:
+            self._missing_rule_codes.add(key)
+            log.warning("%s（首个受影响点位: %s）", reason, point_id)
+        return reason
+
+    def _resolve_rule_name(self, rule_code: str, rules: dict) -> str:
+        """v2.5.1 王大人: 从 rules 缓存里拿规则中文名
+        rules 是 {规则编码: rule_record_dict}（v2.7 起键是编码文本，不是 record_id）
+        """
+        rule = rules.get(rule_code, {})
         rule_fields = rule.get("fields", {}) if isinstance(rule, dict) else {}
         # rules 表里 F_RULES_SCENE = "场景" 是中文规则名
         return str(rule_fields.get(FIELDS.F_RULES_SCENE, ""))
@@ -1425,7 +1497,8 @@ class Inspector:
         point_id: str,
         point_name: str,  # v2.5.1 王大人: 写入 F_REC_LOCATION (位置)
         point_auto: str = "",  # v2.5.1 王大人: 写入 F_REC_POINT (自动编号)
-        unit_id: str | None = None,
+        # v2.7: 删掉了 unit_id —— 它在整个函数体里从未被读过，只是从点位表的
+        # 「巡检单位」link 一路传到这里判空。该 link 字段本身已随换表消失。
         unit_name: str = "",  # v2.5.1 王大人: 写入 F_REC_UNIT (单位名称)
         rule_id: str = "",
         rule_name: str = "",  # v2.5.1 王大人: 备用 (老字段名)
@@ -1556,32 +1629,6 @@ class Inspector:
         # 防御：未来新增 Action 时不要静默
         raise InspectionError(f"未实现的 Action: {action}")    # ─── 内部：辅助方法 ─────────────────────────────────────
 
-    @staticmethod
-    def _extract_link_id(link: Any) -> str | None:
-        """从飞书 link 字段中提取 record_id
-
-        飞书 list/get 接口的 link 字段返回两种结构：
-        - new: [{'record_ids': ['xxx'], 'text_arr': ['name'], 'table_id': '...'}]
-        - old (v1): [{'record_id': 'xxx'}] 或 'xxx'
-        """
-        if not link:
-            return None
-        if isinstance(link, list) and link:
-            first = link[0]
-            if isinstance(first, dict):
-                # new format: record_ids 是数组
-                rids = first.get("record_ids")
-                if isinstance(rids, list) and rids:
-                    return rids[0]
-                # old format
-                if first.get("record_id"):
-                    return first.get("record_id")
-            if isinstance(first, str):
-                return first
-        if isinstance(link, str):
-            return link
-        return None
-
     def _upload_marked_image(
         self,
         raw_image_path: str,
@@ -1677,6 +1724,11 @@ class Inspector:
             return
         if result.action == Action.CREATE_FIRST_ALARM:
             report.first_alarm += 1
+        elif result.action == Action.CREATE_FOLLOWUP_ALARM:
+            # v2.7 补漏：InspectionReport.followup_alarm 字段和
+            # _execute_action 的 CREATE_FOLLOWUP_ALARM 分支都早就有了，
+            # 唯独这里漏了一支 —— 多次报警新建的记录从来没进过周期报表。
+            report.followup_alarm += 1
         elif result.action == Action.UPDATE_ORDER:
             # v2.4.50+ 王大人新规则: 升级为多次报警 (复核=工单)
             report.multi_alarm += 1

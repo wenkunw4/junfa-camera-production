@@ -23,7 +23,11 @@ from typing import Any
 
 import yaml
 
-from src.utils import ConfigError, get_env, require_env
+from src.utils import ConfigError, get_env, get_logger, require_env
+
+# validate() 跑在 setup_logging() 之前，这里的 warning 走 logging 的 lastResort
+# 兜底 handler（WARNING+ 直接进 stderr），NSSM 下会落到 service.err.log。
+log = get_logger("config")
 
 
 # ─── 子配置 dataclass ──────────────────────────────────────
@@ -43,6 +47,9 @@ class FeishuTables:
     records: str
     orders: str
     models: str = ""      # v2.6 大模型配置表（可选，留空则特性关闭）
+    releases: str = ""    # v2.7 版本发布表（可选，留空则自动升级关闭）
+    #: v2.7: units 表自 v2.7 起不再参与任何查询（点位改由「标准地块」直接匹配）。
+    #: 字段保留只为兼容老 config.yaml 不报错。
 
 
 @dataclass
@@ -76,6 +83,9 @@ class FeishuConfig:
             return self.biz_app_token or self.app_token  # 缺省回退 app_token
         # v2.6 模型配置表: 可独立 base (权限收紧), 缺省回退 app_token
         if self.tables.models and table_id == self.tables.models:
+            return self.models_app_token or self.app_token
+        # v2.7 版本发布表: 与模型配置表同 base（都是"按地块下发的运维配置"）
+        if self.tables.releases and table_id == self.tables.releases:
             return self.models_app_token or self.app_token
         return self.app_token
 
@@ -243,6 +253,11 @@ class ScreenshotConfig:
     quality: int = 2
     timeout_sec: float = 10.0
     max_consecutive_failures: int = 3
+    #: v2.7 失败计数的时间窗（秒）。超过这么久没再失败，计数重新起算。
+    #: WHY: 原来的计数没有时间概念 —— 频率 300s 的点位，三天里各抖一次
+    #: 和 15 分钟内连挂三次，判罚完全相同，这是"点位状态不准"的主因之一。
+    #: 1800s 在默认 300s 频率下约 6 次尝试，比 3 次阈值宽裕，又足够排除"昨天那次"。
+    failure_window_sec: int = 1800
     screenshot_region: tuple[int, int, int, int] | None = None
 
 
@@ -291,12 +306,15 @@ class AppConfig:
 
     feishu: FeishuConfig
     ai_provider: AIProviderConfig
-    inspection_units: list[str]  # v2.4.14 王大人：支持多小区
     screenshot: ScreenshotConfig
     schedule: ScheduleConfig
     notifier: NotifierConfig
     logging: LoggingConfig
-    site_name: str = ""          # v2.6 标准地块名（匹配模型配置表用；安装器写入）
+    site_name: str = ""          # v2.7 标准地块（点位表/模型配置表/版本发布表的匹配键）
+    #: v2.7 子地块。与 site_name 组成二元组，**严格精确相等**匹配点位。
+    #: 空串只匹配子地块同样为空的点位 —— 宁可拉空也不要串地块：
+    #: 逸天峰拆成 2 地块 / 3 地块两台机器，模糊匹配会让一台机器抢走另一台的摄像头。
+    sub_plot: str = ""
     #: v2.6 config.yaml + .env 的原始大模型配置快照（**不可变**）
     #:
     #: WHY 必须单独存：热切换会把 ai_provider 整个替换成远端配置。若继续拿
@@ -305,10 +323,16 @@ class AppConfig:
     #: 数值字段"留空沿用本地值"也会变成"沿用上次远端值"。
     local_ai_provider: "AIProviderConfig | None" = None
 
-    # ─── v2.6 地块名解析 ───────────────────────────────────
+    # ─── 地块名解析 ────────────────────────────────────────
 
-    #: 巡检单位相对地块名的专业后缀。安装器写的是 f"{site}秩序,{site}环境"。
+    #: v2.6 及更早的 inspection_unit 相对地块名的专业后缀。
+    #: 老安装器写的是 f"{site}秩序,{site}环境"。v2.7 已不再生成，只用于读老配置。
     _UNIT_SUFFIXES = ("秩序", "环境")
+
+    #: v2.6 及更早 config.yaml 里的 inspection_unit（已废弃）。
+    #: 保留纯粹是为了让**现场已经装好的机器**升级到 v2.7 后仍能起来：
+    #: 「不写兼容分支」那条决策针对的是飞书表结构，不是别人硬盘上的 config.yaml。
+    _legacy_units: list[str] = field(default_factory=list)
 
     def local_ai(self) -> AIProviderConfig:
         """返回本地（config.yaml + .env）的大模型配置基准
@@ -337,7 +361,7 @@ class AppConfig:
         if self.site_name.strip():
             return self.site_name.strip(), "config.site_name"
         derived: set[str] = set()
-        for unit in self.inspection_units:
+        for unit in self._legacy_units:
             name = unit.strip()
             for suffix in self._UNIT_SUFFIXES:
                 if name.endswith(suffix):
@@ -348,6 +372,14 @@ class AppConfig:
         if len(derived) == 1:
             return derived.pop(), "由 inspection_unit 去专业后缀推导（建议补 site_name）"
         return "", f"无法推导地块名（去后缀后得到 {sorted(derived)}）"
+
+    def site(self) -> str:
+        """本机标准地块名（取不到返回空串，由调用方决定怎么报错）"""
+        return self.resolve_site_name()[0]
+
+    def plot_key(self) -> tuple[str, str]:
+        """本机身份二元组 (标准地块, 子地块)，点位/模型/版本三张表统一用它匹配"""
+        return self.site(), self.sub_plot.strip()
 
     # ─── 加载入口 ──────────────────────────────────────────
 
@@ -383,13 +415,16 @@ class AppConfig:
         feishu_raw = data.get("feishu", {})
         tables_raw = feishu_raw.get("tables", {})
         tables = FeishuTables(
-            units=tables_raw["units"],
+            # v2.7: units 已不参与任何查询，老 config.yaml 里还留着，缺了也不报错
+            units=str(tables_raw.get("units") or "").strip(),
             points=tables_raw["points"],
             rules=tables_raw["rules"],
             records=tables_raw["records"],
             orders=tables_raw["orders"],
             # v2.6 可选：留空 = 关闭远端大模型配置，行为与 v2.5 一致
             models=str(tables_raw.get("models") or "").strip(),
+            # v2.7 可选：留空 = 关闭自动升级
+            releases=str(tables_raw.get("releases") or "").strip(),
         )
         # 凭证从环境变量注入（铁柱部署时补）
         app_id = require_env(feishu_raw.get("app_id_env", "FEISHU_APP_ID"))
@@ -479,6 +514,7 @@ class AppConfig:
             quality=int(sshot_raw.get("quality", 2)),
             timeout_sec=float(sshot_raw.get("timeout_sec", 10)),
             max_consecutive_failures=int(sshot_raw.get("max_consecutive_failures", 3)),
+            failure_window_sec=int(sshot_raw.get("failure_window_sec", 1800)),
             screenshot_region=screenshot_region,
         )
 
@@ -508,23 +544,25 @@ class AppConfig:
             backup_count=int(log_raw.get("backup_count", 10)),
         )
 
-        # 巡检单位（v2.4.14 王大人：支持多小区 — list 或逗号分隔）
+        # v2.6 及更早的 inspection_unit（已废弃）。只读不写：v2.7 的身份是
+        # site_name + sub_plot，这里读出来仅供 resolve_site_name() 给老机器兜底。
         units_raw = data.get("inspection_unit") or data.get("inspection_units")
-        inspection_units: list[str] = []
+        legacy_units: list[str] = []
         if isinstance(units_raw, list):
-            inspection_units = [str(u).strip() for u in units_raw if str(u).strip()]
+            legacy_units = [str(u).strip() for u in units_raw if str(u).strip()]
         elif isinstance(units_raw, str):
             # 支持逗号/中文逗号分隔
-            inspection_units = [u.strip() for u in units_raw.replace("，", ",").split(",") if u.strip()]
+            legacy_units = [u.strip() for u in units_raw.replace("，", ",").split(",") if u.strip()]
         return cls(
             feishu=feishu,
             ai_provider=ai_provider,
-            inspection_units=inspection_units,
             screenshot=screenshot,
             schedule=schedule,
             notifier=notifier,
             logging=logging_cfg,
             site_name=str(data.get("site_name") or "").strip(),
+            sub_plot=str(data.get("sub_plot") or "").strip(),
+            _legacy_units=legacy_units,
             # 同一个对象即可：AIProviderConfig 从不原地修改，只整体替换
             local_ai_provider=ai_provider,
         )
@@ -533,9 +571,17 @@ class AppConfig:
 
     def validate(self) -> None:
         """启动期校验：任何失败都直接拒绝启动"""
-        if not self.inspection_units:
+        # v2.7 本机身份：标准地块必须能确定，否则点位/模型/版本三张表都匹配不上
+        site, source = self.resolve_site_name()
+        if not site:
             raise ConfigError(
-                "inspection_unit 不能为空（v2.4.14 多小区：list 或逗号分隔字符串）"
+                "site_name 不能为空（v2.7 标准地块，须与点位表「标准地块」单选值完全一致）"
+            )
+        if source != "config.site_name":
+            log.warning(
+                "site_name 未直接配置，%s → %r。建议在 config.yaml 补 site_name，"
+                "推导逻辑是给 v2.6 之前的老机器兜底的，随时可能移除。",
+                source, site,
             )
         # 王大人 2026-07-10 13:52 拍板 (BUG 38): 大模型API配置信息 不做任何限制
         # 不只支持 zhipu/tongyi/doubao/wenxin, 任何 OpenAI 兼容大模型

@@ -14,12 +14,38 @@
 """
 
 import os
+import sys
 
 
 # ── 版本号唯一来源 ─────────────────────────
 # 以前 installer_core / installer_ui / installer_nssm / config.yaml 各写各的,
-# 结果一路停在 2.5.8 没人同步。安装器这边统一从这里取。
-APP_VERSION = "2.6.3"
+# 结果一路停在 2.5.8 没人同步。
+# v2.7: 真正的源头是仓库根的 VERSION 文件, src/__init__.py 读的是同一份 ——
+# 安装器和运行时各写各的版本号是老毛病, 收到一个文件里才守得住。
+# PyInstaller 打包后路径会变, 所以带硬编码兜底 (build.py 已把 VERSION 打进 add-data)。
+_APP_VERSION_FALLBACK = "2.7.0"
+
+
+def _read_app_version() -> str:
+    """按 开发树 → PyInstaller 解包目录 顺序找 VERSION"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.path.join(os.path.dirname(here), "VERSION"),   # 开发树: ai_inspection/VERSION
+        os.path.join(here, "VERSION"),                     # 同级兜底
+        os.path.join(getattr(sys, "_MEIPASS", here), "VERSION"),  # 打包后
+    ]
+    for path in candidates:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                v = fh.read().strip()
+            if v:
+                return v
+        except OSError:
+            continue
+    return _APP_VERSION_FALLBACK
+
+
+APP_VERSION = _read_app_version()
 
 
 # ── 6 厂商下拉联动默认值 (银柱已对齐 6 厂商, BUG 38 拍板加 custom) ──
@@ -100,11 +126,15 @@ DEFAULT_PROVIDER    = "智谱"
 # 默认值取自 20260701 终版 config.yaml
 DEFAULT_BASE_TOKEN = "U7BCbPxHeaA9ZLsnXU9cPVSanag"     # 基础表 app_token (王大人共享, units/points/rules)
 DEFAULT_TABLE_RULES  = "tblu5NVTkmgm8mE7"               # 巡检规则表 id
-DEFAULT_TABLE_POINTS = "tblAy24TaPvMEoNQ"               # 巡检点位表 id
-DEFAULT_TABLE_UNITS  = "tblzcmn03kwGznpY"               # 巡检单位表 id
+DEFAULT_TABLE_POINTS = "tblwHKS6ZNVRgtpo"               # v2.7 新点位表（标准地块+子地块+规则编码文本）
+DEFAULT_TABLE_UNITS  = "tblzcmn03kwGznpY"               # 巡检单位表 id（v2.7 起未使用）
 # v2.6 模型配置表：一个地块一行，安装器据此把「地块」做成下拉并校验该地块
 # 是否已配置模型。留空 = 关闭远端配置（config.yaml 的 tables.models 也会留空）。
 DEFAULT_TABLE_MODELS = "tblsq0qKGr9gh2Iu"
+
+# v2.7 版本发布表：一个地块一行，「是否升级」=是 才触发自动升级。
+# 留空 = 关闭自动升级（现场先手工升到 v2.7，把表建好再填这里）。
+DEFAULT_TABLE_RELEASES = "tblLoH8sXqiQCRsY"
 
 
 # ── 业务包 ─────────────────────────────────────────────

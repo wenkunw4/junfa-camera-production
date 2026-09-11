@@ -17,7 +17,14 @@ for %%I in ("%~dp0..") do set "INSTALL_DIR=%%~fI"
 if not defined INSTALL_DIR goto :bad_layout
 if "%INSTALL_DIR:~-1%"=="\" goto :bad_layout
 
+REM v2.7: the service name now carries the version (AiInspection_2_7_1),
+REM because upgrades install side by side into a new directory. The active
+REM name is written to deploy\service_name.txt by the installer/updater.
+REM Fall back to the legacy flat name for boxes installed before v2.7.
 set "SERVICE_NAME=AiInspection"
+if exist "%~dp0service_name.txt" (
+    for /f "usebackq delims=" %%N in ("%~dp0service_name.txt") do set "SERVICE_NAME=%%N"
+)
 set "PY=%INSTALL_DIR%\python\python.exe"
 set "NSSM=%INSTALL_DIR%\deploy\nssm.exe"
 set "CHECK=%INSTALL_DIR%\deploy\check_config.py"

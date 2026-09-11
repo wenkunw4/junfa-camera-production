@@ -75,7 +75,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test_bug30_31",
@@ -102,8 +102,8 @@ def inspector(cfg: AppConfig) -> Inspector:
     ins = Inspector(cfg, feishu, ai, rtsp)
     # 预填 _rules_cache (key="_" 对应 _make_points 的 record_id="_")
     ins._rules_cache = {
-        "_": {
-            "record_id": "_",
+        "20260624003": {
+            "record_id": "rec_rule",
             "fields": {
                 _F.F_RULES_PROMPT: "test prompt",
                 _F.F_RULES_RECORD_MODE: "仅违规",
@@ -128,7 +128,7 @@ def _make_points(n: int, prefix: str = "rec") -> list[dict]:
     return [
         {
             "record_id": f"{prefix}_{i:03d}",
-            "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]},
+            "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]},
         }
         for i in range(n)
     ]
@@ -279,7 +279,7 @@ def test_bug30_1254002_retry() -> None:
             type="z", api_key="x", api_key_env="X", base_url="x", model="x",
             max_concurrency=1, retry_backoff=[0.001], request_timeout_sec=1,
         ),
-        inspection_units=["u"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(source="camera", output_dir="/tmp", timeout_sec=1.0),
         schedule=ScheduleConfig(
             interval_minutes=10, cycle_window_sec=30,
@@ -335,7 +335,7 @@ def test_bug29_1254607_retry_still_works() -> None:
             type="z", api_key="x", api_key_env="X", base_url="x", model="x",
             max_concurrency=1, retry_backoff=[0.001], request_timeout_sec=1,
         ),
-        inspection_units=["u"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(source="camera", output_dir="/tmp", timeout_sec=1.0),
         schedule=ScheduleConfig(
             interval_minutes=10, cycle_window_sec=30,
@@ -389,7 +389,7 @@ def test_bug30_429_retry() -> None:
             type="z", api_key="x", api_key_env="X", base_url="x", model="x",
             max_concurrency=1, retry_backoff=[0.001], request_timeout_sec=1,
         ),
-        inspection_units=["u"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(source="camera", output_dir="/tmp", timeout_sec=1.0),
         schedule=ScheduleConfig(
             interval_minutes=10, cycle_window_sec=30,
@@ -439,7 +439,7 @@ def test_non_retryable_error_no_retry() -> None:
             type="z", api_key="x", api_key_env="X", base_url="x", model="x",
             max_concurrency=1, retry_backoff=[0.001], request_timeout_sec=1,
         ),
-        inspection_units=["u"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(source="camera", output_dir="/tmp", timeout_sec=1.0),
         schedule=ScheduleConfig(
             interval_minutes=10, cycle_window_sec=30,

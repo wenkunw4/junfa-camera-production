@@ -55,7 +55,7 @@ def test_capture_frame_empty_url(capture: RTSPCapture) -> None:
     """空 URL 直接返回失败"""
     r = capture.capture_frame("point_1", "")
     assert r.success is False
-    assert r.error == "RTSP URL 为空"
+    assert r.error .startswith("link 为空")
     assert r.file_path is None
 
 
@@ -208,12 +208,12 @@ def test_marks_inactive_handles_feishu_error(capture: RTSPCapture) -> None:
 def test_run_ffmpeg_success(capture: RTSPCapture, tmp_output_dir: str) -> None:
     """_run_ffmpeg 成功路径"""
     out = str(Path(tmp_output_dir) / "test.jpg")
+    Path(out).write_bytes(b"\xff\xd8" + b"x" * 4096)   # 假装 ffmpeg 产出了一张图
     mock_result = MagicMock()
     mock_result.returncode = 0
     mock_result.stderr = b""
     with patch.object(subprocess, "run", return_value=mock_result):
-        with patch.object(Path, "exists", return_value=True):
-            success, err = capture._run_ffmpeg("rtsp://test", out)
+        success, err = capture._run_ffmpeg("rtsp://test", out)
     assert success is True
     assert err is None
 
@@ -224,8 +224,7 @@ def test_run_ffmpeg_uses_tcp_transport(capture: RTSPCapture) -> None:
     mock_result.returncode = 0
     mock_result.stderr = b""
     with patch.object(subprocess, "run", return_value=mock_result) as mock_run:
-        with patch.object(Path, "exists", return_value=True):
-            capture._run_ffmpeg("rtsp://test", "/tmp/test.jpg")
+        capture._run_ffmpeg("rtsp://test", "/tmp/test.jpg")
     cmd = mock_run.call_args[0][0]
     assert "-rtsp_transport" in cmd
     idx = cmd.index("-rtsp_transport")
@@ -238,8 +237,7 @@ def test_run_ffmpeg_single_frame(capture: RTSPCapture) -> None:
     mock_result.returncode = 0
     mock_result.stderr = b""
     with patch.object(subprocess, "run", return_value=mock_result) as mock_run:
-        with patch.object(Path, "exists", return_value=True):
-            capture._run_ffmpeg("rtsp://test", "/tmp/test.jpg")
+        capture._run_ffmpeg("rtsp://test", "/tmp/test.jpg")
     cmd = mock_run.call_args[0][0]
     assert "-frames:v" in cmd
     idx = cmd.index("-frames:v")

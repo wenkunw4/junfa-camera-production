@@ -81,7 +81,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -173,7 +173,7 @@ def test_first_tick_does_not_call_rebuild(
 
     inspector._check_and_reload = fake_reload  # type: ignore[assignment]
 
-    # mock get_active_points_for_units 返回同样的 14 个点
+    # mock get_active_points_for_site 返回同样的 14 个点
     fake_points = _make_points(14)
 
     rebuild_called = {"n": 0}
@@ -184,7 +184,7 @@ def test_first_tick_does_not_call_rebuild(
         return real_rebuild(*args, **kwargs)
 
     with caplog.at_level(logging.INFO, logger="ai_inspection.main"):
-        with patch("main.get_active_points_for_units", return_value=fake_points):
+        with patch("main.get_active_points_for_site", return_value=fake_points):
             with patch.object(main, "_rebuild_scheduler_jobs", tracking_rebuild):
                 _safe_global_tick(inspector, scheduler)
 
@@ -246,7 +246,7 @@ def test_first_tick_does_not_re_add_existing_jobs(
     inspector._check_and_reload = fake_reload  # type: ignore[assignment]
 
     fake_points = _make_points(14)
-    with patch("main.get_active_points_for_units", return_value=fake_points):
+    with patch("main.get_active_points_for_site", return_value=fake_points):
         _safe_global_tick(inspector, scheduler)
 
     # 验证: scheduler 里 point jobs 数仍是 14 (没有因为 rebuild 重复 add)
@@ -286,7 +286,7 @@ def test_second_tick_calls_rebuild(
             inspector._rule_table_revision = 5
 
     inspector._check_and_reload = fake_reload_first  # type: ignore[assignment]
-    with patch("main.get_active_points_for_units", return_value=_make_points(14)):
+    with patch("main.get_active_points_for_site", return_value=_make_points(14)):
         _safe_global_tick(inspector, scheduler)
     assert main._global_tick_first_run is False, "前置: 标志位应已变为 False"
 
@@ -310,7 +310,7 @@ def test_second_tick_calls_rebuild(
     # 第二次 tick 模拟一个新点位 (加一个 rec_999)
     new_points = _make_points(14) + [{"record_id": "rec_999", "fields": {"频率": "60"}}]
 
-    with patch("main.get_active_points_for_units", return_value=new_points):
+    with patch("main.get_active_points_for_site", return_value=new_points):
         with patch.object(main, "_rebuild_scheduler_jobs", tracking_rebuild):
             _safe_global_tick(inspector, scheduler)
 
@@ -366,7 +366,7 @@ def test_bug19_full_scenario_startup_then_second_tick(
 
     inspector._check_and_reload = fake_reload_first  # type: ignore[assignment]
 
-    with patch("main.get_active_points_for_units", return_value=_make_points(14)):
+    with patch("main.get_active_points_for_site", return_value=_make_points(14)):
         _safe_global_tick(inspector, scheduler)
 
     # 验证: 14 个 point jobs 全部还在 (没有丢失)
@@ -388,7 +388,7 @@ def test_bug19_full_scenario_startup_then_second_tick(
 
     inspector._check_and_reload = fake_reload_second  # type: ignore[assignment]
 
-    with patch("main.get_active_points_for_units", return_value=_make_points(14)):
+    with patch("main.get_active_points_for_site", return_value=_make_points(14)):
         _safe_global_tick(inspector, scheduler)
 
     # 验证: 14 个 jobs 仍然都在

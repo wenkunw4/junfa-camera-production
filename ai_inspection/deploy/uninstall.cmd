@@ -42,7 +42,12 @@ cmd /c ""%TEMP%\ai_inspection_uninstall.cmd"" & exit /b
 
 :main
 set "INSTALL_DIR=%AI_UNINST_DIR%"
+REM v2.7: service name carries the version; the active one is in
+REM deploy\service_name.txt (written by installer/updater). Legacy fallback below.
 set SERVICE_NAME=AiInspection
+if exist "%~dp0service_name.txt" (
+    for /f "usebackq delims=" %%N in ("%~dp0service_name.txt") do set "SERVICE_NAME=%%N"
+)
 
 echo ========================================
 echo  ai_inspection uninstaller v2.6.3

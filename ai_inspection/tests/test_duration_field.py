@@ -70,7 +70,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -93,10 +93,11 @@ def _make_point() -> dict:
     return {
         "record_id": "rec_point_1",
         "fields": {
-            "巡检点位": "点位1",
-            "巡检单位": [{"record_id": "rec_unit_1"}],
+            "摄像头名称": "点位1",
+            "标准地块": "测试地块",
+            "子地块": "",
             "link": "rtsp://test/test",
-            "巡检规则": [{"record_id": "rec_rule_1"}],
+            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
             "开始时间": "00:00",
             "工作时长": "24",
             "录制类型": "截图",
@@ -107,7 +108,7 @@ def _make_point() -> dict:
 
 def _make_rule() -> dict:
     return {
-        "record_id": "rec_rule_1",
+        "record_id": "20260624003",
         "fields": {"Prompts": "测试 prompt"},
     }
 
@@ -130,7 +131,7 @@ def test_duration_written_on_create_first_alarm(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule()}
+    inspector._rules_cache = {"20260624003": _make_rule()}
 
     with patch(
         "src.inspector.get_latest_record_for_point_rule",
@@ -174,7 +175,7 @@ def test_duration_written_on_update_multi_alarm(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule()}
+    inspector._rules_cache = {"20260624003": _make_rule()}
 
     # 历史是"首次报警" → UPDATE_MULTI_ALARM
     latest_record = {
@@ -218,7 +219,7 @@ def test_duration_written_on_update_normal(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule()}
+    inspector._rules_cache = {"20260624003": _make_rule()}
 
     # 历史是"首次报警" → UPDATE_NORMAL
     latest_record = {
@@ -267,7 +268,7 @@ def test_duration_written_on_create_followup_alarm(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule()}
+    inspector._rules_cache = {"20260624003": _make_rule()}
 
     # 历史是"多次报警" → CREATE_FOLLOWUP_ALARM
     latest_record = {
@@ -321,7 +322,7 @@ def test_duration_includes_all_steps(
     rtsp.capture_frame.side_effect = slow_capture
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule()}
+    inspector._rules_cache = {"20260624003": _make_rule()}
 
     with patch(
         "src.inspector.get_latest_record_for_point_rule",

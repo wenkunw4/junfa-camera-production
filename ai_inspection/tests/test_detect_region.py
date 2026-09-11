@@ -26,6 +26,26 @@ from src.utils import parse_detect_region
 # ─── Fixture ────────────────────────────────────────────
 
 
+def _ffmpeg_writes_file(returncode: int = 0, size: int = 4096):
+    """给 mock 的 subprocess.run 用：让它像真 ffmpeg 一样把输出文件写出来
+
+    v2.7 的成功判据是 `rc==0 且 文件存在 且 >= 1KB`（0 字节 JPEG 以前会被
+    当成成功送进大模型）。所以测试不能再只 patch Path.exists —— 输出文件名
+    带时间戳，没法预先创建，只能让这个 mock 在被调用时写出来。
+    """
+    from unittest.mock import MagicMock as _MM
+
+    def _run(cmd, *a, **kw):
+        out = Path(cmd[-1])
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"\xff\xd8" + b"x" * size)
+        res = _MM()
+        res.returncode = returncode
+        res.stderr = b""
+        return res
+    return _run
+
+
 @pytest.fixture
 def tmp_output_dir(tmp_path: Path) -> str:
     d = tmp_path / "screenshots"
@@ -149,8 +169,8 @@ def test_capture_with_crop_uses_ffmpeg_crop_filter(
     mock_result.returncode = 0
     mock_result.stderr = b""
 
-    with patch.object(subprocess, "run", return_value=mock_result) as mock_run:
-        with patch.object(Path, "exists", return_value=True):
+    with patch.object(subprocess, "run", side_effect=_ffmpeg_writes_file()) as mock_run:
+        if True:
             result = capture.capture_frame(
                 "p1", "rtsp://test", detect_regions=detect_regions,
             )
@@ -171,8 +191,8 @@ def test_capture_without_detect_regions_no_crop(
     mock_result.returncode = 0
     mock_result.stderr = b""
 
-    with patch.object(subprocess, "run", return_value=mock_result) as mock_run:
-        with patch.object(Path, "exists", return_value=True):
+    with patch.object(subprocess, "run", side_effect=_ffmpeg_writes_file()) as mock_run:
+        if True:
             result = capture.capture_frame("p1", "rtsp://test")
 
     assert result.success is True
@@ -188,8 +208,8 @@ def test_capture_with_empty_detect_regions_no_crop(
     mock_result.returncode = 0
     mock_result.stderr = b""
 
-    with patch.object(subprocess, "run", return_value=mock_result) as mock_run:
-        with patch.object(Path, "exists", return_value=True):
+    with patch.object(subprocess, "run", side_effect=_ffmpeg_writes_file()) as mock_run:
+        if True:
             result = capture.capture_frame("p1", "rtsp://test", detect_regions=[])
 
     assert result.success is True
@@ -256,7 +276,7 @@ def test_inspector_passes_detect_regions_to_rtsp(tmp_path) -> None:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir=str(tmp_path),
@@ -281,10 +301,11 @@ def test_inspector_passes_detect_regions_to_rtsp(tmp_path) -> None:
     point = {
         "record_id": "rec_p1",
         "fields": {
-            "巡检点位": "点位1",
-            "巡检单位": [{"record_id": "rec_unit_1"}],
+            "摄像头名称": "点位1",
+            "标准地块": "测试地块",
+            "子地块": "",
             "link": "rtsp://test/test",
-            "巡检规则": [{"record_id": "rec_rule_1"}],
+            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
             "开始时间": "00:00",
             "工作时长": "24",
             "录制类型": "截图",
@@ -293,8 +314,8 @@ def test_inspector_passes_detect_regions_to_rtsp(tmp_path) -> None:
         },
     }
     rules = {
-        "rec_rule_1": {
-            "record_id": "rec_rule_1",
+        "20260624003": {
+            "record_id": "20260624003",
             "fields": {"Prompts": "测试 prompt"},
         },
     }
@@ -353,7 +374,7 @@ def test_inspector_no_detect_regions_passes_none(tmp_path) -> None:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir=str(tmp_path),
@@ -376,10 +397,11 @@ def test_inspector_no_detect_regions_passes_none(tmp_path) -> None:
     point = {
         "record_id": "rec_p1",
         "fields": {
-            "巡检点位": "点位1",
-            "巡检单位": [{"record_id": "rec_unit_1"}],
+            "摄像头名称": "点位1",
+            "标准地块": "测试地块",
+            "子地块": "",
             "link": "rtsp://test/test",
-            "巡检规则": [{"record_id": "rec_rule_1"}],
+            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
             "开始时间": "00:00",
             "工作时长": "24",
             "录制类型": "截图",
@@ -388,8 +410,8 @@ def test_inspector_no_detect_regions_passes_none(tmp_path) -> None:
         },
     }
     rules = {
-        "rec_rule_1": {
-            "record_id": "rec_rule_1",
+        "20260624003": {
+            "record_id": "20260624003",
             "fields": {"Prompts": "测试 prompt"},
         },
     }

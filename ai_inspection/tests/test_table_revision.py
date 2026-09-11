@@ -61,7 +61,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -105,7 +105,7 @@ def test_revision_change_triggers_reload(
     inspector._point_table_revision = 17
     inspector._rule_table_revision = 5
     inspector._points_cache = [{"record_id": "old_point"}]
-    inspector._rules_cache = {"rec_rule_1": {"record_id": "rec_rule_1"}}
+    inspector._rules_cache = {"20260624003": {"record_id": "20260624003"}}
 
     # mock get_table_revision 返回 18 / 5（点位变，规则不变）
     with patch(
@@ -141,7 +141,7 @@ def test_revision_unchanged_no_reload(
     inspector._point_table_revision = 17
     inspector._rule_table_revision = 5
     cached_points = [{"record_id": "old_point"}]
-    cached_rules = {"rec_rule_1": {"record_id": "rec_rule_1"}}
+    cached_rules = {"20260624003": {"record_id": "20260624003"}}
     inspector._points_cache = cached_points
     inspector._rules_cache = cached_rules
 
@@ -170,7 +170,7 @@ def test_revision_check_failure_keeps_cache(
     inspector._point_table_revision = 17
     inspector._rule_table_revision = 5
     cached_points = [{"record_id": "old_point"}]
-    cached_rules = {"rec_rule_1": {"record_id": "rec_rule_1"}}
+    cached_rules = {"20260624003": {"record_id": "20260624003"}}
     inspector._points_cache = cached_points
     inspector._rules_cache = cached_rules
 
@@ -254,7 +254,7 @@ def test_only_rule_table_change(
     inspector._point_table_revision = 17
     inspector._rule_table_revision = 5
     cached_points = [{"record_id": "old_point"}]
-    cached_rules = {"rec_rule_1": {"record_id": "old_rule"}}
+    cached_rules = {"20260624003": {"record_id": "old_rule"}}
     inspector._points_cache = cached_points
     inspector._rules_cache = cached_rules
 
@@ -285,7 +285,7 @@ def test_only_rule_table_change(
 def test_run_cycle_uses_cached_points_on_second_call(
     cfg: AppConfig, mock_deps: dict[str, Any],
 ) -> None:
-    """第二次 run_cycle：revision 不变 → 用缓存，不重查 get_active_points_for_units"""
+    """第二次 run_cycle：revision 不变 → 用缓存，不重查 get_active_points_for_site"""
     inspector = _build(cfg, mock_deps)
     # 预填缓存（模拟上次已加载）
     cached_points = [{
@@ -296,11 +296,11 @@ def test_run_cycle_uses_cached_points_on_second_call(
             "fld8nxlhxx": "24",
             "fld6sVRmYa": "截图",
             "fldMcSlCnX": "有效",
-            "fldYTBFz8b": [{"record_id": "rec_rule_1"}],
+            "fldYTBFz8b": [{"record_id": "20260624003"}],
         },
     }]
-    cached_rules = {"rec_rule_1": {
-        "record_id": "rec_rule_1",
+    cached_rules = {"20260624003": {
+        "record_id": "20260624003",
         "fields": {"fldSSK0X82": "测试 prompt"},
     }}
     inspector._points_cache = cached_points
@@ -309,16 +309,16 @@ def test_run_cycle_uses_cached_points_on_second_call(
     inspector._rule_table_revision = 5
 
     # mock get_table_revision 返回相同值（不变）
-    # mock get_active_points_for_units 验证是否被调用
+    # mock get_active_points_for_site 验证是否被调用
     with patch(
         "src.inspector.get_table_revision",
         side_effect=[17, 5],
     ):
         with patch(
-            "src.inspector.get_active_points_for_units",
+            "src.inspector.get_active_points_for_site",
         ) as mock_get_points:
             with patch(
-                "src.inspector.get_rules_by_ids",
+                "src.inspector.get_rules_by_codes",
             ) as mock_get_rules:
                 # 并发跑点位需要 mock 一些依赖
                 mock_deps["rtsp"].capture_frame.return_value = MagicMock(
@@ -327,7 +327,7 @@ def test_run_cycle_uses_cached_points_on_second_call(
                 )
                 report = inspector.run_cycle()
 
-    # 验证：没调用 get_active_points_for_units（用了缓存）
+    # 验证：没调用 get_active_points_for_site（用了缓存）
     mock_get_points.assert_not_called()
     mock_get_rules.assert_not_called()
     # 验证：report.total_points 是从缓存算的

@@ -66,7 +66,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -294,14 +294,14 @@ def test_lock_serializes_safe_global_tick(
 
     inspector._check_and_reload = fake_reload  # type: ignore[assignment]
 
-    # 让 get_active_points_for_units 返回 14 个点位
+    # 让 get_active_points_for_site 返回 14 个点位
     fake_points = _make_points(14)
     results: list[list[str]] = []
     errors: list[Exception] = []
 
     def runner() -> None:
         try:
-            with patch("main.get_active_points_for_units", return_value=fake_points):
+            with patch("main.get_active_points_for_site", return_value=fake_points):
                 _safe_global_tick(inspector, scheduler)
             results.append([j.id for j in scheduler.get_jobs() if j.id.startswith("point_")])
         except Exception as e:
@@ -342,7 +342,7 @@ def test_safe_global_tick_does_not_remove_all_jobs(
     inspector._check_and_reload = lambda: setattr(inspector, "_points_cache", None)  # type: ignore[assignment]
 
     fake_points = _make_points(3)
-    with patch("main.get_active_points_for_units", return_value=fake_points):
+    with patch("main.get_active_points_for_site", return_value=fake_points):
         _safe_global_tick(inspector, scheduler)
 
     # 重建后应有 3 个 point + 1 个 global_tick = 4 个

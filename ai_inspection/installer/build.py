@@ -102,7 +102,10 @@ def write_secrets() -> bool:
 # 完全不尝试 URL —— 这点很关键，URL 超时 300 秒，断网现场会像卡死。
 
 #: 业务包里要带的东西（tests/docs 不进生产包）
-_BIZ_ITEMS = ["main.py", "config.yaml", "requirements.txt", "src", "deploy", "ffmpeg"]
+#: ⭐ VERSION 必须在：deploy/apply_update.py 会校验包里的 VERSION 与目标版本
+#: 一致，缺了它每次远程升级都会在"包里的 VERSION 对不上"这一步被拒。
+_BIZ_ITEMS = ["main.py", "VERSION", "config.yaml", "requirements.txt",
+              "src", "deploy", "ffmpeg"]
 
 #: 绝不能进包的东西
 _BIZ_EXCLUDE_NAMES = {
@@ -115,6 +118,65 @@ _BIZ_EXCLUDE_NAMES = {
 _BIZ_EXCLUDE_PATTERNS = ("- 副本", "副本.py", ".0626.", " 0629", "inspector1.py",
                          "inspector2.py", "inspector3.py", "inspector4.py",
                          "feishu_api1.py", "feishu_business1.py")
+
+
+def _biz_files() -> list[tuple[Path, str]]:
+    """业务包要收的 (绝对路径, 包内路径) 列表 —— tar 和 zip 两条路共用"""
+    out: list[tuple[Path, str]] = []
+    for item in _BIZ_ITEMS:
+        src = PROJECT_ROOT / item
+        if not src.exists():
+            print(f"  ⚠️ 业务包缺少 {item}")
+            continue
+        if src.is_file():
+            out.append((src, item))
+            continue
+        for f in sorted(src.rglob("*")):
+            if f.is_dir() or _skip(f):
+                continue
+            if any(_skip(p) for p in f.relative_to(PROJECT_ROOT).parents if p.name):
+                continue
+            out.append((f, str(f.relative_to(PROJECT_ROOT))))
+    return out
+
+
+def make_upgrade_zip(dest: Path, version: str | None = None) -> Path:
+    """打 v2.7 远程升级包（zip + sha256）
+
+    WHY 是 zip 而不是安装器内置的 tar.gz：
+      main._maybe_self_upgrade 用 zipfile 解包，apply_update.cmd 也是。
+      两种格式各有各的消费方，别指望一个文件通吃 ——
+      tar.gz 给安装器装机用，zip 给远程升级用。
+
+    产物直接就是「版本发布表」那三列要填的东西：
+      目标版本 = VERSION 的内容
+      安装包URL = 把这个 zip 传到某处后的直链
+      SHA256   = 同名 .sha256 文件里的值
+    """
+    import hashlib
+    import zipfile as _zip
+
+    version = version or (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    dest.mkdir(parents=True, exist_ok=True)
+    out = dest / f"ai_inspection_{version}.zip"
+    if out.exists():
+        out.unlink()
+
+    files = _biz_files()
+    with _zip.ZipFile(out, "w", _zip.ZIP_DEFLATED, compresslevel=6) as zf:
+        for src, arc in files:
+            zf.write(src, arcname=arc)
+
+    digest = hashlib.sha256(out.read_bytes()).hexdigest()
+    sha_file = out.with_suffix(".zip.sha256")
+    sha_file.write_text(f"{digest}  {out.name}\n", encoding="utf-8")
+
+    print(f"  ✅ 升级包: {out.name} "
+          f"({out.stat().st_size / 1024 / 1024:.1f} MB, {len(files)} 个文件)")
+    print(f"     SHA256: {digest}")
+    print(f"     → 填进「版本发布表」: 目标版本={version} / SHA256=上面这串 / "
+          f"安装包URL=把 zip 传上去之后的直链")
+    return out
 
 
 def _skip(path: Path) -> bool:
@@ -131,23 +193,12 @@ def make_business_tarball(dest: Path) -> Path:
     out = dest / BIZ_PKG_NAME
     if out.exists():
         out.unlink()
-    n = 0
+    files = _biz_files()
     with tarfile.open(out, "w:gz") as tf:
-        for item in _BIZ_ITEMS:
-            src = PROJECT_ROOT / item
-            if not src.exists():
-                print(f"  ⚠️ 业务包缺少 {item}")
-                continue
-            if src.is_file():
-                tf.add(src, arcname=item)
-                n += 1
-                continue
-            for f in sorted(src.rglob("*")):
-                if f.is_dir() or _skip(f) or any(_skip(p) for p in f.relative_to(PROJECT_ROOT).parents if p.name):
-                    continue
-                tf.add(f, arcname=str(f.relative_to(PROJECT_ROOT)))
-                n += 1
-    print(f"  ✅ 业务包: {out.name} ({out.stat().st_size / 1024 / 1024:.1f} MB, {n} 个文件)")
+        for src, arc in files:
+            tf.add(src, arcname=arc)
+    print(f"  ✅ 业务包: {out.name} "
+          f"({out.stat().st_size / 1024 / 1024:.1f} MB, {len(files)} 个文件)")
     return out
 
 
@@ -232,6 +283,15 @@ def build(debug: bool = False, onedir: bool = False, offline: bool = False):
               f"({biz_pkg.stat().st_size / 1024 / 1024:.1f} MB)")
     else:
         print("  ℹ️ 未内置业务包（分离形态）— 装机时走 URL 下载")
+
+    # 版本号唯一来源：打包后 installer_constants._read_app_version() 从
+    # _MEIPASS 找它。漏打的话会静默退回硬编码兜底，装出来的包版本号是错的。
+    version_file = HERE.parent / "VERSION"
+    if version_file.exists():
+        add_data.append(f"{version_file}{sep}.")
+        print(f"  ✅ 版本号文件: VERSION ({version_file.read_text().strip()})")
+    else:
+        print("  ⚠️ 找不到 VERSION，安装器将退回硬编码版本号")
 
     # 离线 wheels
     wheels = HERE / "_offline" / "wheels"
@@ -357,6 +417,15 @@ def build(debug: bool = False, onedir: bool = False, offline: bool = False):
 
 
 if __name__ == "__main__":
+    # ── v2.7 升级包：只打 zip，不碰 PyInstaller ──────────────
+    # 单独一条路是因为它**跨平台**：升级包就是一堆 .py + ffmpeg，
+    # mac/Linux 上都能打。而 EXE 必须在 Windows 上打（PyInstaller 不能交叉编译），
+    # 把两件事绑在一起会让"发个升级包"也必须找台 Windows 机器。
+    if "--upgrade-zip" in sys.argv:
+        out_dir = PROJECT_ROOT / "releases"
+        make_upgrade_zip(out_dir)
+        sys.exit(0)
+
     # 强制要求 Python 3.10.x (兼容老 OS 小区电脑, 3.12 部分 Win7 装不上)
     assert sys.version_info >= (3, 10) and sys.version_info < (3, 11), (
         f"需要 Python 3.10.x, 当前是 {sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"

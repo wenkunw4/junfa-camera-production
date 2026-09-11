@@ -7,7 +7,7 @@
 依据: 银柱架构文档 docs/UI_INSTALLER_ARCHITECTURE.md
 
 页签 + 安装目录 + 服务可选 + 进度条:
-  Tab 1 业务配置: ① 地块/小区名称(下拉)  ② 业务表 token  ③ 业务表 id  ④ 业务包 URL
+  Tab 1 业务配置: ① 地块/小区名称(下拉)  ② 子地块(下拉)  ③ 业务表 token  ④ 业务表 id
   Tab 2 基础表配置: app_token + units/points/rules
   Tab 3 应用配置: APP ID + App Secret
 
@@ -49,6 +49,11 @@ from installer_constants import (
     DEFAULT_TABLE_MODELS,
 )
 from feishu_lookup import FeishuLookupError, fetch_plots
+
+#: 子地块下拉在"该地块只有一行、且子地块为空"时显示的占位。
+#: 现场数据里每一行的子地块**都是填了的**（没拆子地块的地块会把地块名
+#: 重复填一遍），所以这个占位实际很少出现；留着是为了兼容将来真的留空的行。
+SUB_PLOT_NONE_LABEL = "（无子地块）"
 
 # 引入安装器核心 (8 步安装逻辑)
 # 实际类名是 Installer, 不是 InstallerCore (王大人 2026-07-02 13:39 踩坑, 我猜错了)
@@ -180,6 +185,8 @@ class InstallerWindow(QMainWindow):
         ):
             w.textChanged.connect(self._refresh_next_btn)
         self.site_name.currentTextChanged.connect(self._on_site_changed)
+        # 换子地块 = 换了模型配置表里的另一行，状态提示要跟着变
+        self.sub_plot.currentTextChanged.connect(self._on_sub_plot_changed)
 
         # 默认填王大人的飞书应用 (王大人 2026-07-02 11:55 拍板: 默认填好, Secret 隐藏)
         self.app_id.setText(DEFAULT_APP_ID)
@@ -231,13 +238,27 @@ class InstallerWindow(QMainWindow):
         self.site_status.setStyleSheet("color: #888; font-size: 11px;")
         form.addRow("", self.site_status)
 
+        # v2.7 子地块。137 个地块里只有逸天峰拆了子地块，所以默认项是"无"。
+        # WHY 必须显式选：程序按 (标准地块, 子地块) **精确相等**匹配点位，
+        #     空只配空。逸天峰的机器漏选就一个点位都拉不到 —— 不给个明确的
+        #     下拉，现场根本不会想到还有这么个字段。
+        self.sub_plot = QComboBox()
+        self.sub_plot.setEditable(True)
+        self.sub_plot.addItem(SUB_PLOT_NONE_LABEL)
+        form.addRow("② 子地块:", self.sub_plot)
+
+        self.sub_plot_status = QLabel("多数地块没有子地块，保持「无」即可")
+        self.sub_plot_status.setWordWrap(True)
+        self.sub_plot_status.setStyleSheet("color: #888; font-size: 11px;")
+        form.addRow("", self.sub_plot_status)
+
         self.biz_token = QLineEdit()
         self.biz_token.setPlaceholderText("如: PhyBb8Pbla9rSUsgjfZcqvLqn9t (业务多维表 app_token)")
-        form.addRow("② 业务表 token:", self.biz_token)
+        form.addRow("③ 业务表 token:", self.biz_token)
 
         self.biz_table_id = QLineEdit()
         self.biz_table_id.setPlaceholderText("如: tblZG7z1DfMDkOIj (异常记录表 table_id)")
-        form.addRow("③ 业务表 id:", self.biz_table_id)
+        form.addRow("④ 业务表 id:", self.biz_table_id)
 
         # v2.6：业务包下载 URL 输入框已移除 —— 正式包一律用离线全包形态，
         # 业务包内置在 EXE 里，装机全程不下载。installer_core 仍保留 URL
@@ -343,6 +364,15 @@ class InstallerWindow(QMainWindow):
     # ─────────────────────────────────────────────
     # v2.6 地块列表（来自飞书「模型配置」表）
     # ─────────────────────────────────────────────
+    def _current_sub_plot(self) -> str:
+        """子地块取值：「无」映射成空串
+
+        空串**不是**"没填" —— 它在程序里是有含义的：只匹配子地块同样为空
+        的点位。所以这里必须把 UI 上的「无」显式翻译成空串，而不是留着标签文字。
+        """
+        v = self.sub_plot.currentText().strip()
+        return "" if v in ("", SUB_PLOT_NONE_LABEL) else v
+
     def _current_plot_name(self) -> str:
         """下拉条目带 ✓/◻ 状态前缀，取值时必须剥掉，否则会把前缀写进 config.yaml"""
         name = self.site_name.currentText().strip()
@@ -385,25 +415,77 @@ class InstallerWindow(QMainWindow):
         finally:
             self.reload_plots_btn.setEnabled(True)
 
-        self._plots = {p.name: p for p in plots}
+        # v2.7: 模型配置表的粒度是 (标准地块, 子地块)，一个地块可能多行。
+        # 地块下拉去重，子地块下拉在选中地块后再按这个分组填。
+        self._plots: dict[str, list] = {}
+        for p in plots:
+            self._plots.setdefault(p.name, []).append(p)
         self.site_name.blockSignals(True)
         self.site_name.clear()
         self.site_name.addItem("")
-        for p in plots:
-            self.site_name.addItem(("✓ " if p.ready else "◻ ") + p.name)
+        for name, group in self._plots.items():
+            # 地块级别的"就绪"= 它下面至少有一行是就绪的
+            self.site_name.addItem(("✓ " if any(g.ready for g in group) else "◻ ") + name)
         self.site_name.blockSignals(False)
         # clear()/addItem() 之后重挂一次，避免 Qt 把补全器重置回默认前缀匹配
         self._site_completer.setModel(self.site_name.model())
         self.site_name.setCompleter(self._site_completer)
-        ready = sum(1 for p in plots if p.ready)
+        ready = sum(1 for g in self._plots.values() if any(x.ready for x in g))
         if current:
             self._select_plot(current)
         else:
             self.site_status.setText(
-                f"已加载 {len(plots)} 个地块（✓ 表示模型配置已就绪，共 {ready} 个）。请选择本机所在小区。"
+                f"已加载 {len(self._plots)} 个地块 / {len(plots)} 个地块-子地块组合"
+                f"（✓ 表示模型配置已就绪，共 {ready} 个地块）。请选择本机所在小区。"
             )
             self.site_status.setStyleSheet("color: #888; font-size: 11px;")
+        self._refresh_sub_plots()
         self._refresh_next_btn()
+
+    def _refresh_sub_plots(self):
+        """按当前选中的地块重填子地块下拉
+
+        ⭐ 必须**级联**而不是列出全部子地块：模型配置表 171 行里有 170 个
+        不同的子地块值，平铺出来根本没法选，还容易选到别的地块的。
+        级联之后，每个地块下面通常只有 1-2 个选项。
+
+        选错子地块的后果是**一个点位都拉不到**（程序按二元组精确相等匹配），
+        所以只有一个选项时直接替用户选上，别让人有机会漏。
+        """
+        name = self._current_plot_name()
+        group = getattr(self, "_plots", {}).get(name) or []
+        current = self._current_sub_plot()
+
+        self.sub_plot.blockSignals(True)
+        self.sub_plot.clear()
+        for g in group:
+            self.sub_plot.addItem(g.sub_plot or SUB_PLOT_NONE_LABEL)
+        if not group:
+            self.sub_plot.addItem(SUB_PLOT_NONE_LABEL)
+        self.sub_plot.blockSignals(False)
+
+        if current:
+            idx = self.sub_plot.findText(current)
+            if idx >= 0:
+                self.sub_plot.setCurrentIndex(idx)
+
+        if len(group) == 1:
+            self.sub_plot.setCurrentIndex(0)
+            self.sub_plot_status.setText(
+                f"该地块只有一个子地块「{group[0].sub_plot or SUB_PLOT_NONE_LABEL}」，已自动选中"
+            )
+            self.sub_plot_status.setStyleSheet("color: #888; font-size: 11px;")
+        elif len(group) > 1:
+            self.sub_plot_status.setText(
+                f"⚠️ 该地块有 {len(group)} 个子地块，**必须选对本机所属的那一个** —— "
+                f"选错会一个点位都拉不到（程序按 地块+子地块 精确匹配）。"
+            )
+            self.sub_plot_status.setStyleSheet("color: #C30; font-size: 11px;")
+        else:
+            self.sub_plot_status.setText(
+                "该地块在「模型配置」表里没有任何行，需先在飞书补建"
+            )
+            self.sub_plot_status.setStyleSheet("color: #C30; font-size: 11px;")
 
     def _select_plot(self, name: str):
         """按名称选中下拉项（条目带 ✓/◻ 前缀，需按后缀匹配）"""
@@ -421,9 +503,12 @@ class InstallerWindow(QMainWindow):
         """
         name = self._current_plot_name()
         plots = getattr(self, "_plots", {})
+        # v2.7: 地块一变，子地块下拉必须跟着重填 —— 上一个地块的子地块
+        # 留在框里，装出来就是一台拉不到任何点位的机器。
+        self._refresh_sub_plots()
         if name and plots:
-            p = plots.get(name)
-            if p is None:
+            group = plots.get(name)
+            if group is None:
                 # 还在打字时不要急着报错：只要有地块名包含这段文本，就说明
                 # 用户正在筛选，提示还有几个候选即可。全都不匹配才是真错。
                 hits = [n for n in plots if name in n]
@@ -439,12 +524,32 @@ class InstallerWindow(QMainWindow):
                         f"⚠️ 「{name}」不在「模型配置」表的地块清单中，该小区将拿不到模型配置。"
                     )
                     self.site_status.setStyleSheet("color: #C30; font-size: 11px;")
-            elif p.ready:
-                self.site_status.setText(f"✓ {p.describe()}")
-                self.site_status.setStyleSheet("color: #080; font-size: 11px;")
             else:
-                self.site_status.setText(f"⚠️ {p.describe()}")
-                self.site_status.setStyleSheet("color: #C30; font-size: 11px;")
+                # 选中子地块对应的那一行；还没选就先看该地块的第一行
+                sub = self._current_sub_plot()
+                p = next((g for g in group if g.sub_plot == sub), group[0])
+                if p.ready:
+                    self.site_status.setText(f"✓ {p.describe()}")
+                    self.site_status.setStyleSheet("color: #080; font-size: 11px;")
+                else:
+                    self.site_status.setText(f"⚠️ {p.describe()}")
+                    self.site_status.setStyleSheet("color: #C30; font-size: 11px;")
+        self._refresh_next_btn()
+
+    def _on_sub_plot_changed(self, _text: str):
+        """换子地块 = 指向模型配置表的另一行，就绪状态要重算"""
+        name = self._current_plot_name()
+        group = getattr(self, "_plots", {}).get(name) or []
+        if not group:
+            return
+        sub = self._current_sub_plot()
+        p = next((g for g in group if g.sub_plot == sub), None)
+        if p is None:
+            return
+        self.site_status.setText(("✓ " if p.ready else "⚠️ ") + p.describe())
+        self.site_status.setStyleSheet(
+            ("color: #080; " if p.ready else "color: #C30; ") + "font-size: 11px;"
+        )
         self._refresh_next_btn()
 
     def _on_toggle_secret(self, state: int):
@@ -479,7 +584,7 @@ class InstallerWindow(QMainWindow):
             self.status_label.setStyleSheet("color: #080;")
 
     def validate_all(self) -> tuple[bool, list[str]]:
-        """9 字段校验: 返回 (ok, errors)"""
+        """10 字段校验: 返回 (ok, errors)"""
         errors = []
 
         # ① 地块/小区名称（下拉，可手填以兼容离线安装）
@@ -489,21 +594,26 @@ class InstallerWindow(QMainWindow):
         elif len(v) > 50:
             errors.append("① 地块/小区名称 不能超过 50 字符")
 
+        # ② 子地块（可为空 —— 多数地块没拆子地块）
+        v = self._current_sub_plot()
+        if len(v) > 50:
+            errors.append("② 子地块 不能超过 50 字符")
+
         # ② 业务表 token
         v = self.biz_token.text().strip()
         if not v:
-            errors.append("② 业务表 token 不能为空")
+            errors.append("③ 业务表 token 不能为空")
         elif len(v) < 16:
-            errors.append("② 业务表 token 长度 ≥ 16")
+            errors.append("③ 业务表 token 长度 ≥ 16")
 
         # ③ 业务表 id (必须 tbl 开头)
         v = self.biz_table_id.text().strip()
         if not v:
-            errors.append("③ 业务表 id 不能为空")
+            errors.append("④ 业务表 id 不能为空")
         elif not v.startswith("tbl"):
-            errors.append("③ 业务表 id 必须以 tbl 开头")
+            errors.append("④ 业务表 id 必须以 tbl 开头")
         elif len(v) < 16:
-            errors.append("③ 业务表 id 长度 ≥ 16")
+            errors.append("④ 业务表 id 长度 ≥ 16")
 
         # ④ APP ID — 飞书 App ID 是 20 字符 (cli_ + 16 字符), 不是 18
         # 王大人 2026-07-02 11:55 反馈: 18 位限制是错的, 飞书 App ID 都是 20 位
@@ -641,6 +751,7 @@ class InstallerWindow(QMainWindow):
         _fallback_url, _fallback_model = PROVIDER_DEFAULTS[provider]
         fields = {
             "site_name":      self._current_plot_name(),
+            "sub_plot":       self._current_sub_plot(),
             "biz_app_token":  self.biz_token.text().strip(),
             "biz_table_id":   self.biz_table_id.text().strip(),
             # v2.6: UI 不再收 URL；留空 → installer_core 走 DEFAULT_BIZ_PKG_URL 兜底

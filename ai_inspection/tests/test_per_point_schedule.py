@@ -73,7 +73,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -316,7 +316,7 @@ def test_hot_reload_rebuilds_jobs(cfg: AppConfig) -> None:
             side_effect=[101, 5],  # 新点位 revision
         ):
             with patch(
-                "main.get_active_points_for_units",
+                "main.get_active_points_for_site",
                 return_value=[
                     {"record_id": "rec_p1", "fields": {"频率": "60"}},
                     {"record_id": "rec_p2", "fields": {"频率": "300"}},
@@ -331,7 +331,7 @@ def test_hot_reload_rebuilds_jobs(cfg: AppConfig) -> None:
         assert "point_rec_p3" in jobs_after
         assert "point_rec_p1" in jobs_after
         assert "point_rec_p2" in jobs_after
-        # 验证：get_active_points_for_units 被调用
+        # 验证：get_active_points_for_site 被调用
         mock_get_points.assert_called_once()
         # 验证：revision 已更新
         assert inspector._point_table_revision == 101
@@ -372,10 +372,10 @@ def test_hot_reload_no_change_no_rebuild(cfg: AppConfig) -> None:
             side_effect=[10, 5],
         ):
             with patch(
-                "main.get_active_points_for_units",
+                "main.get_active_points_for_site",
             ) as mock_get_points:
                 _safe_global_tick(inspector, scheduler)
-        # 验证：没调用 get_active_points_for_units
+        # 验证：没调用 get_active_points_for_site
         mock_get_points.assert_not_called()
         # 验证：jobs 仍是初始 2 个（1 个点位 + 1 个 global）
         jobs = {j.id for j in scheduler.get_jobs()}

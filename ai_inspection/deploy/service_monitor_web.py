@@ -19,7 +19,19 @@ import json
 # 配置
 # ─────────────────────────────────────────
 INSTALL_DIR = Path(os.environ.get("AI_INSPECTION_DIR", r"D:\ai_inspection"))
-SERVICE_NAME = "AiInspection"
+def _service_name() -> str:
+    """v2.7: 升级会把服务装成带版本号的名字（AiInspection_2_7_1），
+    活的那个写在 deploy/service_name.txt 里。老机器没有这个文件，退回旧名。"""
+    try:
+        v = (INSTALL_DIR / "deploy" / "service_name.txt").read_text(encoding="utf-8").strip()
+        if v:
+            return v
+    except OSError:
+        pass
+    return "AiInspection"
+
+
+SERVICE_NAME = _service_name()
 NSSM = INSTALL_DIR / "deploy" / "nssm.exe"
 LOG_FILE = INSTALL_DIR / "logs" / "app.log"
 SERVICE_OUT_LOG = INSTALL_DIR / "logs" / "service.out.log"
@@ -85,7 +97,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>AI Inspection Service Monitor v2.5.10</title>
+<title>AI Inspection Service Monitor v2.7.0</title>
 <style>
   * { box-sizing: border-box; }
   body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; margin: 0; padding: 0; background: #1e1e1e; color: #d4d4d4; }
@@ -120,10 +132,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <div class="header">
-  <h1>AI Inspection Service Monitor (v2.5.10)</h1>
+  <h1>AI Inspection Service Monitor (v2.7.0)</h1>
   <span>状态:</span>
   <span id="status" class="status Unknown">查询中</span>
-  <span class="info">服务名: AiInstallation | 安装目录: D:\ai_inspection</span>
+  <span class="info" id="meta">读取中…</span>
+</div>
+
+<div class="header" style="font-size:12px;padding:6px 20px;">
+  <span class="info" id="upgrade">升级状态: 读取中…</span>
 </div>
 
 <div class="actions">
@@ -165,6 +181,16 @@ async function fetchJSON(url) {
   return await r.json();
 }
 
+async function refreshMeta() {
+  try {
+    const r = await fetch('/api/meta');
+    const d = await r.json();
+    document.getElementById('meta').textContent =
+      'v' + d.version + ' | 服务名: ' + d.service + ' | 安装目录: ' + d.install_dir;
+    document.getElementById('upgrade').textContent = '最近升级: ' + d.upgrade;
+  } catch (e) { /* 服务挂了也不该让页面报错 */ }
+}
+
 async function refreshStatus() {
   try {
     const data = await fetchJSON('/api/status');
@@ -188,6 +214,7 @@ async function refreshLog(name) {
 }
 
 function refreshAll() {
+  refreshMeta();
   refreshStatus();
   refreshLog('app');
   refreshLog('out');
@@ -220,6 +247,53 @@ setInterval(refreshAll, REFRESH_MS);
 # ─────────────────────────────────────────
 # HTTP Handler
 # ─────────────────────────────────────────
+def _running_version() -> str:
+    """当前跑的版本号：读安装目录下的 VERSION
+
+    v2.7 起版本号收到了 VERSION 单一来源；这里读文件而不是 import src，
+    是因为监控页要能在服务挂了、src 树有问题的时候照样打开。
+    """
+    try:
+        return (INSTALL_DIR / "VERSION").read_text(encoding="utf-8").strip() or "?"
+    except OSError:
+        return "?"
+
+
+def _last_upgrade() -> str:
+    """最近一次升级的结果：读 updates/*/result.json 里最新的一条
+
+    result.json 平时会被主程序回写飞书后删掉，所以这里通常读到的是
+    "还没回写成功"的那次 —— 恰恰是最需要在页面上看到的那次。
+    """
+    try:
+        files = sorted((INSTALL_DIR / "updates").glob("*/result.json"),
+                       key=lambda f: f.stat().st_mtime, reverse=True)
+    except OSError:
+        return "无记录"
+    if not files:
+        blocked = sorted((INSTALL_DIR / "updates").glob("BLOCKED_*")) \
+            if (INSTALL_DIR / "updates").is_dir() else []
+        if blocked:
+            return "曾失败并已拉黑: " + ", ".join(b.name[len("BLOCKED_"):] for b in blocked)
+        return "无记录"
+    try:
+        d = json.loads(files[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "无记录"
+    ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(d.get("at") or 0))
+    return (f"{ts} {d.get('from', '?')} -> {d.get('version', '?')} "
+            f"{'成功' if d.get('ok') else '失败: ' + str(d.get('reason') or '')}")
+
+
+def _meta() -> dict:
+    return {
+        "version": _running_version(),
+        "service": SERVICE_NAME,
+        "install_dir": str(INSTALL_DIR),
+        "upgrade": _last_upgrade(),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass  # 静默访问日志
@@ -227,6 +301,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/" or self.path == "/index.html":
             self._send_html(INDEX_HTML)
+        elif self.path.startswith("/api/meta"):
+            self._send_json(_meta())
         elif self.path.startswith("/api/status"):
             self._send_json({"status": service_status()})
         elif self.path.startswith("/api/log/"):

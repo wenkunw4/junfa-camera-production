@@ -11,7 +11,24 @@
 - utils.py             基础设施（日志 / 时间 / 异常基类）
 """
 
-__version__ = "2.6.3"
+from pathlib import Path
+
+#: 版本号唯一来源 —— 仓库根的 VERSION 文件（installer_constants.py 读同一份）。
+#: 打包后 VERSION 可能不在预期位置，所以带硬编码兜底；两者必须同步升级，
+#: tests/test_version_single_source.py 会守住这条。
+_VERSION_FALLBACK = "2.7.0"
+
+
+def _read_version() -> str:
+    try:
+        return (Path(__file__).resolve().parent.parent / "VERSION").read_text(
+            encoding="utf-8",
+        ).strip() or _VERSION_FALLBACK
+    except OSError:
+        return _VERSION_FALLBACK
+
+
+__version__ = _read_version()
 __all__ = [
     "ai_provider",
     "config",

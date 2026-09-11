@@ -102,7 +102,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test_bug34",
@@ -130,10 +130,10 @@ def inspector(cfg: AppConfig) -> Inspector:
     ai = MagicMock()
     rtsp = MagicMock()
     ins = Inspector(cfg, feishu, ai, rtsp)
-    # 预填 _rules_cache, key="_" 对应 _make_points 的 record_id="_"
+    # 预填 _rules_cache, key = 规则编码（v2.7 起点位按编码文本关联规则）
     ins._rules_cache = {
-        "_": {
-            "record_id": "_",
+        "20260624003": {
+            "record_id": "rec_rule",
             "fields": {
                 _F.F_RULES_PROMPT: "test prompt",
                 # BUG 34 测试: record_mode 由各测试方法通过 _set_record_mode 显式设置
@@ -147,7 +147,7 @@ def inspector(cfg: AppConfig) -> Inspector:
 
 def _set_record_mode(inspector: Inspector, mode: str) -> None:
     """BUG 34 helper: 设置规则的记录方式"""
-    inspector._rules_cache["_"]["fields"][FIELDS.F_RULES_RECORD_MODE] = mode
+    inspector._rules_cache["20260624003"]["fields"][FIELDS.F_RULES_RECORD_MODE] = mode
 
 
 def _make_points(n: int, prefix: str = "rec") -> list[dict]:
@@ -157,8 +157,8 @@ def _make_points(n: int, prefix: str = "rec") -> list[dict]:
             "record_id": f"{prefix}_{i:03d}",
             "fields": {
                 "频率": "60",
-                "巡检规则": [{"record_id": "_"}],
-                "巡检点位": f"点位_{i:03d}",
+                "巡检规则": [{"number": "20260624003", "sequence": "1"}],
+                "摄像头名称": f"点位_{i:03d}",
                 "自动编号": f"PA{i:03d}",
                 FIELDS.F_POINTS_NAME: f"点位_{i:03d}",
                 FIELDS.F_POINTS_AUTO: f"PA{i:03d}",

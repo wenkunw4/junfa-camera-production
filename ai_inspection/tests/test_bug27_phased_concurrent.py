@@ -133,7 +133,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -160,8 +160,8 @@ def inspector(cfg: AppConfig) -> Inspector:
     ins = Inspector(cfg, feishu, ai, rtsp)
     # 预填 _rules_cache, key="_" 对应 _make_points_with_rules 的 record_id="_"
     ins._rules_cache = {
-        "_": {
-            "record_id": "_",
+        "20260624003": {
+            "record_id": "rec_rule",
             "fields": {
                 _F.F_RULES_PROMPT: "test prompt",
                 _F.F_RULES_RECORD_MODE: "仅违规",
@@ -196,7 +196,7 @@ def _make_points(n: int, prefix: str = "rec") -> list[dict]:
     return [
         {
             "record_id": f"{prefix}_{i:03d}",
-            "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]},
+            "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]},
         }
         for i in range(n)
     ]
@@ -1345,7 +1345,7 @@ def test_feishu_with_retry_unit() -> None:
     cfg = AppConfig(
         feishu=MagicMock()._cfg if False else MagicMock(),
         ai_provider=MagicMock(),
-        inspection_units=["u"],
+        site_name="测试地块",
         screenshot=MagicMock(),
         schedule=MagicMock(),
         notifier=MagicMock(),
