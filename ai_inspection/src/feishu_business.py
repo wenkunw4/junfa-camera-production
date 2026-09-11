@@ -496,6 +496,10 @@ def get_ai_provider_override(
         "base_url": base_url,
         "model": model,
         "keys": keys,
+        # v2.8 业务表下发。两者都填了才算数 —— 只填一半会写到"新 base 的旧表"
+        # 或反过来，那种半配状态比完全没配更难查。
+        "_biz_app_token": _cell_text(fields, FIELDS.F_MODEL_BIZ_TOKEN),
+        "_biz_records_table": _cell_text(fields, FIELDS.F_MODEL_BIZ_TABLE),
         "request_timeout_sec": fields.get(FIELDS.F_MODEL_TIMEOUT),
         "qpm_limit": fields.get(FIELDS.F_MODEL_QPM),
         "max_concurrency": fields.get(FIELDS.F_MODEL_CONCURRENCY),

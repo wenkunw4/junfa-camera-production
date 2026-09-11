@@ -528,21 +528,41 @@ class TestInstallerFlow:
 class TestNssmModule:
     """NSSM 模块基本功能"""
 
+    @staticmethod
+    def _nssm_mod():
+        """按**文件路径**导入 installer/installer_nssm.py
+
+        ⚠️ installer/ 和 deploy/ 下各有一份 installer_nssm.py，两者行为**不同**：
+        installer 那份非 Windows 时打印警告并返回 False（让安装器优雅降级），
+        deploy 那份直接抛 InstallerNssmError（它是给人在目标机上手工跑的，
+        抛出来更直白）。两份都可能进 sys.path，`import installer_nssm` 取到哪一份
+        取决于导入顺序 —— 症状是"单跑这个文件全绿、全量跑就换了个行为"。
+        这里点名要 installer 那份，因为这组用例测的是安装器的降级契约。
+        """
+        import importlib.util
+        root = Path(__file__).resolve().parent.parent
+        spec = importlib.util.spec_from_file_location(
+            "_installer_nssm_under_test", root / "installer_nssm.py")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+        return mod
+
     def test_is_registered_returns_false_on_linux(self):
         """Linux 平台 → is_registered 返回 False"""
-        from installer_nssm import is_registered
+        is_registered = self._nssm_mod().is_registered
         if sys.platform != "win32":
             assert is_registered() is False
 
     def test_register_service_skips_on_linux(self):
         """Linux 平台 → register_service 返回 False 不抛"""
-        from installer_nssm import register_service
+        register_service = self._nssm_mod().register_service
         if sys.platform != "win32":
             assert register_service(Path("/tmp/fake")) is False
 
     def test_nssm_path_search(self):
         """nssm 路径搜索: 不存在 → 抛 FileNotFoundError"""
-        from installer_nssm import _nssm_path
+        _nssm_path = self._nssm_mod()._nssm_path
         with tempfile.TemporaryDirectory() as tmp:
             with pytest.raises(FileNotFoundError):
                 _nssm_path(Path(tmp))

@@ -149,6 +149,44 @@ def _ai_cache_path(config_path: str) -> Path:
     return Path(config_path).resolve().parent / "config" / _AI_CACHE_NAME
 
 
+def _apply_biz_tables(cfg: AppConfig, remote: dict | None) -> bool:
+    """把模型配置表那一行带下来的业务表 token/ID 回填进 cfg；真的改了才返回 True
+
+    v2.8：装机只选地块，业务表 token/ID 不再手填。
+
+    **两项必须都填了才生效** —— 只填一半会变成"新 base 的旧表"或反过来，
+    那种半配状态比完全没配更难查（写记录时报表不存在，但日志只说写失败）。
+
+    表里没这行、或那两列是空的 → 保持 config.yaml 的值。这条回落必须留着：
+    171 行里任何一行没填，那台机器就完全写不了记录，比现在还糟。
+
+    FeishuConfig.get_app_token() 是调用时才读这两个字段的，所以这里改完立刻
+    生效，不用重建已经建好的 FeishuAPI 客户端。
+    """
+    if not remote:
+        return False
+    token = str(remote.get("_biz_app_token") or "").strip()
+    table = str(remote.get("_biz_records_table") or "").strip()
+    if not token or not table:
+        if token or table:
+            log.warning(
+                "v2.8: 模型配置表的业务表字段只填了一半（token=%r, id=%r），"
+                "两项都填才生效，本次沿用 config.yaml",
+                token, table,
+            )
+        return False
+    if (token, table) == (cfg.feishu.biz_app_token, cfg.feishu.tables.records):
+        return False
+    log.warning(
+        "v2.8: 业务表由模型配置表下发：%s/%s → %s/%s",
+        cfg.feishu.biz_app_token or "(空)", cfg.feishu.tables.records or "(空)",
+        token, table,
+    )
+    cfg.feishu.biz_app_token = token
+    cfg.feishu.tables.records = table
+    return True
+
+
 def resolve_ai_config(
     cfg: AppConfig, feishu: FeishuAPI, config_path: str = "config.yaml",
 ) -> AIProviderConfig:
@@ -208,6 +246,11 @@ def resolve_ai_config(
     except Exception as e:  # 远端任何问题都不能挡住启动
         log.warning("v2.6: 远端大模型配置读取失败（%s），尝试本地缓存", e)
     else:
+        # v2.8 业务表下发：和大模型配置同一行带下来，装机不再手填。
+        # 放在这里（而不是 with_overrides 里）是因为它属于 feishu 配置、
+        # 不属于 ai_provider —— 而且大模型那行填错要整行作废回落，
+        # 业务表填对了就该生效，两者的失效粒度不一样。
+        _apply_biz_tables(cfg, remote)
         if remote is None:
             _drop_ai_cache(cache)
             return _local_or_raise(cfg, site, "飞书明确本地块不使用远端配置")

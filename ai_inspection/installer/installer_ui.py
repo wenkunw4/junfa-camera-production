@@ -7,7 +7,7 @@
 依据: 银柱架构文档 docs/UI_INSTALLER_ARCHITECTURE.md
 
 页签 + 安装目录 + 服务可选 + 进度条:
-  Tab 1 业务配置: ① 地块/小区名称(下拉)  ② 子地块(下拉)  ③ 业务表 token  ④ 业务表 id
+  Tab 1 业务配置: ① 地块/小区名称(下拉)  ② 子地块(下拉)  （业务表由模型配置表下发）
   Tab 2 基础表配置: app_token + units/points/rules
   Tab 3 应用配置: APP ID + App Secret
 
@@ -180,7 +180,6 @@ class InstallerWindow(QMainWindow):
 
         # 实时校验（site_name 是下拉，用 currentTextChanged）
         for w in (
-            self.biz_token, self.biz_table_id,
             self.app_id, self.app_secret,
         ):
             w.textChanged.connect(self._refresh_next_btn)
@@ -252,13 +251,14 @@ class InstallerWindow(QMainWindow):
         self.sub_plot_status.setStyleSheet("color: #888; font-size: 11px;")
         form.addRow("", self.sub_plot_status)
 
-        self.biz_token = QLineEdit()
-        self.biz_token.setPlaceholderText("如: PhyBb8Pbla9rSUsgjfZcqvLqn9t (业务多维表 app_token)")
-        form.addRow("③ 业务表 token:", self.biz_token)
-
-        self.biz_table_id = QLineEdit()
-        self.biz_table_id.setPlaceholderText("如: tblZG7z1DfMDkOIj (异常记录表 table_id)")
-        form.addRow("④ 业务表 id:", self.biz_table_id)
+        # v2.8: 业务表 token / id 不再手填 —— 由「模型配置」表按地块下发，
+        # 和大模型参数走同一行。装机只需要选对地块+子地块。
+        biz_hint = QLabel(
+            "业务表（异常记录）配置由飞书「模型配置」表按地块自动下发，无需填写。"
+        )
+        biz_hint.setWordWrap(True)
+        biz_hint.setStyleSheet("color: #888; font-size: 11px;")
+        form.addRow("③ 业务表:", biz_hint)
 
         # v2.6：业务包下载 URL 输入框已移除 —— 正式包一律用离线全包形态，
         # 业务包内置在 EXE 里，装机全程不下载。installer_core 仍保留 URL
@@ -584,7 +584,7 @@ class InstallerWindow(QMainWindow):
             self.status_label.setStyleSheet("color: #080;")
 
     def validate_all(self) -> tuple[bool, list[str]]:
-        """10 字段校验: 返回 (ok, errors)"""
+        """字段校验: 返回 (ok, errors)"""
         errors = []
 
         # ① 地块/小区名称（下拉，可手填以兼容离线安装）
@@ -598,22 +598,6 @@ class InstallerWindow(QMainWindow):
         v = self._current_sub_plot()
         if len(v) > 50:
             errors.append("② 子地块 不能超过 50 字符")
-
-        # ② 业务表 token
-        v = self.biz_token.text().strip()
-        if not v:
-            errors.append("③ 业务表 token 不能为空")
-        elif len(v) < 16:
-            errors.append("③ 业务表 token 长度 ≥ 16")
-
-        # ③ 业务表 id (必须 tbl 开头)
-        v = self.biz_table_id.text().strip()
-        if not v:
-            errors.append("④ 业务表 id 不能为空")
-        elif not v.startswith("tbl"):
-            errors.append("④ 业务表 id 必须以 tbl 开头")
-        elif len(v) < 16:
-            errors.append("④ 业务表 id 长度 ≥ 16")
 
         # ④ APP ID — 飞书 App ID 是 20 字符 (cli_ + 16 字符), 不是 18
         # 王大人 2026-07-02 11:55 反馈: 18 位限制是错的, 飞书 App ID 都是 20 位
@@ -752,8 +736,11 @@ class InstallerWindow(QMainWindow):
         fields = {
             "site_name":      self._current_plot_name(),
             "sub_plot":       self._current_sub_plot(),
-            "biz_app_token":  self.biz_token.text().strip(),
-            "biz_table_id":   self.biz_table_id.text().strip(),
+            # v2.8: 留空 —— 运行时由「模型配置」表按地块下发。
+            # config.yaml 里仍会写这两个键（作为下发失败时的回落值），
+            # 只是不再由安装人员手填。
+            "biz_app_token":  "",
+            "biz_table_id":   "",
             # v2.6: UI 不再收 URL；留空 → installer_core 走 DEFAULT_BIZ_PKG_URL 兜底
             "biz_pkg_url":    "",
             # 王大人 2026-07-02 15:25 拍板: 加基础表 4 字段
