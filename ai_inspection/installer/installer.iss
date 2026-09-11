@@ -1,5 +1,5 @@
 ; -*- coding: utf-8 -*-
-; 摄像头智能巡检 v2.7.0 — Inno Setup 安装脚本
+; 摄像头智能巡检 v2.8.0 — Inno Setup 安装脚本
 ; ===================================================
 ; 角色: 金柱 (全栈开发)
 ; 日期: 2026-07-01
@@ -14,7 +14,7 @@
 ; 编译: iscc installer.iss (Windows 下用 Inno Setup Compiler)
 
 #define MyAppName "摄像头智能巡检"
-#define MyAppVersion "2.7.0"
+#define MyAppVersion "2.8.0"
 #define MyAppPublisher "俊启智能"
 #define MyAppURL "https://miaoda.feishu.cn"
 #define MyAppExeName "start.bat"           ; 安装向导的入口 (start.bat 双击启动)
