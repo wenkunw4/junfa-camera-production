@@ -33,7 +33,7 @@ from pathlib import Path
 try:
     from installer_constants import APP_VERSION
 except ImportError:     # 单独拷到 deploy/ 跑时常量模块可能不在
-    APP_VERSION = "2.6.1"
+    APP_VERSION = "2.7.0"
 
 
 # Windows 服务名
@@ -195,6 +195,17 @@ def register_service(install_dir: Path, service_name: str = SERVICE_NAME) -> boo
     except Exception as e:
         print(f"  ⚠️ 启动失败: {e}")
         return False
+
+    # v2.7: 把当前服务名落到 deploy/service_name.txt。
+    # 升级会把服务装成带版本号的名字（AiInspection_2_7_1），
+    # deploy/*.cmd 从这个文件读服务名，全新安装也得写，否则
+    # 装完的机器和升过级的机器行为不一致。
+    try:
+        deploy_dir = install_dir / "deploy"
+        deploy_dir.mkdir(parents=True, exist_ok=True)
+        (deploy_dir / "service_name.txt").write_text(service_name, encoding="utf-8")
+    except OSError as e:
+        print(f"  ⚠️ 写 service_name.txt 失败（deploy 脚本会退回默认服务名）: {e}")
 
     return True
 

@@ -88,11 +88,15 @@ DEFAULT_PROVIDER    = "智谱"
 # 默认值取自 20260701 终版 config.yaml
 DEFAULT_BASE_TOKEN = "U7BCbPxHeaA9ZLsnXU9cPVSanag"     # 基础表 app_token (王大人共享, units/points/rules)
 DEFAULT_TABLE_RULES  = "tblu5NVTkmgm8mE7"               # 巡检规则表 id
-DEFAULT_TABLE_POINTS = "tblAy24TaPvMEoNQ"               # 巡检点位表 id
-DEFAULT_TABLE_UNITS  = "tblzcmn03kwGznpY"               # 巡检单位表 id
+DEFAULT_TABLE_POINTS = "tblwHKS6ZNVRgtpo"               # v2.7 新点位表（标准地块+子地块+规则编码文本）
+DEFAULT_TABLE_UNITS  = "tblzcmn03kwGznpY"               # 巡检单位表 id（v2.7 起未使用）
 # v2.6 模型配置表：一个地块一行，安装器据此把「地块」做成下拉并校验该地块
 # 是否已配置模型。留空 = 关闭远端配置（config.yaml 的 tables.models 也会留空）。
 DEFAULT_TABLE_MODELS = "tblsq0qKGr9gh2Iu"
+
+# v2.7 版本发布表：一个地块一行，「是否升级」=是 才触发自动升级。
+# 留空 = 关闭自动升级（现场先手工升到 v2.7，把表建好再填这里）。
+DEFAULT_TABLE_RELEASES = ""
 
 
 # ── 业务包 ─────────────────────────────────────────────
