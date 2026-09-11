@@ -5,6 +5,9 @@
 !*/env.template
 config/install_key.bin
 config/config_key.bin
+# 运行时状态：远端模型配置缓存、持续报警计数。都是本机产物，跑一次测试就会生成。
+config/ai_provider.cache.json
+config/alarm_counters.json
 *.enc
 *.pem
 
