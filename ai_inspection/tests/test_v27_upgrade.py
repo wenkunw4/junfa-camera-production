@@ -334,12 +334,17 @@ def test_updates_existing_row() -> None:
     assert report_current_version(api, "松云雅苑", "", "2.7.0") is True
     table, rid, fields = api.update_record.call_args[0]
     assert rid == "rec_rel_1"
-    assert fields == {FIELDS.F_REL_CURRENT: "2.7.0"}
+    assert fields[FIELDS.F_REL_CURRENT] == "2.7.0"
+    assert isinstance(fields[FIELDS.F_REL_REPORTED_AT], int)   # 飞书日期 = epoch 毫秒
 
 
-def test_no_write_when_version_unchanged() -> None:
-    """服务每次重启（NSSM 崩溃自启也算）都打一次 PUT 是浪费配额"""
-    api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.7.0"})])
+def test_no_write_when_version_unchanged_and_recent() -> None:
+    """⭐ 防 NSSM 崩溃自启：服务起来就崩、5 秒后再起，进程内 TTL 每次都是新的
+    挡不住，只有看表里的时间戳才拦得下"""
+    import time as _t
+    just_now = int(_t.time() * 1000)
+    api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.7.0",
+                           FIELDS.F_REL_REPORTED_AT: just_now})])
     assert report_current_version(api, "松云雅苑", "", "2.7.0") is False
     api.update_record.assert_not_called()
     api.create_record.assert_not_called()
@@ -387,3 +392,64 @@ def test_startup_reports_version() -> None:
     """main 启动流程里必须真的调它，否则表上永远是空的"""
     main_src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding="utf-8")
     assert "report_current_version(feishu" in main_src
+
+
+def test_heartbeat_refreshes_when_stale() -> None:
+    """版本没变但上次上报已久 → 要刷新，否则「上报时间」等于没用"""
+    import time as _t
+    long_ago = int((_t.time() - 7200) * 1000)
+    api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.7.0",
+                           FIELDS.F_REL_REPORTED_AT: long_ago})])
+    assert report_current_version(api, "松云雅苑", "", "2.7.0") is True
+    assert api.update_record.call_args[0][2][FIELDS.F_REL_REPORTED_AT] > long_ago
+
+
+def test_version_change_bypasses_throttle() -> None:
+    """刚升完级立刻重启，版本变了就必须马上写，不能被节流挡住"""
+    import time as _t
+    just_now = int(_t.time() * 1000)
+    api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.7.0",
+                           FIELDS.F_REL_REPORTED_AT: just_now})])
+    assert report_current_version(api, "松云雅苑", "", "2.7.1") is True
+    assert api.update_record.call_args[0][2][FIELDS.F_REL_CURRENT] == "2.7.1"
+
+
+def test_missing_or_garbage_timestamp_does_not_block() -> None:
+    """老行没有上报时间、或者被人手填成一句话 → 当作"没上报过"照写不误"""
+    for bad in (None, "", "刚刚"):
+        api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.7.0",
+                               FIELDS.F_REL_REPORTED_AT: bad})])
+        assert report_current_version(api, "松云雅苑", "", "2.7.0") is True, bad
+
+
+def test_new_row_carries_timestamp() -> None:
+    api = _api_rw([])
+    report_current_version(api, "松云雅苑", "", "2.7.0")
+    assert isinstance(api.create_record.call_args[0][1][FIELDS.F_REL_REPORTED_AT], int)
+
+
+def test_heartbeat_is_wired_into_global_tick() -> None:
+    """没这一步，「上报时间」就退化成"上次重启时间"，健康机器和死机看着一样"""
+    main_src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding="utf-8")
+    assert "_maybe_report_heartbeat(inspector)" in main_src
+    tick = main_src[main_src.index("def _safe_global_tick"):]
+    tick = tick[:tick.index("\ndef ")]
+    assert "_maybe_report_heartbeat" in tick, "心跳没挂进全局兜底 job"
+
+
+def test_heartbeat_ttl_throttles(monkeypatch) -> None:
+    ins = _inspector(Path("/tmp"))
+    main_mod._heartbeat_last = 0.0
+    calls = []
+    monkeypatch.setattr(main_mod, "report_current_version",
+                        lambda *a, **k: calls.append(a) or True)
+    assert main_mod._maybe_report_heartbeat(ins) is True
+    assert main_mod._maybe_report_heartbeat(ins) is False   # TTL 挡住
+    assert len(calls) == 1
+    main_mod._heartbeat_last = 0.0
+
+
+def test_heartbeat_off_when_table_unset() -> None:
+    ins = _inspector(Path("/tmp"), releases="")
+    main_mod._heartbeat_last = 0.0
+    assert main_mod._maybe_report_heartbeat(ins) is False

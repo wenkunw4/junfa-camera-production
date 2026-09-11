@@ -759,6 +759,36 @@ def _spawn_updater(updater: Path, install_dir: Path, ver: str) -> bool:
     return True
 
 
+_HEARTBEAT_TTL_SEC = 1800
+_heartbeat_lock = threading.Lock()
+_heartbeat_last: float = 0.0
+
+
+def _maybe_report_heartbeat(inspector: Inspector) -> bool:
+    """按 TTL 刷新版本发布表里的「上报时间」，让它真的代表"最近一次还活着"
+
+    WHY 要周期性而不是只在启动时写一次：只写一次的话，一台健康跑了三个月的
+    机器和三个月前挂掉的机器，时间戳长得一模一样 —— 那个字段就白加了。
+
+    两层节流各防一件事：
+      - 这里的进程内 TTL（30 分钟）防的是正常运行时的写入频率；
+      - report_current_version 里看表内时间戳的 min_interval 防的是
+        NSSM 崩溃自启（每次都是新进程，进程内 TTL 拦不住）。
+    """
+    global _heartbeat_last
+    cfg = inspector._cfg
+    if not cfg.feishu.tables.releases:
+        return False
+    with _heartbeat_lock:
+        now = time.monotonic()
+        if _heartbeat_last and now - _heartbeat_last < _HEARTBEAT_TTL_SEC:
+            return False
+        _heartbeat_last = now
+        return report_current_version(
+            inspector._feishu, *cfg.plot_key(), __version__,
+        )
+
+
 def _maybe_self_upgrade(inspector: Inspector) -> bool:
     """按 TTL 检查版本发布表；需要升级就下载+校验+拉起更新器
 
@@ -934,6 +964,10 @@ def _safe_global_tick(
         _maybe_self_upgrade(inspector)
     except Exception as e:
         log.exception("v2.7 升级检查异常（不影响巡检）: %s", e)
+    try:
+        _maybe_report_heartbeat(inspector)
+    except Exception as e:
+        log.exception("v2.7 心跳上报异常（不影响巡检）: %s", e)
     try:
         with _scheduler_rebuild_lock:
             # 1) revision 检查

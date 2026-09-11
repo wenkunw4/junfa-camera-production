@@ -697,11 +697,13 @@ def get_release_for_site(
 
 def report_current_version(
     api: FeishuAPI, site_name: str, sub_plot: str, version: str,
+    *, min_interval_sec: int = 300,
 ) -> bool:
-    """把本机实际在跑的版本上报到版本发布表；真的写了才返回 True
+    """把本机版本 + 心跳上报到版本发布表；真的写了才返回 True
 
-    进程启动时调一次。升级完新版本起来，同一条路径自然会把新版本号刷上去 ——
-    不需要更新器额外做什么（它也够不到飞书）。
+    进程启动时调一次，运行期再按 TTL 周期性调（见 main._maybe_report_heartbeat）。
+    升级完新版本起来，同一条路径自然会把新版本号刷上去 ——
+    不需要更新器额外做什么（它正在替换 src 树，也够不到飞书）。
 
     **本地块没有行就新建一行**，所以机器是自己注册进这张表的：
     v2.7 铺开之后，表里会自然长出"每个已部署地块一行、带当前版本"的现状看板，
@@ -711,7 +713,10 @@ def report_current_version(
     **绝不写「是否升级」**：那是运维的开关，新建行时留空（空值 = 否）。
     客户端碰它就会和人抢方向盘。
 
-    版本没变就不写，避免服务每次重启（NSSM 崩溃自启也算）都打一次 PUT。
+    :param min_interval_sec: 版本没变时，距上次上报不足这么久就跳过。
+        防的是 NSSM 崩溃自启 —— 服务起来就崩、5 秒后再起，进程内的 TTL
+        每次都是新的挡不住，只有看表里的时间戳才拦得下。
+        版本变了则立即写，不受这个限制。
     """
     table = api._cfg.tables.releases
     if not table:
@@ -743,17 +748,28 @@ def report_current_version(
                     "v2.7: 地块 (%s, %s) 在版本发布表命中 %d 行（应唯一），上报到第一行",
                     site_name, sub_plot or "无子地块", len(hits),
                 )
-            if _cell_text(row.get("fields", {}), FIELDS.F_REL_CURRENT) == version:
-                log.debug("v2.7: 当前版本已是 %s，无需上报", version)
-                return False
-            api.update_record(table, row["record_id"],
-                              {FIELDS.F_REL_CURRENT: version})
-            log.info("v2.7: 已上报当前版本 %s 到版本发布表", version)
+            row_fields = row.get("fields", {})
+            now_ms = int(time.time() * 1000)
+            same_version = _cell_text(row_fields, FIELDS.F_REL_CURRENT) == version
+            if same_version and min_interval_sec > 0:
+                try:
+                    last_ms = float(row_fields.get(FIELDS.F_REL_REPORTED_AT) or 0)
+                except (TypeError, ValueError):
+                    last_ms = 0
+                if last_ms and (now_ms - last_ms) < min_interval_sec * 1000:
+                    log.debug("v2.7: 距上次上报不足 %ds，跳过", min_interval_sec)
+                    return False
+            api.update_record(table, row["record_id"], {
+                FIELDS.F_REL_CURRENT: version,
+                FIELDS.F_REL_REPORTED_AT: now_ms,
+            })
+            log.info("v2.7: 已上报当前版本 %s（心跳）", version)
         else:
             api.create_record(table, {
                 FIELDS.F_REL_PLOT: site_name,
                 FIELDS.F_REL_SUBPLOT: sub_plot,
                 FIELDS.F_REL_CURRENT: version,
+                FIELDS.F_REL_REPORTED_AT: int(time.time() * 1000),
                 # 是否升级 留空 —— 新建行不该自带升级意图
             })
             log.info(
