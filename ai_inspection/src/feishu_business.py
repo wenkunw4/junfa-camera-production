@@ -695,6 +695,77 @@ def get_release_for_site(
     }
 
 
+def report_current_version(
+    api: FeishuAPI, site_name: str, sub_plot: str, version: str,
+) -> bool:
+    """把本机实际在跑的版本上报到版本发布表；真的写了才返回 True
+
+    进程启动时调一次。升级完新版本起来，同一条路径自然会把新版本号刷上去 ——
+    不需要更新器额外做什么（它也够不到飞书）。
+
+    **本地块没有行就新建一行**，所以机器是自己注册进这张表的：
+    v2.7 铺开之后，表里会自然长出"每个已部署地块一行、带当前版本"的现状看板，
+    不用谁去预先把 198 个组合填一遍。要升级时运维在那一行把「是否升级」改成
+    「是」再填目标版本即可。
+
+    **绝不写「是否升级」**：那是运维的开关，新建行时留空（空值 = 否）。
+    客户端碰它就会和人抢方向盘。
+
+    版本没变就不写，避免服务每次重启（NSSM 崩溃自启也算）都打一次 PUT。
+    """
+    table = api._cfg.tables.releases
+    if not table:
+        return False                      # 未配置该表 → 特性关闭
+    if not site_name:
+        log.warning("v2.7: 未能确定本机地块名，跳过版本上报")
+        return False
+    sub_plot = str(sub_plot or "").strip()
+    version = str(version or "").strip()
+    if not version:
+        return False
+
+    try:
+        rows = api.list_records(table, page_size=500)
+    except FeishuError as e:
+        log.warning("v2.7: 读版本发布表失败，跳过版本上报（不影响巡检）: %s", e)
+        return False
+
+    hits = [
+        r for r in rows
+        if _cell_text(r.get("fields", {}), FIELDS.F_REL_PLOT) == site_name
+        and _cell_text(r.get("fields", {}), FIELDS.F_REL_SUBPLOT) == sub_plot
+    ]
+    try:
+        if hits:
+            row = hits[0]
+            if len(hits) > 1:
+                log.warning(
+                    "v2.7: 地块 (%s, %s) 在版本发布表命中 %d 行（应唯一），上报到第一行",
+                    site_name, sub_plot or "无子地块", len(hits),
+                )
+            if _cell_text(row.get("fields", {}), FIELDS.F_REL_CURRENT) == version:
+                log.debug("v2.7: 当前版本已是 %s，无需上报", version)
+                return False
+            api.update_record(table, row["record_id"],
+                              {FIELDS.F_REL_CURRENT: version})
+            log.info("v2.7: 已上报当前版本 %s 到版本发布表", version)
+        else:
+            api.create_record(table, {
+                FIELDS.F_REL_PLOT: site_name,
+                FIELDS.F_REL_SUBPLOT: sub_plot,
+                FIELDS.F_REL_CURRENT: version,
+                # 是否升级 留空 —— 新建行不该自带升级意图
+            })
+            log.info(
+                "v2.7: 版本发布表里没有地块 (%s, %s) 的行，已新建并登记当前版本 %s",
+                site_name, sub_plot or "无子地块", version,
+            )
+    except FeishuError as e:
+        log.warning("v2.7: 版本上报失败（不影响巡检）: %s", e)
+        return False
+    return True
+
+
 def report_upgrade_result(
     api: FeishuAPI, record_id: str, result: str, err_log: str = "",
 ) -> bool:

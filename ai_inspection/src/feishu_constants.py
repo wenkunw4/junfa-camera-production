@@ -120,6 +120,9 @@ class FieldNames:
     F_REL_PLOT = "标准地块"
     F_REL_SUBPLOT = "子地块"
     F_REL_ENABLED = "是否升级"
+    #: v2.7 本机实际在跑的版本，由进程启动时自行上报（升级完新版起来也会刷新它）。
+    #: 有了它这张表就是一份部署现状看板：哪个地块在哪个版本上，一眼能看到。
+    F_REL_CURRENT = "当前版本"
     F_REL_VERSION = "目标版本"
     F_REL_URL = "安装包URL"
     F_REL_SHA256 = "SHA256"

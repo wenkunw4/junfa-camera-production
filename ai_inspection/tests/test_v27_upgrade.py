@@ -297,3 +297,93 @@ def test_client_never_writes_the_enable_switch() -> None:
     text = src.read_text(encoding="utf-8")
     fn = text[text.index("def report_upgrade_result"):]
     assert "F_REL_ENABLED" not in fn
+
+
+# ─── 当前版本上报（部署现状看板）──────────────────────────
+
+from src.feishu_business import report_current_version  # noqa: E402
+
+
+def _api_rw(rows: list[dict], releases: str = "tbl_rel") -> MagicMock:
+    api = MagicMock()
+    api._cfg.tables.releases = releases
+    api.list_records.return_value = rows
+    return api
+
+
+def test_creates_row_when_plot_not_in_table() -> None:
+    """机器自己注册进表 —— 不用谁去预先把 198 个组合填一遍"""
+    api = _api_rw([])
+    assert report_current_version(api, "松云雅苑", "", "2.7.0") is True
+    table, fields = api.create_record.call_args[0]
+    assert fields[FIELDS.F_REL_PLOT] == "松云雅苑"
+    assert fields[FIELDS.F_REL_SUBPLOT] == ""
+    assert fields[FIELDS.F_REL_CURRENT] == "2.7.0"
+
+
+def test_new_row_never_carries_upgrade_intent() -> None:
+    """⭐ 新建行不该自带升级意图：「是否升级」留空（空值 = 否）"""
+    api = _api_rw([])
+    report_current_version(api, "松云雅苑", "", "2.7.0")
+    fields = api.create_record.call_args[0][1]
+    assert FIELDS.F_REL_ENABLED not in fields
+
+
+def test_updates_existing_row() -> None:
+    api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.6.3"})])
+    assert report_current_version(api, "松云雅苑", "", "2.7.0") is True
+    table, rid, fields = api.update_record.call_args[0]
+    assert rid == "rec_rel_1"
+    assert fields == {FIELDS.F_REL_CURRENT: "2.7.0"}
+
+
+def test_no_write_when_version_unchanged() -> None:
+    """服务每次重启（NSSM 崩溃自启也算）都打一次 PUT 是浪费配额"""
+    api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.7.0"})])
+    assert report_current_version(api, "松云雅苑", "", "2.7.0") is False
+    api.update_record.assert_not_called()
+    api.create_record.assert_not_called()
+
+
+def test_upgrade_switch_is_never_touched_on_update() -> None:
+    api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.6.3", FIELDS.F_REL_ENABLED: "是"})])
+    report_current_version(api, "松云雅苑", "", "2.7.0")
+    assert FIELDS.F_REL_ENABLED not in api.update_record.call_args[0][2]
+
+
+def test_sub_plot_pairing_applies_here_too() -> None:
+    """口径必须和点位/模型两张表一致，否则会给别的子地块那一行写版本号"""
+    api = _api_rw([_row(**{FIELDS.F_REL_SUBPLOT: "逸天峰2地块"})])
+    report_current_version(api, "松云雅苑", "逸天峰3地块", "2.7.0")
+    api.create_record.assert_called_once()      # 没命中 → 新建自己那一行
+    api.update_record.assert_not_called()
+
+
+def test_feature_off_when_table_unset() -> None:
+    api = _api_rw([], releases="")
+    assert report_current_version(api, "松云雅苑", "", "2.7.0") is False
+    api.list_records.assert_not_called()
+
+
+def test_never_raises_on_feishu_error() -> None:
+    """上报失败绝不能挡住启动"""
+    from src.utils import FeishuError
+    api = _api_rw([])
+    api.list_records.side_effect = FeishuError("飞书不可达")
+    assert report_current_version(api, "松云雅苑", "", "2.7.0") is False
+
+
+def test_upgraded_version_syncs_on_next_start() -> None:
+    """升级后同步新版本是"自动的"：新版起来走的就是这同一条路，
+    更新器不用（也没法）额外做什么 —— 它够不到飞书。"""
+    api = _api_rw([_row(**{FIELDS.F_REL_CURRENT: "2.7.0",
+                           FIELDS.F_REL_VERSION: "2.7.1",
+                           FIELDS.F_REL_ENABLED: "是"})])
+    assert report_current_version(api, "松云雅苑", "", "2.7.1") is True
+    assert api.update_record.call_args[0][2][FIELDS.F_REL_CURRENT] == "2.7.1"
+
+
+def test_startup_reports_version() -> None:
+    """main 启动流程里必须真的调它，否则表上永远是空的"""
+    main_src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding="utf-8")
+    assert "report_current_version(feishu" in main_src

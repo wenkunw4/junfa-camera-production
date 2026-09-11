@@ -44,6 +44,7 @@ from src.feishu_business import (
     get_active_points_for_site,
     get_ai_provider_override,
     get_release_for_site,
+    report_current_version,
     report_upgrade_result,
 )
 from src.feishu_constants import FIELDS
@@ -1219,12 +1220,15 @@ def main() -> int:
     if args.self_check:
         return _self_check(inspector)
 
-    # 8) v2.7 回写上一次升级的结果（如果这次启动是升级后的第一次）
+    # 8) v2.7 上报本机版本 + 回写上一次升级的结果
+    #    版本上报放在这里而不是更新器里：更新器够不到飞书（它正在替换 src 树）。
+    #    升级完新版本起来走的就是这条路，所以"升级后同步新版本"是自动的。
     try:
         _load_blocked_versions()
+        report_current_version(feishu, *cfg.plot_key(), __version__)
         _report_pending_upgrade(feishu)
     except Exception as e:
-        log.warning("v2.7: 升级结果回写异常（不影响运行）: %s", e)
+        log.warning("v2.7: 版本上报/升级结果回写异常（不影响运行）: %s", e)
 
     # 9) 运行
     if args.once:
