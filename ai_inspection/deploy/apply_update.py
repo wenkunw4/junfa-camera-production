@@ -34,16 +34,35 @@ from pathlib import Path
 # 老版本用的服务名（v2.7 之前没有版本后缀）
 LEGACY_SERVICE_NAME = "AiInspection"
 
-#: 从旧安装目录搬到新目录的东西。**只有这些**，其余一律用新包里的。
-#: 每一项都是"这台机器独有、新包里没有"的：
-#:   config.yaml —— 本机地块/子地块/表 ID
-#:   .env        —— 飞书凭证（Fernet 密文）
-#:   config/     —— install_key.bin（解 .env 的密钥）+ ai_provider.cache.json
-CARRY_OVER = ("config.yaml", ".env", "config")
+#: 从旧安装目录搬到新目录的东西。分两类：
+#:
+#: 1) 本机独有的配置（新包里没有，也不该有）
+#:      config.yaml —— 本机地块/子地块/表 ID
+#:      .env        —— 飞书凭证（Fernet 密文）
+#:      config/     —— install_key.bin（解 .env 的密钥）、ai_provider.cache.json、
+#:                     alarm_counters.json（持续报警计数，跨升级要连续）
+#:
+#: 2) 机器级运行时（v2.7.1 补）
+#:      python/     —— 嵌入式 Python
+#:      deploy/nssm.exe —— 服务管理器
+#:
+#: ⭐ 第 2 类是 v2.7 漏掉的，后果很隐蔽：升级包里只有业务代码，不含这两样。
+#: 没有 python/ → apply_update 回落用 sys.executable（= **旧目录**的 python），
+#: 拿这个路径去注册新服务；没有 nssm.exe → 新目录自己的 restart/stop/uninstall.cmd
+#: 全都找不到它（它们找的是 %INSTALL_DIR%\deploy\nssm.exe）。
+#: 结果是新目录**硬依赖旧目录**，而日志里却写着"老目录保留（供回滚与取证）"，
+#: 听起来像可选 —— 谁哪天清磁盘删了旧目录，服务当场起不来。
+#:
+#: 不放进升级包而是从旧目录搬，是因为这两样不随业务版本变化：
+#: 每次升级重传 15MB 的 Python 纯属浪费，本地拷贝是秒级的。
+CARRY_OVER = ("config.yaml", ".env", "config", "python")
+
+#: deploy/ 下要额外搬的文件（deploy 目录本身来自新包，不能整个覆盖）
+CARRY_OVER_IN_DEPLOY = ("nssm.exe",)
 
 #: 明确**不搬**的：日志和截图留在旧目录（历史不切断），
-#: python/ffmpeg/nssm 用新包自带的，updates/backup 是升级机制自身的工作区。
-_NEVER_CARRY = ("logs", "screenshots", "updates", "backup", "python", "ffmpeg")
+#: ffmpeg 新包自带，updates/backup 是升级机制自身的工作区。
+_NEVER_CARRY = ("logs", "screenshots", "updates", "backup", "ffmpeg")
 
 STOP_TIMEOUT_SEC = 60
 START_TIMEOUT_SEC = 20
@@ -224,7 +243,7 @@ def main() -> int:
         log("❌ 找不到解压好的业务包，中止（老服务未受影响）")
         return 1
 
-    nssm = find_nssm(old_dir)
+    nssm = find_nssm(old_dir)      # 此刻新目录还没铺好，只能用旧目录的
     if nssm is None:
         log("❌ 找不到 nssm.exe，中止（老服务未受影响）")
         return 1
@@ -262,12 +281,29 @@ def main() -> int:
             log(f"❌ 搬 {name} 失败: {e}（老服务未受影响）")
             block_version(old_dir, new_dir, version=version, reason=f"搬 {name} 失败: {e}")
             return 1
+    for name in CARRY_OVER_IN_DEPLOY:
+        src, dst = old_dir / "deploy" / name, new_dir / "deploy" / name
+        if not src.exists():
+            log(f"  · deploy/{name} 不存在，跳过")
+            continue
+        try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+            log(f"  · deploy/{name} ✓")
+        except Exception as e:
+            log(f"❌ 搬 deploy/{name} 失败: {e}（老服务未受影响）")
+            block_version(old_dir, new_dir, version=version,
+                          reason=f"搬 deploy/{name} 失败: {e}")
+            return 1
     # 截图目录：config.yaml 里是绝对路径，指着老目录。**有意不改** ——
     # 新旧版共用同一个截图目录，历史不会被升级切成两半。
     (new_dir / "logs").mkdir(exist_ok=True)
 
+    # 新目录现在有自己的 python（CARRY_OVER 搬过来了）。回落到 sys.executable
+    # 只是防御 —— 真走到那一步，新服务会指着旧目录的解释器，旧目录就删不得了。
     python_exe = new_dir / "python" / "python.exe"
     if not python_exe.exists():
+        log("  ⚠️ 新目录没有 python/，回落用当前解释器 —— 新装目录将依赖旧目录，勿删旧目录")
         python_exe = Path(sys.executable)
 
     # ── 3) 静态闸门：check_config ──────────────────────────

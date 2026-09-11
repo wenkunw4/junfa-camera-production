@@ -29,14 +29,34 @@ def test_service_name_has_no_dots(ver: str, want: str) -> None:
 
 # ─── 搬运清单 ──────────────────────────────────────────────
 
-def test_carry_over_is_machine_specific_only() -> None:
-    """只搬"这台机器独有、新包里没有"的东西"""
-    assert set(au.CARRY_OVER) == {"config.yaml", ".env", "config"}
+def test_carry_over_has_config_and_runtime() -> None:
+    """两类都要搬：本机配置 + 机器级运行时"""
+    assert {"config.yaml", ".env", "config"} <= set(au.CARRY_OVER)
+    assert "python" in au.CARRY_OVER
+    assert "nssm.exe" in au.CARRY_OVER_IN_DEPLOY
 
 
-def test_never_carries_logs_or_runtime() -> None:
-    """日志/截图留在老目录（历史不切断），python/ffmpeg 用新包自带的"""
-    for name in ("logs", "screenshots", "python", "ffmpeg", "updates", "backup"):
+def test_new_install_is_self_contained() -> None:
+    """⭐ v2.7 的缺陷：升级包里没有 python/ 和 nssm.exe，不搬的话新目录
+    会硬依赖旧目录 —— 而日志里写的是"老目录保留供回滚"，听起来像可选，
+    谁清磁盘删了旧目录，服务当场起不来。"""
+    import zipfile
+    from pathlib import Path as _P
+    pkgs = sorted(_P(__file__).resolve().parent.parent.glob("releases/ai_inspection_*.zip"))
+    if not pkgs:
+        import pytest as _pt
+        _pt.skip("本地没有升级包，跳过")
+    names = zipfile.ZipFile(pkgs[-1]).namelist()
+    # 升级包里确实没有这两样 —— 所以必须靠搬
+    assert "python/python.exe" not in names
+    assert "deploy/nssm.exe" not in names
+    assert "python" in au.CARRY_OVER
+    assert "nssm.exe" in au.CARRY_OVER_IN_DEPLOY
+
+
+def test_never_carries_logs_or_screenshots() -> None:
+    """日志/截图留在老目录（历史不切断），ffmpeg 新包自带"""
+    for name in ("logs", "screenshots", "ffmpeg", "updates", "backup"):
         assert name in au._NEVER_CARRY
         assert name not in au.CARRY_OVER
 
@@ -129,6 +149,10 @@ def _stage(tmp_path: Path) -> tuple[Path, Path]:
     (payload / "deploy" / "check_config.py").touch()
     (old / "logs").mkdir(parents=True)
     (old / "nssm.exe").touch()
+    (old / "deploy").mkdir(exist_ok=True)
+    (old / "deploy" / "nssm.exe").write_bytes(b"NSSM")
+    (old / "python").mkdir(exist_ok=True)
+    (old / "python" / "python.exe").write_bytes(b"PY")
     (old / "config.yaml").write_text("site_name: X\n", encoding="utf-8")
     work.joinpath("pending.json").write_text(
         json.dumps({"from": "2.7.0", "record_id": "rec_1"}), encoding="utf-8")
@@ -192,6 +216,9 @@ def test_happy_path_removes_old_service_last(tmp_path: Path) -> None:
     # 本机配置搬过去了，日志没搬
     assert (new / "config.yaml").exists()
     assert not (new / "logs" / "app.log").exists()
+    # ⭐ 运行时也搬过去了 → 新目录自包含，旧目录可以删
+    assert (new / "python" / "python.exe").read_bytes() == b"PY"
+    assert (new / "deploy" / "nssm.exe").read_bytes() == b"NSSM"
 
 
 def test_old_dir_is_kept_for_rollback(tmp_path: Path) -> None:
