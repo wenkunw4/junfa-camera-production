@@ -10,6 +10,7 @@ v2.7 的自动升级要靠版本号做两件事：决定升不升，以及验证
 所以这份唯一性现在是**功能前提**，不再只是整洁问题。
 """
 import re
+import sys
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,21 @@ def _version_file() -> str:
     return (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 
+def _load(rel: str, name: str):
+    """按**文件路径**导入，不走 sys.path
+
+    installer/ 和 deploy/ 下各有一份 installer_constants.py，两者都会被加进
+    sys.path，`import installer_constants` 取到哪一份取决于导入顺序 ——
+    症状是"单跑这个文件全绿、全量跑就 ImportError"。测试必须点名要哪一份。
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def test_version_file_is_semver() -> None:
     assert re.fullmatch(r"\d+\.\d+\.\d+", _version_file())
 
@@ -30,20 +46,20 @@ def test_runtime_version_matches_file() -> None:
     assert __version__ == _version_file()
 
 
-def test_installer_version_matches_file() -> None:
-    import sys
-    sys.path.insert(0, str(ROOT / "installer"))
-    import installer_constants
-    assert installer_constants.APP_VERSION == _version_file()
+@pytest.mark.parametrize("rel", [
+    "installer/installer_constants.py",
+    "deploy/installer_constants.py",     # 第二份副本，同样必须对得上
+])
+def test_installer_version_matches_file(rel: str) -> None:
+    mod = _load(rel, "_ic_" + rel.split("/")[0])
+    assert mod.APP_VERSION == _version_file()
 
 
 def test_runtime_and_installer_agree() -> None:
     """两侧各有硬编码兜底（打包后路径不同），兜底值也必须同步"""
-    import sys
-    sys.path.insert(0, str(ROOT / "installer"))
-    import installer_constants
     from src import __version__
-    assert __version__ == installer_constants.APP_VERSION
+    ic = _load("installer/installer_constants.py", "_ic_installer")
+    assert __version__ == ic.APP_VERSION
 
 
 @pytest.mark.parametrize("rel", [
@@ -91,9 +107,7 @@ def test_version_is_in_business_package_manifest() -> None:
     """deploy/apply_update.py 会校验包里的 VERSION 等于目标版本。
     VERSION 不在 _BIZ_ITEMS 里的话，**每一次远程升级**都会卡在
     「包里的 VERSION 对不上」这一步 —— 而且只有真升级时才会发现。"""
-    import sys
-    sys.path.insert(0, str(ROOT / "installer"))
-    import build
+    build = _load("installer/build.py", "_build_mod")
     assert "VERSION" in build._BIZ_ITEMS
 
 
@@ -105,7 +119,5 @@ def test_upgrade_package_is_zip_not_tarball() -> None:
     assert "zipfile.ZipFile" in main_py
     cmd = (ROOT / "deploy" / "apply_update.cmd").read_text(encoding="utf-8")
     assert "zipfile" in cmd
-    import sys
-    sys.path.insert(0, str(ROOT / "installer"))
-    import build
+    build = _load("installer/build.py", "_build_mod")
     assert hasattr(build, "make_upgrade_zip")

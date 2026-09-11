@@ -14,6 +14,36 @@
 """
 
 import os
+import sys
+
+
+# ── 版本号 ─────────────────────────────────────
+# ⚠️ 这个文件是 installer/installer_constants.py 的**第二份副本**，两者会同时
+# 出现在 sys.path 上（deploy/ 和 installer/ 都会被加进去），谁先谁赢取决于
+# 导入顺序 —— 副本缺字段时，症状是"单跑测试全绿、全量跑就 ImportError"。
+# 所以版本号这一项必须两边同源：都读仓库根的 VERSION。
+# 彻底去重（让这份变成薄壳）是独立的一件事，不在本次改动范围内。
+_APP_VERSION_FALLBACK = "2.7.0"
+
+
+def _read_app_version() -> str:
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (
+        os.path.join(os.path.dirname(here), "VERSION"),      # ai_inspection/VERSION
+        os.path.join(here, "VERSION"),
+        os.path.join(getattr(sys, "_MEIPASS", here), "VERSION"),
+    ):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                v = fh.read().strip()
+            if v:
+                return v
+        except OSError:
+            continue
+    return _APP_VERSION_FALLBACK
+
+
+APP_VERSION = _read_app_version()
 
 
 # ── 5 厂商下拉联动默认值 (银柱已对齐 5 厂商) ──
