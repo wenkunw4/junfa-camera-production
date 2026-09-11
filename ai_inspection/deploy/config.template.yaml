@@ -1,9 +1,9 @@
-# 金柱 v2.4 - config.yaml 模板
-# 部署到不同小区时改 inspection_unit + app_token + api_keys 即可
+# config.yaml 模板 (v2.7)
+# 部署到不同小区时改 site_name + sub_plot + app_token + api_keys 即可
 
 # ─── 飞书多维表（单 base 架构 — v2.4 保留）──────────────
 # 60+ 小区划分 5-10 个 base：同 base 的多个小区可读同一张点位表，
-# 通过 inspection_unit 字段过滤自己小区的点位
+# 通过 (标准地块, 子地块) 二元组过滤自己小区的点位
 feishu:
   app_token: "U_REPLACE_WITH_YOUR_BASE_TOKEN"  # ⭐ 必改：基础表（units/points/rules）
   biz_app_token: ""  # ⭐ v2.5.0+ 多小区: 业务表（异常记录），留空 = 同 app_token
@@ -11,28 +11,35 @@ feishu:
   app_id_env: "FEISHU_APP_ID"
   app_secret_env: "FEISHU_APP_SECRET"
   tables:
-    units:   "tbl_UNITS"   # 巡检单位
-    points:  "tbl_POINTS"  # 巡检点位
+    units:   "tbl_UNITS"   # v2.7 起未使用（点位改由「标准地块」直接匹配）
+    points:  "tbl_POINTS"  # 巡检点位（v2.7 新表：标准地块+子地块+规则编码文本）
     rules:   "tbl_RULES"   # 巡检规则
     records: "tbl_RECORDS" # 巡检记录
     orders:  "tbl_ORDERS"  # 工单
     # ⭐v2.6 模型配置表（一个地块一行）。
     # 留空 = 关闭远端模型配置，完全走下面的 ai_provider 段（v2.5 行为）。
     models:  "tblsq0qKGr9gh2Iu"
+    # ⭐v2.7 版本发布表（一个地块一行，「是否升级」= 是 才触发）。
+    # 留空 = 关闭自动升级。
+    releases: ""
   # v2.6 可选：模型配置表若移到独立 base（收紧权限），在这里填那个 app_token；
-  # 留空则等于上面的 app_token。
+  # 留空则等于上面的 app_token。版本发布表跟着它走。
   models_app_token: ""
   http_timeout_sec: 15
   max_retries: 3
 
-# ─── 巡检单位（⭐ 必改：本小区名称）───────────────────
-inspection_unit: "俊启智能物业一分公司"
+# ─── 本机身份（⭐v2.7 必改）─────────────────────────
+# 点位表 / 模型配置表 / 版本发布表三张表统一用 (标准地块, 子地块) 二元组匹配。
+#
+# 标准地块：**必须与表中单选值完全一致**。不能靠前缀匹配 ——
+# 137 个地块里「俊发城芙蓉苑」是「俊发城芙蓉苑公寓」的前缀。
+site_name: "REPLACE_WITH_YOUR_PLOT"
 
-# ─── 标准地块（⭐v2.6 必改）──────────────────────────
-# 用于在「模型配置」表里精确匹配本机那一行，**必须与表中单选值完全一致**。
-# 不能靠前缀匹配：134 个地块里「俊发城芙蓉苑」是「俊发城芙蓉苑公寓」的前缀。
-# 留空时程序会从 inspection_unit 去掉「秩序/环境」后缀推导，并打 WARNING。
-site_name: "俊启智能物业一分公司"
+# 子地块：严格精确相等，**空只配空**。
+# 多数地块没拆子地块，留空即可；逸天峰这类拆了的必须显式填
+# （如 "逸天峰2地块"），否则一个点位都拉不到（日志里会有醒目 ERROR）。
+# 宁可拉空也不要串地块：模糊匹配会让一台机器抢走另一台的摄像头。
+sub_plot: ""
 
 # ─── 大模型厂商 ──────────────────────────────────────
 # ⭐v2.6 起：厂商/接口地址/模型版本/API KEY 优先从飞书「模型配置」表读，
@@ -75,6 +82,9 @@ screenshot:
   quality: 2
   timeout_sec: 10
   max_consecutive_failures: 3
+  # v2.7 失败计数的时间窗（秒）：这么久没再失败，计数重新起算。
+  # 没有窗口的话，"三天里各抖一次"和"15 分钟内连挂三次"判罚完全相同。
+  failure_window_sec: 1800
 
 # ─── 调度配置 ───────────────────────────────────────
 schedule:

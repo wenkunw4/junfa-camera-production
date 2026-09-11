@@ -6,15 +6,26 @@ WHY: 字段 ID 是 reference §2 的硬编码，单独文件方便维护。
 实际返回的是「中文字段名」作为 key。本文件常量已改为中文字段名。
 
 字段名参考：
-  单位表 (tblzcmn03kwGznpY): 单位名称/编码/负责人/状态/创建人/创建时间
-  点位表 (tblAy24TaPvMEoNQ): 巡检点位/巡检单位/link/巡检规则/检测点位/
-                              检测集/框选模式/频率/截取/关键帧/录制类型/
-                              开始时间/工作时长/状态/创建人/创建时间
-  规则表 (tblu5NVTkmgm8mE7): Prompts/场景/标注/记录方式/状态/复核人员/
-                              创建人/创建时间
+  点位表 (tblwHKS6ZNVRgtpo, v2.7 新表): 摄像头名称/标准地块/子地块/link/
+                              巡检规则/检测点位/检测集/框选模式/频率/截取/
+                              关键帧/录制类型/开始时间/工作时长/状态/
+                              报错日志/最后检测时间/摄像头厂家/摄像头ip/...
+  规则表 (tblu5NVTkmgm8mE7): 规则编码/Prompts/场景/标注/记录方式/状态/复核人员
   记录表 (tblBFdbifKvjHkbd): 巡检单位/巡检点位/巡检规则/Prompts/复核人员/
                               照片/AI 识别结论/AI 判定结果/复核员判定结果/
                               创建人/创建时间/巡检照片更新时间/状态/报警时长
+  模型配置 (tblsq0qKGr9gh2Iu): 标准地块/子地块/状态/厂商/接口地址/模型版本/
+                              API KEY/超时秒数/每分钟配额/并发上限/备注
+  版本发布 (v2.7 新建): 标准地块/子地块/是否升级/目标版本/安装包URL/SHA256/
+                              生效时间/升级结果/报错日志/备注
+
+v2.7 变更（点位表换表 tblAy24TaPvMEoNQ → tblwHKS6ZNVRgtpo）：
+  - 「巡检单位」link 字段消失，改为「标准地块」+「子地块」两个单选
+  - 「巡检点位」改名「摄像头名称」
+  - 「巡检规则」由 link(18) 改为查找引用(19)，产出的是**规则编码文本**而非 record_id
+  - 「link」由文本改为公式(20)，由摄像头厂家/ip/通道/账号/密码/码流算出 RTSP URL
+  - 新增「报错日志」「最后检测时间」，点位被判无效时写入
+单位表 (tblzcmn03kwGznpY) 自 v2.7 起不再参与任何查询。
 """
 from __future__ import annotations
 
@@ -34,11 +45,16 @@ class FieldNames:
     F_UNITS_OWNER = "负责人"
     F_UNITS_STATUS = "状态"
 
-    # 巡检点位
+    # 巡检点位（v2.7 新表 tblwHKS6ZNVRgtpo）
     F_POINTS_AUTO = "自动编号"
     F_POINTS_CODE = "编码"
-    F_POINTS_NAME = "巡检点位"
-    F_POINTS_UNIT = "巡检单位"
+    # v2.7: 原「巡检点位」改名「摄像头名称」。保留符号名不动，
+    # 免得 8 处调用点和记录表「位置」的写入路径跟着churn。
+    F_POINTS_NAME = "摄像头名称"
+    # v2.7: 取代原「巡检单位」link + 「标准地块名称」lookup 两个字段
+    F_POINTS_PLOT = "标准地块"
+    F_POINTS_SUBPLOT = "子地块"
+    # v2.7: 公式字段，直接产出完整 RTSP URL（原为纯文本）
     F_POINTS_LINK = "link"
     F_POINTS_RULE = "巡检规则"
     F_POINTS_FREQ = "频率"
@@ -51,10 +67,21 @@ class FieldNames:
     F_POINTS_WORK_START = "开始时间"
     F_POINTS_WORK_DUR = "工作时长"
     F_POINTS_STATUS = "状态"
+    # v2.7 新增：点位判定为无效时写入，让运维在飞书上直接看到坏在哪
+    F_POINTS_ERR_LOG = "报错日志"
+    F_POINTS_LAST_CHECK = "最后检测时间"
+    # v2.7 参考字段（代码不读，登记在此以免与规则表同名字段混淆）
+    F_POINTS_CAM_CLASS = "摄像头位置分类"   # 与规则表 F_RULES_CAM_CLASS 同名同义
+    F_POINTS_SCENE_SELECT = "巡检场景选择"  # 与规则表 F_RULES_SCENE 同义
+    F_POINTS_CAM_VENDOR = "摄像头厂家"
+    F_POINTS_CAM_IP = "摄像头ip"
+    F_POINTS_CAM_CHANNEL = "摄像头通道"
 
     # 巡检规则
+    # v2.7: 点位表用「规则编码」文本关联本表（原为 link → record_id）
     F_RULES_AUTO = "规则编码"
     F_RULES_SCENE = "场景"
+    F_RULES_CAM_CLASS = "摄像头位置分类"
     F_RULES_PROMPT = "Prompts"
     F_RULES_LABEL = "标注"
     F_RULES_RECORD_MODE = "记录方式"
@@ -77,6 +104,7 @@ class FieldNames:
     # 模型配置 (v2.6 新增, tblsq0qKGr9gh2Iu)
     # 一个地块一行; 「标准地块」是主字段(单选), 必填, 不允许空行做全局默认
     F_MODEL_PLOT = "标准地块"
+    F_MODEL_SUBPLOT = "子地块"   # v2.7: 与点位表一样按二元组匹配
     F_MODEL_STATUS = "状态"
     F_MODEL_TYPE = "厂商"
     F_MODEL_BASE_URL = "接口地址"
@@ -86,6 +114,19 @@ class FieldNames:
     F_MODEL_QPM = "每分钟配额"
     F_MODEL_CONCURRENCY = "并发上限"
     F_MODEL_NOTE = "备注"
+
+    # 版本发布 (v2.7 新增)
+    # 一个（标准地块, 子地块）一行；「是否升级」是运维的开关，客户端只读不写
+    F_REL_PLOT = "标准地块"
+    F_REL_SUBPLOT = "子地块"
+    F_REL_ENABLED = "是否升级"
+    F_REL_VERSION = "目标版本"
+    F_REL_URL = "安装包URL"
+    F_REL_SHA256 = "SHA256"
+    F_REL_EFFECTIVE_AT = "生效时间"
+    F_REL_RESULT = "升级结果"
+    F_REL_ERR_LOG = "报错日志"
+    F_REL_NOTE = "备注"
 
     # 工单
     F_ORD_AUTO = "工单编号"
@@ -110,10 +151,14 @@ class FieldIds:
     F_UNITS_OWNER = "fldu1LHZzO"
     F_UNITS_STATUS = "fldybxcgV8"
 
+    # ⚠️ v2.7: 点位表已换到 tblwHKS6ZNVRgtpo，下面这组 field_id 属于旧表
+    #    tblAy24TaPvMEoNQ，**仅供考古，禁止用于取值**。取值一律走 FieldNames
+    #    的中文字段名（飞书 list/get 返回的就是中文名做 key）。
     F_POINTS_AUTO = "fldddwZdKe"
     F_POINTS_CODE = "fld5yD7Qsa"
     F_POINTS_NAME = "fldU7o3bfk"
-    F_POINTS_UNIT = "fldXispESi"
+    F_POINTS_PLOT = "fldXispESi"   # 新表该 id 是「标准地块」，旧表是「巡检单位」
+    F_POINTS_SUBPLOT = "fldC5XSBwG"
     F_POINTS_LINK = "fldaO7xtS8"
     F_POINTS_RULE = "fldYTBFz8b"
     F_POINTS_FREQ = "fldSTLy5rC"
@@ -148,6 +193,7 @@ class FieldIds:
 
     # 模型配置 (v2.6)
     F_MODEL_PLOT = "fldtkiNDBM"
+    F_MODEL_SUBPLOT = "fldoGsZUEC"   # v2.7
     F_MODEL_STATUS = "fldqVfY9TA"
     F_MODEL_TYPE = "fldNVDEIw2"
     F_MODEL_BASE_URL = "fldfJX8459"
@@ -171,6 +217,8 @@ FIELD_IDS = FieldIds()
 # ─── 业务常量 ───
 
 POINT_STATUS_ACTIVE = "有效"
+# v2.7: 之前 "无效" 是散在 feishu_business / rtsp_capture 里的裸字面量
+POINT_STATUS_INACTIVE = "无效"
 REC_STATUS_FIRST = "首次报警"
 REC_STATUS_MULTI = "多次报警"
 REC_STATUS_NORMAL = "AI判断正常"
@@ -190,3 +238,11 @@ RECORD_MODE_BOTH = "正常+违规"
 
 # v2.6 模型配置表状态 (空值视为有效, 与点位表 POINT_STATUS_ACTIVE 约定一致)
 MODEL_STATUS_ACTIVE = "有效"
+
+# v2.7 规则表状态。约定与点位表一致：**空值视为有效**，只有显式 "无效" 才停用。
+# 不做「非有效即停用」—— 该字段的选项里混进了 "仅记录违规" 这类脏值，
+# 从严会把线上正在用的规则误杀。
+RULE_STATUS_INACTIVE = "无效"
+
+# v2.7 版本发布表：「是否升级」是运维的开关，只有显式 "是" 才触发升级
+RELEASE_ENABLED_YES = "是"

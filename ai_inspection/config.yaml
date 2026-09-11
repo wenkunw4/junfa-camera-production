@@ -1,4 +1,4 @@
-# AI 视频智能巡检系统 - 配置文件 (v2.6.3)
+# AI 视频智能巡检系统 - 配置文件 (v2.7.0)
 # 由安装器自动生成
 
 feishu:
@@ -7,16 +7,19 @@ feishu:
   app_id_env: "FEISHU_APP_ID"
   app_secret_env: "FEISHU_APP_SECRET"
   tables:
-    units:   "tblzcmn03kwGznpY"
-    points:  "tblAy24TaPvMEoNQ"
+    units:   "tblzcmn03kwGznpY"   # v2.7 起未使用（点位改由「标准地块」直接匹配）
+    points:  "tblwHKS6ZNVRgtpo"   # v2.7 新点位表（标准地块+子地块+规则编码文本）
     rules:   "tblu5NVTkmgm8mE7"
     records: "tblZG7z1DfMDkOIj"
     orders:  "tblTZ3tyC1FO9Ly8"
     models:  "tblsq0qKGr9gh2Iu"   # v2.6 模型配置表（留空=关闭远端配置）
+    releases: ""                  # v2.7 版本发布表（留空=关闭自动升级）
   http_timeout_sec: 15
   max_retries: 3
-inspection_unit: "松云雅苑秩序,松云雅苑环境"
-site_name: "松云雅苑"   # v2.6 标准地块（须与模型配置表单选值一致）
+# ─── 本机身份（v2.7）───────────────────────────────
+# 点位表 / 模型配置表 / 版本发布表三张表统一用 (标准地块, 子地块) 二元组匹配
+site_name: "松云雅苑"   # 标准地块，须与表中单选值完全一致
+sub_plot: ""            # 子地块，严格相等匹配；留空 = 只巡检子地块也为空的点位
 ai_provider:
   type: zhipu
   api_key_env: ZHIPU_KEY_1
@@ -33,6 +36,7 @@ screenshot:
   quality: 2
   timeout_sec: 10
   max_consecutive_failures: 3
+  failure_window_sec: 1800   # v2.7 失败计数时间窗：这么久没再失败就重新起算
   screenshot_region: null
 schedule:
   interval_minutes: 10

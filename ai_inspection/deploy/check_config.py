@@ -59,12 +59,22 @@ def check_required(cfg: dict) -> None:
     if not str(cfg.get("site_name") or "").strip():
         fail("site_name 是空的 —— 匹配不到地块，起来也拉不到点位")
 
+    # v2.7: sub_plot 允许为空（多数地块本就没拆子地块），但**键必须在** ——
+    # 键缺失说明这是 v2.6 之前的配置，新代码起来会一个点位都拉不到。
+    # 与其起来后静默空转，不如在这里拦下。
+    if "sub_plot" not in cfg:
+        fail("配置里没有 sub_plot 键 —— 这是 v2.6 之前的老 config.yaml，"
+             "v2.7 需要 site_name + sub_plot 两个字段（无子地块就填空串）")
+    elif not isinstance(cfg.get("sub_plot") or "", str):
+        fail(f"sub_plot 必须是字符串，实际是 {type(cfg.get('sub_plot')).__name__}")
+
     fs = cfg.get("feishu") or {}
     for key in ("app_token", "biz_app_token"):
         if not str(fs.get(key) or "").strip():
             fail(f"feishu.{key} 是空的")
     tables = fs.get("tables") or {}
-    for key in ("units", "points", "rules", "records"):
+    # v2.7: units 表已退出查询链路，不再是必填
+    for key in ("points", "rules", "records"):
         if not str(tables.get(key) or "").strip():
             fail(f"feishu.tables.{key} 是空的")
 
