@@ -13,7 +13,7 @@ feishu:
     records: "tblZG7z1DfMDkOIj"
     orders:  "tblTZ3tyC1FO9Ly8"
     models:  "tblsq0qKGr9gh2Iu"   # v2.6 模型配置表（留空=关闭远端配置）
-    releases: ""                  # v2.7 版本发布表（留空=关闭自动升级）
+    releases: "tblLoH8sXqiQCRsY"  # v2.7 版本发布表（留空=关闭自动升级）
   http_timeout_sec: 15
   max_retries: 3
 # ─── 本机身份（v2.7）───────────────────────────────

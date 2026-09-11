@@ -134,7 +134,7 @@ DEFAULT_TABLE_MODELS = "tblsq0qKGr9gh2Iu"
 
 # v2.7 版本发布表：一个地块一行，「是否升级」=是 才触发自动升级。
 # 留空 = 关闭自动升级（现场先手工升到 v2.7，把表建好再填这里）。
-DEFAULT_TABLE_RELEASES = ""
+DEFAULT_TABLE_RELEASES = "tblLoH8sXqiQCRsY"
 
 
 # ── 业务包 ─────────────────────────────────────────────
