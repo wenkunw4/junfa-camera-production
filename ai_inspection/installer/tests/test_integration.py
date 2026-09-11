@@ -171,7 +171,9 @@ class TestFullInstallFlow:
             assert cfg["ai_provider"]["base_url"] == fields["base_url"]
             assert cfg["ai_provider"]["model"] == fields["model"]
             assert cfg["ai_provider"]["api_key_env"] == "ZHIPU_KEY_1"
-            assert cfg["inspection_unit"] == "逸天峰3地块秩序,逸天峰3地块环境"
+            # v2.7: 身份改成 site_name + sub_plot 二元组
+            assert cfg["site_name"] == "逸天峰3地块"
+            assert cfg["sub_plot"] == fields.get("sub_plot", "")
 
             # 4) 基础表不能动 (王大人共享)
             assert cfg["feishu"]["app_token"] == FEISHU_BASE_APP_TOKEN
@@ -250,7 +252,8 @@ class TestInstallFailureRollback:
 
             def _selective_open(file, mode="r", *args, **kwargs):
                 # _log 用 "a" 追加, 写 config.yaml 用 "w", 测试读 log 用 "r"
-                if "w" in mode and not file.endswith(".log"):
+                # str() 一下: 调用方可能传 Path（Path 没有 .endswith）
+                if "w" in mode and not str(file).endswith(".log"):
                     raise PermissionError("模拟 E 盘写失败")
                 return original_open(file, mode, *args, **kwargs)
 
@@ -472,8 +475,11 @@ class TestEdgeCases:
             inst.step_4_write_config()  # 不应抛
 
             cfg = yaml.safe_load((Path(tmp) / "install" / "config.yaml").read_text())
-            # site 空 → 仍然是 "秩序,环境" (代码模板 f"{site}秩序,{site}环境")
-            assert cfg["inspection_unit"] == "秩序,环境"
+            # v2.7: site 空就写空 —— 不再拼后缀。
+            # 真正拦下空 site_name 的是运行时的 AppConfig.validate()
+            # 和 deploy/check_config.py，安装器这里只负责如实落盘。
+            assert cfg["site_name"] == ""
+            assert cfg["sub_plot"] == ""
 
     def test_unicode_site_name(self):
         """中文 + emoji 地块名"""
@@ -487,8 +493,8 @@ class TestEdgeCases:
             inst.step_4_write_config()
 
             cfg = yaml.safe_load((Path(tmp) / "install" / "config.yaml").read_text())
-            assert "🏠" in cfg["inspection_unit"]
-            assert "东区" in cfg["inspection_unit"]
+            assert "🏠" in cfg["site_name"]
+            assert "东区" in cfg["site_name"]
 
     def test_special_chars_in_api_key(self):
         """API Key 含 =, +, / 等 base64 特殊字符"""
@@ -515,10 +521,10 @@ class TestEdgeCases:
 # Test 7: 字段名严格对齐 v2.5.8 schema
 # ─────────────────────────────────────────────
 class TestSchemaAlignment:
-    """config.yaml 的字段名严格对齐 v2.5.8 schema (银柱架构 §1.5)"""
+    """config.yaml 的字段名严格对齐 v2.7 schema"""
 
     def test_config_yaml_top_level_keys(self):
-        """顶层键: feishu / inspection_unit / ai_provider / screenshot / schedule / notifier / logging"""
+        """顶层键: feishu / site_name / sub_plot / ai_provider / screenshot / schedule / notifier / logging"""
         from installer_core import Installer
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -529,7 +535,7 @@ class TestSchemaAlignment:
 
             cfg = yaml.safe_load((Path(tmp) / "install" / "config.yaml").read_text())
             expected_keys = {
-                "feishu", "inspection_unit", "ai_provider",
+                "feishu", "sub_plot", "ai_provider",
                 "screenshot", "schedule", "notifier", "logging",
                 # v2.6: 顶层 site_name —— 远端大模型配置靠它在飞书「模型配置」表里
                 # 精确匹配本地块, 不能少

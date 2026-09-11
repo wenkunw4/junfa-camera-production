@@ -232,3 +232,51 @@ def test_no_requests_dependency() -> None:
     """安装器要被 PyInstaller 打包，不能引入 requests"""
     src = (INSTALLER_DIR / "feishu_lookup.py").read_text(encoding="utf-8")
     assert "import requests" not in src and "from requests" not in src
+
+
+# ─── v2.7: 表的粒度是 (标准地块, 子地块) 二元组 ──────────────
+#
+# 现场数据实测：模型配置表 171 行、170 个不同的子地块值，**每一行都填了
+# 子地块**（没拆子地块的地块会把地块名重复填一遍）。所以"一个地块一行"
+# 的旧假设不成立，安装界面必须做成地块→子地块的级联。
+
+def test_one_plot_can_have_multiple_sub_plots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """逸天峰2、3地块 在表里就是两行"""
+    _fake_http(monkeypatch, {
+        "tenant_access_token": _tok(),
+        "/fields": _fields(["逸天峰2、3地块"]),
+        "/records": _records([
+            _full("逸天峰2、3地块", **{fl.F_SUBPLOT: "逸天峰2地块"}),
+            _full("逸天峰2、3地块", **{fl.F_SUBPLOT: "逸天峰3地块"}),
+        ]),
+    })
+    plots = fl.fetch_plots(*CRED, APP, TBL)
+    assert [p.sub_plot for p in plots] == ["逸天峰2地块", "逸天峰3地块"]
+    assert {p.name for p in plots} == {"逸天峰2、3地块"}
+
+
+def test_sub_plot_defaults_to_empty_when_column_blank(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fake_http(monkeypatch, {
+        "tenant_access_token": _tok(),
+        "/fields": _fields(["A"]),
+        "/records": _records([_full("A")]),
+    })
+    assert fl.fetch_plots(*CRED, APP, TBL)[0].sub_plot == ""
+
+
+def test_plot_without_any_row_still_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """选项里有、记录里没有 → 仍要列出来，好让界面提示「需先补建这一行」"""
+    _fake_http(monkeypatch, {
+        "tenant_access_token": _tok(),
+        "/fields": _fields(["A", "还没建行的地块"]),
+        "/records": _records([_full("A")]),
+    })
+    plots = {p.name: p for p in fl.fetch_plots(*CRED, APP, TBL)}
+    assert plots["还没建行的地块"].exists is False
+    assert plots["还没建行的地块"].ready is False

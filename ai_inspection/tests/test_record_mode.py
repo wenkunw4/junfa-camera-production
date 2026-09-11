@@ -73,7 +73,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -96,10 +96,11 @@ def _make_point() -> dict:
     return {
         "record_id": "rec_point_1",
         "fields": {
-            "巡检点位": "点位1",
-            "巡检单位": [{"record_id": "rec_unit_1"}],
+            "摄像头名称": "点位1",
+            "标准地块": "测试地块",
+            "子地块": "",
             "link": "rtsp://test/test",
-            "巡检规则": [{"record_id": "rec_rule_1"}],
+            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
             "开始时间": "00:00",
             "工作时长": "24",
             "录制类型": "截图",
@@ -112,7 +113,7 @@ def _make_rule(record_mode: str | None = None) -> dict:
     fields: dict[str, Any] = {"Prompts": "测试 prompt"}
     if record_mode is not None:
         fields[F_RULES_RECORD_MODE] = record_mode
-    return {"record_id": "rec_rule_1", "fields": fields}
+    return {"record_id": "20260624003", "fields": fields}
 
 
 # ─── 任务 3.1: 仅违规模式 + AI 正常 → 不写 ──────────────────────
@@ -135,7 +136,7 @@ def test_violation_only_skips_normal_update(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule(record_mode=RECORD_MODE_VIOLATION_ONLY)}
+    inspector._rules_cache = {"20260624003": _make_rule(record_mode=RECORD_MODE_VIOLATION_ONLY)}
 
     # 历史是"首次报警" → AI 正常 → 应决策 UPDATE_NORMAL
     latest_record = {
@@ -181,7 +182,7 @@ def test_violation_only_writes_violation(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule(record_mode=RECORD_MODE_VIOLATION_ONLY)}
+    inspector._rules_cache = {"20260624003": _make_rule(record_mode=RECORD_MODE_VIOLATION_ONLY)}
 
     # 无历史 → CREATE_FIRST_ALARM
     with patch(
@@ -222,7 +223,7 @@ def test_both_mode_default_behavior(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule(record_mode=RECORD_MODE_BOTH)}
+    inspector._rules_cache = {"20260624003": _make_rule(record_mode=RECORD_MODE_BOTH)}
 
     latest_record = {
         "record_id": "rec_old",
@@ -262,7 +263,7 @@ def test_both_mode_no_record_mode_field(
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
     # 规则无 record_mode 字段
-    inspector._rules_cache = {"rec_rule_1": _make_rule(record_mode=None)}
+    inspector._rules_cache = {"20260624003": _make_rule(record_mode=None)}
 
     latest_record = {
         "record_id": "rec_old",
@@ -304,7 +305,7 @@ def test_violation_only_skips_noop_with_history(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule(record_mode=RECORD_MODE_VIOLATION_ONLY)}
+    inspector._rules_cache = {"20260624003": _make_rule(record_mode=RECORD_MODE_VIOLATION_ONLY)}
 
     latest_record = {
         "record_id": "rec_old",
@@ -349,7 +350,7 @@ def test_violation_only_writes_create_followup(
     )
 
     inspector = Inspector(cfg, feishu, ai, rtsp)
-    inspector._rules_cache = {"rec_rule_1": _make_rule(record_mode=RECORD_MODE_VIOLATION_ONLY)}
+    inspector._rules_cache = {"20260624003": _make_rule(record_mode=RECORD_MODE_VIOLATION_ONLY)}
 
     # 历史是"多次报警" + 已有工单
     latest_record = {

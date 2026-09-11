@@ -67,7 +67,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],  # v2: 单值
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -91,20 +91,21 @@ def _make_point(
     point_id: str = "rec_point_1",
     point_name: str = "点位1",
     rtsp_url: str = "rtsp://test/test",
-    rule_id: str = "rec_rule_1",
-    unit_id: str = "rec_unit_1",
+    rule_code: str = "20260624003",
     work_start: str = "00:00",
     work_dur: str = "24",
     record_type: str = "截图",
     status: str = "有效",
 ) -> dict:
+    """v2.7 新表结构：标准地块/子地块 + 规则编码文本（查找引用形状）"""
     return {
         "record_id": point_id,
         "fields": {
-            "巡检点位": point_name,
-            "巡检单位": [{"record_id": unit_id}],
+            "摄像头名称": point_name,
+            "标准地块": "测试地块",
+            "子地块": "",
             "link": rtsp_url,
-            "巡检规则": [{"record_id": rule_id}],
+            "巡检规则": [{"number": rule_code, "sequence": "1"}],
             "开始时间": work_start,
             "工作时长": work_dur,
             "录制类型": record_type,
@@ -113,7 +114,7 @@ def _make_point(
     }
 
 
-def _make_rule(rule_id: str = "rec_rule_1", prompt: str = "测试提示词") -> dict:
+def _make_rule(rule_id: str = "20260624003", prompt: str = "测试提示词") -> dict:
     return {
         "record_id": rule_id,
         "fields": {
@@ -167,25 +168,27 @@ def _build_inspector(cfg: AppConfig, deps: dict[str, Any]) -> Inspector:
     )
 
 
-def test_extract_link_id_with_list() -> None:
-    """从 list 格式 link 提取 record_id"""
-    assert Inspector._extract_link_id([{"record_id": "rec_x"}]) == "rec_x"
-    assert Inspector._extract_link_id([{"record_id": "rec_y"}, {"record_id": "rec_z"}]) == "rec_y"
+def test_extract_rule_code_lookup_shape() -> None:
+    """v2.7: 点位表「巡检规则」是查找引用，回的是编码文本而非 record_id"""
+    from src.feishu_business import extract_rule_code
+    assert extract_rule_code([{"number": "20260624003", "sequence": "3"}]) == "20260624003"
+    assert extract_rule_code([{"text": "20260624002"}]) == "20260624002"
 
 
-def test_extract_link_id_with_string() -> None:
-    """从 str 格式 link 提取 record_id"""
-    assert Inspector._extract_link_id("rec_str") == "rec_str"
+def test_extract_rule_code_scalar_shapes() -> None:
+    from src.feishu_business import extract_rule_code
+    assert extract_rule_code("20260624003") == "20260624003"
+    assert extract_rule_code(20260624003) == "20260624003"
+    # 飞书偶尔把自动编号回成浮点，不去尾就匹配不上规则表
+    assert extract_rule_code(20260624003.0) == "20260624003"
 
 
-def test_extract_link_id_empty() -> None:
-    """空 link 返回 None"""
-    assert Inspector._extract_link_id(None) is None
-    assert Inspector._extract_link_id([]) is None
-    assert Inspector._extract_link_id("") is None
+def test_extract_rule_code_empty() -> None:
+    from src.feishu_business import extract_rule_code
+    assert extract_rule_code(None) == ""
+    assert extract_rule_code([]) == ""
+    assert extract_rule_code("") == ""
 
-
-@pytest.mark.skip(reason='v2.5.8 终版预先存在的 bug, 跟 BUG 32 无关, 不在 BUG 32 修复范围')
 
 def test_accumulate_creates_report_correctly() -> None:
     """_accumulate 正确累加统计"""
@@ -254,7 +257,7 @@ def test_inspector_skipped_no_rule(
         rules=rules,
     )
     assert result.skipped is True
-    assert "未关联有效规则" in result.error
+    assert "未匹配到有效规则" in result.error or "未填" in result.error
 
 
 def test_inspector_skipped_empty_prompt(
@@ -263,7 +266,7 @@ def test_inspector_skipped_empty_prompt(
     """规则 Prompts 为空 → 跳过"""
     inspector = _build_inspector(cfg, mock_dependencies)
     point = _make_point()
-    rules = {"rec_rule_1": _make_rule(prompt="")}
+    rules = {"20260624003": _make_rule(prompt="")}
     result = inspector._inspect_point_locked(
         point=point,
         point_id=point["record_id"],
@@ -285,7 +288,7 @@ def test_inspector_rtsp_failure_returns_failed_result(
     )
     inspector = _build_inspector(cfg, mock_dependencies)
     point = _make_point()
-    rules = {"rec_rule_1": _make_rule()}
+    rules = {"20260624003": _make_rule()}
     result = inspector._inspect_point_locked(
         point=point,
         point_id=point["record_id"],
@@ -315,7 +318,7 @@ def test_inspector_create_first_alarm(
     ):
         inspector = _build_inspector(cfg, mock_dependencies)
         point = _make_point()
-        rules = {"rec_rule_1": _make_rule()}
+        rules = {"20260624003": _make_rule()}
         result = inspector._inspect_point_locked(
             point=point,
             point_id=point["record_id"],
@@ -355,7 +358,7 @@ def test_inspector_update_multi_alarm_creates_workorder(
     ):
         inspector = _build_inspector(cfg, mock_dependencies)
         point = _make_point()
-        rules = {"rec_rule_1": _make_rule()}
+        rules = {"20260624003": _make_rule()}
         result = inspector._inspect_point_locked(
             point=point,
             point_id=point["record_id"],
@@ -398,7 +401,7 @@ def test_inspector_create_followup_alarm_no_new_workorder(
     ):
         inspector = _build_inspector(cfg, mock_dependencies)
         point = _make_point()
-        rules = {"rec_rule_1": _make_rule()}
+        rules = {"20260624003": _make_rule()}
         existing_ids = {"rec_old"}  # 已有工单（v2.1 的去重缓存）
         result = inspector._inspect_point_locked(
             point=point,
@@ -444,7 +447,7 @@ def test_inspector_update_normal(
     ):
         inspector = _build_inspector(cfg, mock_dependencies)
         point = _make_point()
-        rules = {"rec_rule_1": _make_rule()}
+        rules = {"20260624003": _make_rule()}
         result = inspector._inspect_point_locked(
             point=point,
             point_id=point["record_id"],
@@ -481,7 +484,7 @@ def test_inspector_noop_for_normal_when_already_normal(
     ):
         inspector = _build_inspector(cfg, mock_dependencies)
         point = _make_point()
-        rules = {"rec_rule_1": _make_rule()}
+        rules = {"20260624003": _make_rule()}
         result = inspector._inspect_point_locked(
             point=point,
             point_id=point["record_id"],
@@ -516,7 +519,7 @@ def test_inspector_zhipu_json_error_treated_as_normal(
     ):
         inspector = _build_inspector(cfg, mock_dependencies)
         point = _make_point()
-        rules = {"rec_rule_1": _make_rule()}
+        rules = {"20260624003": _make_rule()}
         result = inspector._inspect_point_locked(
             point=point,
             point_id=point["record_id"],
@@ -551,7 +554,7 @@ def test_inspector_normal_then_violation_creates_new_first_alarm(
     ):
         inspector = _build_inspector(cfg, mock_dependencies)
         point = _make_point()
-        rules = {"rec_rule_1": _make_rule()}
+        rules = {"20260624003": _make_rule()}
         result = inspector._inspect_point_locked(
             point=point,
             point_id=point["record_id"],

@@ -1,0 +1,299 @@
+"""v2.7 远程升级：版本发布表 → 下载校验 → 拉起分离更新器
+
+安全边界集中在这里：能编辑版本发布表的人等于能让机器执行任意二进制，
+所以"格式不对"的情况必须全部挡在**下载之前**，SHA256 不匹配必须
+彻底放弃而不是重试。
+"""
+import hashlib
+import json
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+import main as main_mod
+from src.feishu_business import get_release_for_site
+from src.feishu_constants import FIELDS
+
+GOOD_SHA = "a" * 64
+
+
+def _row(**over) -> dict:
+    f = {
+        FIELDS.F_REL_PLOT: "松云雅苑",
+        FIELDS.F_REL_SUBPLOT: "",
+        FIELDS.F_REL_ENABLED: "是",
+        FIELDS.F_REL_VERSION: "2.7.1",
+        FIELDS.F_REL_URL: "https://example.com/pkg.zip",
+        FIELDS.F_REL_SHA256: GOOD_SHA,
+    }
+    f.update(over)
+    return {"record_id": "rec_rel_1", "fields": f}
+
+
+def _api(rows: list[dict], releases: str = "tbl_rel") -> MagicMock:
+    api = MagicMock()
+    api._cfg.tables.releases = releases
+    api.list_records.return_value = rows
+    return api
+
+
+# ─── get_release_for_site 的守卫 ───────────────────────────
+
+def test_feature_off_when_table_unset() -> None:
+    assert get_release_for_site(_api([_row()], releases=""), "松云雅苑", "") is None
+
+
+def test_happy_path() -> None:
+    rel = get_release_for_site(_api([_row()]), "松云雅苑", "")
+    assert rel["version"] == "2.7.1"
+    assert rel["record_id"] == "rec_rel_1"
+
+
+@pytest.mark.parametrize("enabled", ["否", "", None])
+def test_not_enabled_means_no_upgrade(enabled) -> None:
+    """「是否升级」默认「否」，只有显式「是」才动 —— 这是运维的开关"""
+    over = {} if enabled is None else {FIELDS.F_REL_ENABLED: enabled}
+    row = _row(**over)
+    if enabled is None:
+        row["fields"].pop(FIELDS.F_REL_ENABLED)
+    assert get_release_for_site(_api([row]), "松云雅苑", "") is None
+
+
+def test_sub_plot_must_also_match() -> None:
+    """与点位表/模型配置表同一套二元组口径"""
+    assert get_release_for_site(_api([_row()]), "松云雅苑", "逸天峰2地块") is None
+
+
+def test_other_plot_ignored() -> None:
+    assert get_release_for_site(_api([_row()]), "别的地块", "") is None
+
+
+@pytest.mark.parametrize("field", [FIELDS.F_REL_VERSION, FIELDS.F_REL_URL, FIELDS.F_REL_SHA256])
+def test_blank_required_field_blocks(field: str) -> None:
+    assert get_release_for_site(_api([_row(**{field: ""})]), "松云雅苑", "") is None
+
+
+@pytest.mark.parametrize("sha", ["abc", "z" * 64, "A" * 63])
+def test_bad_sha256_rejected(sha: str) -> None:
+    assert get_release_for_site(_api([_row(**{FIELDS.F_REL_SHA256: sha})]), "松云雅苑", "") is None
+
+
+@pytest.mark.parametrize("url", ["ftp://x/p.zip", "file:///etc/passwd", "/local/p.zip"])
+def test_bad_url_scheme_rejected(url: str) -> None:
+    assert get_release_for_site(_api([_row(**{FIELDS.F_REL_URL: url})]), "松云雅苑", "") is None
+
+
+def test_future_effective_time_defers() -> None:
+    import time
+    future_ms = int((time.time() + 86400) * 1000)
+    row = _row(**{FIELDS.F_REL_EFFECTIVE_AT: future_ms})
+    assert get_release_for_site(_api([row]), "松云雅苑", "") is None
+
+
+# ─── 版本比较：只升不降 ────────────────────────────────────
+
+@pytest.mark.parametrize(("v", "want"), [
+    ("2.7.1", (2, 7, 1)), ("v2.10.0", (2, 10, 0)), ("bad", ()), ("", ()),
+])
+def test_parse_version(v: str, want: tuple) -> None:
+    assert main_mod._parse_version(v) == want
+
+
+def test_version_ordering() -> None:
+    p = main_mod._parse_version
+    assert p("2.7.1") > p("2.7.0")
+    assert p("2.10.0") > p("2.9.9")      # 不能按字符串比
+    assert not p("2.6.3") > p("2.7.0")
+
+
+# ─── 下载 + 校验 ───────────────────────────────────────────
+
+class _FakeResp:
+    def __init__(self, data: bytes):
+        self._d, self._i = data, 0
+
+    def read(self, n: int) -> bytes:
+        chunk = self._d[self._i:self._i + n]
+        self._i += len(chunk)
+        return chunk
+
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+def test_download_verifies_sha256(tmp_path: Path) -> None:
+    data = b"hello-package"
+    sha = hashlib.sha256(data).hexdigest()
+    dest = tmp_path / "pkg.zip"
+    with patch("urllib.request.urlopen", return_value=_FakeResp(data)):
+        assert main_mod._download_and_verify("https://x/p.zip", dest, sha) is True
+    assert dest.read_bytes() == data
+
+
+def test_sha_mismatch_deletes_file_and_fails(tmp_path: Path) -> None:
+    """⭐ 哈希不符是发布事故或中间人，不是瞬时故障。
+    绝不解压、绝不安装 —— 重试只会每 30 分钟重下一次同一个坏包。"""
+    dest = tmp_path / "pkg.zip"
+    with patch("urllib.request.urlopen", return_value=_FakeResp(b"tampered")):
+        assert main_mod._download_and_verify("https://x/p.zip", dest, GOOD_SHA) is False
+    assert not dest.exists()
+    assert not dest.with_suffix(".zip.part").exists()
+
+
+def test_oversize_download_aborts(tmp_path: Path) -> None:
+    dest = tmp_path / "pkg.zip"
+    huge = b"x" * (main_mod._UPGRADE_MAX_BYTES + 1024)
+    with patch("urllib.request.urlopen", return_value=_FakeResp(huge)):
+        assert main_mod._download_and_verify("https://x/p.zip", dest, GOOD_SHA) is False
+    assert not dest.exists()
+
+
+# ─── 拉黑名单 ──────────────────────────────────────────────
+
+def test_blocked_versions_loaded_from_markers(tmp_path: Path, monkeypatch) -> None:
+    """没有这层持久化，一个坏发布会跨重启每 30 分钟重下一次"""
+    (tmp_path / "updates").mkdir()
+    (tmp_path / "updates" / "BLOCKED_2.7.1").write_text("bad sha", encoding="utf-8")
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    main_mod._upgrade_blocked.clear()
+    main_mod._load_blocked_versions()
+    assert "2.7.1" in main_mod._upgrade_blocked
+    main_mod._upgrade_blocked.clear()
+
+
+def test_block_version_writes_marker(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    main_mod._upgrade_blocked.clear()
+    main_mod._block_version("2.7.1", "校验失败")
+    assert (tmp_path / "updates" / "BLOCKED_2.7.1").exists()
+    assert "2.7.1" in main_mod._upgrade_blocked
+    main_mod._upgrade_blocked.clear()
+
+
+# ─── _maybe_self_upgrade 整体 ───────────────────────────────
+
+def _inspector(tmp_path: Path, releases: str = "tbl_rel") -> MagicMock:
+    ins = MagicMock()
+    ins._cfg.feishu.tables.releases = releases
+    ins._cfg.plot_key.return_value = ("松云雅苑", "")
+    return ins
+
+
+@pytest.fixture(autouse=True)
+def _reset_ttl():
+    main_mod._upgrade_last_check = 0.0
+    main_mod._upgrade_blocked.clear()
+    yield
+    main_mod._upgrade_last_check = 0.0
+    main_mod._upgrade_blocked.clear()
+
+
+def test_feature_off_short_circuits(tmp_path: Path) -> None:
+    assert main_mod._maybe_self_upgrade(_inspector(tmp_path, releases="")) is False
+
+
+def test_ttl_throttles(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "get_release_for_site", lambda *a: None)
+    ins = _inspector(tmp_path)
+    assert main_mod._maybe_self_upgrade(ins) is False      # 第一次真查
+    with patch.object(main_mod, "get_release_for_site") as g:
+        assert main_mod._maybe_self_upgrade(ins) is False  # 第二次被 TTL 挡住
+        g.assert_not_called()
+
+
+def test_downgrade_is_refused(tmp_path: Path, monkeypatch) -> None:
+    """自动降级是回滚决策，需要人 —— 老包未必读得懂新表结构"""
+    monkeypatch.setattr(main_mod, "get_release_for_site",
+                        lambda *a: {"version": "1.0.0", "url": "https://x/p.zip",
+                                    "sha256": GOOD_SHA, "record_id": "r"})
+    with patch.object(main_mod, "_download_and_verify") as dl:
+        assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
+        dl.assert_not_called()
+
+
+def test_same_version_is_noop(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "get_release_for_site",
+                        lambda *a: {"version": main_mod.__version__,
+                                    "url": "https://x/p.zip", "sha256": GOOD_SHA,
+                                    "record_id": "r"})
+    with patch.object(main_mod, "_download_and_verify") as dl:
+        assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
+        dl.assert_not_called()
+
+
+def test_blocked_version_is_skipped(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "get_release_for_site",
+                        lambda *a: {"version": "9.9.9", "url": "https://x/p.zip",
+                                    "sha256": GOOD_SHA, "record_id": "r"})
+    main_mod._upgrade_blocked.add("9.9.9")
+    with patch.object(main_mod, "_download_and_verify") as dl:
+        assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
+        dl.assert_not_called()
+
+
+def test_sha_mismatch_blocks_and_never_spawns(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    monkeypatch.setattr(main_mod, "get_release_for_site",
+                        lambda *a: {"version": "9.9.9", "url": "https://x/p.zip",
+                                    "sha256": GOOD_SHA, "record_id": "r"})
+    monkeypatch.setattr(main_mod, "_download_and_verify", lambda *a: False)
+    with patch.object(main_mod, "_spawn_updater") as spawn:
+        assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
+        spawn.assert_not_called()
+    assert "9.9.9" in main_mod._upgrade_blocked
+
+
+def test_spawn_uses_detached_flags(tmp_path: Path) -> None:
+    """DETACHED_PROCESS 是关键：没有它，更新器会在 nssm stop 杀服务
+    进程树时被一起杀掉，机器停在"旧服务已停、新服务没起"的状态。"""
+    import sys
+    with patch("subprocess.Popen") as popen:
+        main_mod._spawn_updater(tmp_path / "up.py", tmp_path, "2.7.1")
+    kwargs = popen.call_args.kwargs
+    argv = popen.call_args.args[0]
+    assert "--version" in argv and "2.7.1" in argv
+    assert "--install-dir" in argv
+    if sys.platform == "win32":
+        import subprocess as sp
+        assert kwargs["creationflags"] & sp.DETACHED_PROCESS
+        assert kwargs["creationflags"] & sp.CREATE_NEW_PROCESS_GROUP
+
+
+# ─── 结果回写 ──────────────────────────────────────────────
+
+def test_pending_result_reported_and_cleared(tmp_path: Path, monkeypatch) -> None:
+    d = tmp_path / "updates" / "2.7.1"
+    d.mkdir(parents=True)
+    (d / "result.json").write_text(json.dumps({
+        "version": "2.7.1", "from": "2.7.0", "record_id": "rec_rel_1",
+        "ok": True, "at": 1789000000,
+    }), encoding="utf-8")
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    with patch.object(main_mod, "report_upgrade_result") as rep:
+        main_mod._report_pending_upgrade(MagicMock())
+    assert rep.called
+    assert "2.7.0→2.7.1" in rep.call_args[0][2]
+    assert not (d / "result.json").exists(), "回写后应删掉，否则每次启动都写一遍"
+
+
+def test_failed_result_carries_reason(tmp_path: Path, monkeypatch) -> None:
+    d = tmp_path / "updates" / "2.7.1"
+    d.mkdir(parents=True)
+    (d / "result.json").write_text(json.dumps({
+        "version": "2.7.1", "from": "2.7.0", "record_id": "rec_rel_1",
+        "ok": False, "reason": "self-check 失败", "at": 1789000000,
+    }), encoding="utf-8")
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    with patch.object(main_mod, "report_upgrade_result") as rep:
+        main_mod._report_pending_upgrade(MagicMock())
+    assert "失败" in rep.call_args[0][2]
+    assert rep.call_args.kwargs["err_log"] == "self-check 失败"
+
+
+def test_client_never_writes_the_enable_switch() -> None:
+    """「是否升级」是运维的开关，客户端碰它就会和人抢方向盘"""
+    src = Path(__file__).resolve().parent.parent / "src" / "feishu_business.py"
+    text = src.read_text(encoding="utf-8")
+    fn = text[text.index("def report_upgrade_result"):]
+    assert "F_REL_ENABLED" not in fn

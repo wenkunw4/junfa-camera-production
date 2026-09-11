@@ -104,7 +104,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -131,8 +131,8 @@ def inspector(cfg: AppConfig) -> Inspector:
     ins = Inspector(cfg, feishu, ai, rtsp)
     # 预填 _rules_cache
     ins._rules_cache = {
-        "_": {
-            "record_id": "_",
+        "20260624003": {
+            "record_id": "rec_rule",
             "fields": {
                 _F.F_RULES_PROMPT: "test prompt",
                 _F.F_RULES_RECORD_MODE: "仅违规",
@@ -144,7 +144,7 @@ def inspector(cfg: AppConfig) -> Inspector:
     ins._points_cache = [
         {
             "record_id": f"pt_{i:03d}",
-            "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]},
+            "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]},
         }
         for i in range(3)
     ]
@@ -226,7 +226,7 @@ def test_inspect_single_point_passes_existing_rules_cache(
     """BUG 35 验证: 规则缓存已存在时 (inspector._rules_cache 非空), 不会重新加载
 
     验证 _inspect_single_point 走 _inspect_point_phased 路径时
-    直接复用 _rules_cache, 不调用 get_rules_by_ids。
+    直接复用 _rules_cache, 不调用 get_rules_by_codes。
     """
     from main import _inspect_single_point
 
@@ -234,14 +234,14 @@ def test_inspect_single_point_passes_existing_rules_cache(
     assert inspector._rules_cache is not None
 
     with patch.object(inspector, "_inspect_point_phased", return_value=1) as mock_phased:
-        with patch("src.feishu_business.get_rules_by_ids") as mock_get_rules:
+        with patch("src.feishu_business.get_rules_by_codes") as mock_get_rules:
             _inspect_single_point(inspector, "pt_001")
 
             # 1) _inspect_point_phased 被调 1 次
             assert mock_phased.call_count == 1
-            # 2) 规则缓存已存在 → 不调 get_rules_by_ids
+            # 2) 规则缓存已存在 → 不调 get_rules_by_codes
             assert mock_get_rules.call_count == 0, (
-                f"BUG 35 复现: 规则缓存已存在时, 不应调 get_rules_by_ids, "
+                f"BUG 35 复现: 规则缓存已存在时, 不应调 get_rules_by_codes, "
                 f"实际调了 {mock_get_rules.call_count} 次"
             )
             # 3) 传的 rules 仍是 inspector._rules_cache (同一个对象)
@@ -304,7 +304,7 @@ def test_first_and_subsequent_cycles_use_same_code_path(
     points = [
         {
             "record_id": f"pt_{i:03d}",
-            "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]},
+            "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]},
         }
         for i in range(3)
     ]
@@ -366,7 +366,7 @@ def test_per_point_scheduler_triggers_pipeline_callbacks(
     points = [
         {
             "record_id": f"pt_{i:03d}",
-            "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]},
+            "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]},
         }
         for i in range(3)
     ]

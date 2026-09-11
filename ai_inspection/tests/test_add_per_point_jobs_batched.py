@@ -102,7 +102,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -130,8 +130,8 @@ def inspector(cfg: AppConfig) -> Inspector:
     # 预填 _rules_cache, key="_" 对应 _make_points_with_rules 的 record_id="_"
     # 同时给 _inspect_point_phased 一个真实 rule dict (含 fields.F_RULES_PROMPT)
     ins._rules_cache = {
-        "_": {
-            "record_id": "_",
+        "20260624003": {
+            "record_id": "rec_rule",
             "fields": {
                 _F.F_RULES_PROMPT: "test prompt",
                 _F.F_RULES_RECORD_MODE: "仅违规",
@@ -352,7 +352,7 @@ def test_manual_trigger_after_add(
 
     # BUG 27 修复: 给每个点位加上 F_POINTS_RULE 关联, 否则 _inspect_point_phased 预过滤会跳过所有点
     points = [
-        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]}}
+        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]}}
         for i in range(14)
     ]
     # inspector._rules_cache 已在 fixture 中预填为 truthy (含 "_rule_" 键), 避免 _inspect_point_phased 预过滤跳过
@@ -504,7 +504,7 @@ def test_manual_trigger_preserves_point_order(
 
     # BUG 27 修法: 给每个点位加 F_POINTS_RULE 关联, 否则 _inspect_point_phased 预过滤会跳过
     points = [
-        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]}}
+        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]}}
         for i in range(14)
     ]
 
@@ -561,7 +561,7 @@ def test_bug19_regression_first_tick_no_rebuild(
         rebuild_called["n"] += 1
         return real_rebuild(*args, **kwargs)
 
-    with patch("main.get_active_points_for_units", return_value=_make_points(14)):
+    with patch("main.get_active_points_for_site", return_value=_make_points(14)):
         with patch.object(main, "_rebuild_scheduler_jobs", tracking_rebuild):
             _safe_global_tick(inspector, scheduler)
 
@@ -724,7 +724,7 @@ def test_build_per_point_scheduler_logs_manual_trigger(
 
     # BUG 27 修法: 给每个点位加 F_POINTS_RULE 关联, 否则 _inspect_point_phased 预过滤会跳过
     points = [
-        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]}}
+        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]}}
         for i in range(14)
     ]
     # Mock capture_frame 返回真实文件, 避免 _read_image_bytes 找不到文件
@@ -853,7 +853,7 @@ def test_build_per_point_scheduler_logs_bug29_marker(
     from main import build_per_point_scheduler
 
     points = [
-        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]}}
+        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]}}
         for i in range(14)
     ]
 
@@ -917,7 +917,7 @@ def test_build_per_point_scheduler_bug29_phase2_pure_ai(
     from main import build_per_point_scheduler
 
     points = [
-        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"record_id": "_"}]}}
+        {"record_id": f"rec_{i:03d}", "fields": {"频率": "60", "巡检规则": [{"number": "20260624003", "sequence": "1"}]}}
         for i in range(14)
     ]
 

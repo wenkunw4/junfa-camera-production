@@ -87,10 +87,10 @@ def _cap(max_fail: int = 3) -> RTSPCapture:
 def test_counter_resets_after_marking_inactive() -> None:
     """⭐ 标记无效后必须清零，否则重新启用只能再试一次就又被停用"""
     cap = _cap(3)
-    with patch("src.feishu_business.mark_point_inactive") as mark:
+    with patch("src.feishu_business.mark_point_inactive", return_value=True) as mark:
         for _ in range(3):
             cap._record_failure("p1", "err")
-        cap._maybe_mark_inactive("p1", "err")
+        cap._maybe_mark_invalid("p1", "err")
         assert mark.called
     assert cap.get_failure_count("p1") == 0, "计数未清零，重新启用后会立刻再被停用"
 
@@ -98,29 +98,47 @@ def test_counter_resets_after_marking_inactive() -> None:
 def test_reenabled_point_gets_full_budget_again() -> None:
     """复现现场的 3→4→5：清零后应重新获得完整次数，而不是一次就死"""
     cap = _cap(3)
-    with patch("src.feishu_business.mark_point_inactive"):
+    with patch("src.feishu_business.mark_point_inactive", return_value=True):
         for _ in range(3):
             cap._record_failure("p1", "err")
-        cap._maybe_mark_inactive("p1", "err")
+        cap._maybe_mark_invalid("p1", "err")
 
         # 运维在飞书改回"有效"，点位重新进入轮转
         cap._record_failure("p1", "err")          # 第 1 次
-        cap._maybe_mark_inactive("p1", "err")
+        cap._maybe_mark_invalid("p1", "err")
         assert cap.get_failure_count("p1") == 1, "不该在第 1 次失败就被停用"
 
         cap._record_failure("p1", "err")          # 第 2 次
-        cap._maybe_mark_inactive("p1", "err")
+        cap._maybe_mark_invalid("p1", "err")
         assert cap.get_failure_count("p1") == 2
 
 
-def test_counter_kept_when_marking_fails() -> None:
-    """标记失败（飞书不可达）时保留计数，下次失败才好重试标记"""
+def test_counter_kept_when_write_returns_false() -> None:
+    """⭐ 飞书写失败时必须保留计数 —— 这条以前是假绿灯
+
+    原用例用 side_effect=RuntimeError 打桩，但**真实的 mark_point_inactive
+    从不抛异常**：它 catch 掉 FeishuError 后正常返回。于是线上走的是
+    `else` 分支，把计数清零 —— 飞书根本没写进去，点位却被当成已停用，
+    下一轮从头再数，永远标不成无效。用例测的是一条不存在的代码路径。
+
+    v2.7 起 mark_point_inactive 返回 bool，这里按真实契约打桩。
+    """
+    cap = _cap(3)
+    with patch("src.feishu_business.mark_point_inactive", return_value=False):
+        for _ in range(3):
+            cap._record_failure("p1", "err")
+        cap._maybe_mark_invalid("p1", "err")
+    assert cap.get_failure_count("p1") == 3, "写飞书失败却清零了计数"
+
+
+def test_counter_kept_when_marking_raises() -> None:
+    """防御路径：真抛异常时同样保留计数"""
     cap = _cap(3)
     with patch("src.feishu_business.mark_point_inactive",
                side_effect=RuntimeError("飞书不可达")):
         for _ in range(3):
             cap._record_failure("p1", "err")
-        cap._maybe_mark_inactive("p1", "err")
+        cap._maybe_mark_invalid("p1", "err")
     assert cap.get_failure_count("p1") == 3
 
 

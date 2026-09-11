@@ -71,7 +71,7 @@ def _make_record(
     point_auto: str = "PA001",
     rule_auto: str = "R001",
     point_id: str = "rec_point_1",
-    rule_id: str = "rec_rule_1",
+    rule_id: str = "20260624003",
     ai_result: str = AI_VIOLATION,
 ) -> dict:
     """生成新表格式的 record (文本字段 F_REC_POINT/F_REC_RULE)"""
@@ -97,7 +97,7 @@ class TestFeishuFilter:
         """filter 公式包含 point_auto + rule_auto + AI判定结果=违规"""
         api.list_records.return_value = []
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         # 验证只调了 1 次 list_records (不是 v2.4.38 的 4 次循环)
@@ -114,7 +114,7 @@ class TestFeishuFilter:
         """point_auto 为空时, filter 不含点位条件"""
         api.list_records.return_value = []
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="", rule_auto="R001",
         )
         filter_expr = api.list_records.call_args.kwargs.get("filter_expr", "")
@@ -125,7 +125,7 @@ class TestFeishuFilter:
         """rule_auto 为空时, filter 不含规则条件"""
         api.list_records.return_value = []
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="",
         )
         filter_expr = api.list_records.call_args.kwargs.get("filter_expr", "")
@@ -157,7 +157,7 @@ class TestSortAndPageSize:
         """list_records 传 sort 倒序参数"""
         api.list_records.return_value = []
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         sort = api.list_records.call_args.kwargs.get("sort", "")
@@ -174,7 +174,7 @@ class TestSortAndPageSize:
         """list_records 传 page_size=1 (只拿最新一条)"""
         api.list_records.return_value = []
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert api.list_records.call_args.kwargs.get("page_size") == 1
@@ -183,7 +183,7 @@ class TestSortAndPageSize:
         """BUG 33: 1 次调用足够, 不用 v2.4.38 的 4 次循环"""
         api.list_records.return_value = []
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         # v2.4.38 调 4 次 (1, 10, 50, 500), BUG 33 只调 1 次
@@ -200,7 +200,7 @@ class TestCacheLayer:
         """缓存未命中时调 list_records"""
         api.list_records.return_value = []
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert api.list_records.call_count == 1
@@ -211,14 +211,14 @@ class TestCacheLayer:
         api.list_records.return_value = [record]
         # 第 1 次: 缓存未命中, 调飞书
         result1 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert result1 is record
         assert api.list_records.call_count == 1
         # 第 2 次: 缓存命中, 不调飞书
         result2 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert result2 is record  # 同一个对象 (从缓存返回)
@@ -231,13 +231,13 @@ class TestCacheLayer:
         # 第 1 次: 返回 cached_record
         api.list_records.return_value = [cached_record]
         result1 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         # 第 2 次: 即使 mock 返回 new_record, 缓存命中仍返回 cached_record
         api.list_records.return_value = [new_record]
         result2 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert result1 is cached_record
@@ -248,16 +248,16 @@ class TestCacheLayer:
         record = _make_record("rec_old")
         api.list_records.return_value = [record]
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         # 模拟时间流逝到 TTL 之后
-        cache_key = ("rec_point_1", "rec_rule_1")
+        cache_key = ("rec_point_1", "20260624003")
         ts, _ = _history_cache[cache_key]
         _history_cache[cache_key] = (ts - _HISTORY_CACHE_TTL_SEC - 1, record)
         # 再次调用, 应该重新查飞书
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert api.list_records.call_count == 2
@@ -284,13 +284,13 @@ class TestCacheLayer:
         api.list_records.return_value = []
         # 第 1 次: 返回 None
         r1 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert r1 is None
         # 第 2 次: 缓存命中, 不调飞书
         r2 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert r2 is None
@@ -314,7 +314,7 @@ class TestFilterFallback:
             [fallback_record],
         ]
         result = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         # 调了 2 次: filter 1次 + fallback 1次
@@ -334,7 +334,7 @@ class TestFilterFallback:
             [fallback_record],
         ]
         result = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert api.list_records.call_count == 2
@@ -349,7 +349,7 @@ class TestFilterFallback:
             [record],
         ]
         result = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert api.list_records.call_count == 2
@@ -373,13 +373,13 @@ class TestCacheInvalidate:
         api.list_records.return_value = [record]
         # 写入缓存
         get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
-        assert ("rec_point_1", "rec_rule_1") in _history_cache
+        assert ("rec_point_1", "20260624003") in _history_cache
         # 失效该 key
-        invalidate_history_cache("rec_point_1", "rec_rule_1")
-        assert ("rec_point_1", "rec_rule_1") not in _history_cache
+        invalidate_history_cache("rec_point_1", "20260624003")
+        assert ("rec_point_1", "20260624003") not in _history_cache
 
     def test_invalidate_point_only_clears_all_its_rules(
         self, api: MagicMock,
@@ -429,17 +429,17 @@ class TestCacheInvalidate:
         # 第 1 次: 拉到 old_record, 写入缓存
         api.list_records.return_value = [old_record]
         r1 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert r1 is old_record
         assert api.list_records.call_count == 1
         # 模拟写入新记录 + 失效缓存
-        invalidate_history_cache("rec_point_1", "rec_rule_1")
+        invalidate_history_cache("rec_point_1", "20260624003")
         # 第 2 次: 重新查, 这次返回 new_record
         api.list_records.return_value = [new_record]
         r2 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert r2 is new_record
@@ -468,19 +468,19 @@ class TestIntegrationWriteThenQuery:
         # 场景: 第一次查, 没有违规历史
         api.list_records.return_value = []
         r1 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert r1 is None
         # 写入新违规记录 (mock 模拟)
         api.create_record("tbl_records_test", {})
         # 失效缓存
-        invalidate_history_cache("rec_point_1", "rec_rule_1")
+        invalidate_history_cache("rec_point_1", "20260624003")
         # 下次查, 模拟飞书返回新记录
         new_violation = _make_record("rec_new_violation")
         api.list_records.return_value = [new_violation]
         r2 = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         assert r2 is new_violation
@@ -500,13 +500,13 @@ class TestPythonSideFallback:
             "record_id": "rec_old",
             "fields": {
                 FIELDS.F_REC_POINT: [{"record_id": "rec_point_1"}],  # link 格式
-                FIELDS.F_REC_RULE: [{"record_id": "rec_rule_1"}],    # link 格式
+                FIELDS.F_REC_RULE: [{"record_id": "20260624003"}],    # link 格式
                 FIELDS.F_REC_AI_RESULT: AI_VIOLATION,
             },
         }
         api.list_records.return_value = [old_record]
         result = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="", rule_auto="",  # 老表不传 auto
         )
         assert result is old_record
@@ -524,7 +524,7 @@ class TestPythonSideFallback:
         }
         api.list_records.return_value = [other_record]
         result = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         # Python 侧过滤掉, 返回 None
@@ -546,7 +546,7 @@ class TestPythonSideFallback:
         # 其他点位在前, 目标点位在后
         api.list_records.return_value = [other_record, target_record]
         result = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="PA001", rule_auto="R001",
         )
         # Python 侧 reversed() 遍历, 找到 target
@@ -561,7 +561,7 @@ class TestPythonSideFallback:
             "record_id": "rec_old",
             "fields": {
                 FIELDS.F_REC_POINT: [{"record_id": "rec_point_1"}],
-                FIELDS.F_REC_RULE: [{"record_id": "rec_rule_1"}],
+                FIELDS.F_REC_RULE: [{"record_id": "20260624003"}],
                 FIELDS.F_REC_AI_RESULT: AI_VIOLATION,
             },
         }
@@ -569,7 +569,7 @@ class TestPythonSideFallback:
         api.list_records.return_value = [new_record]
         # 查老点位的 ID (不传 auto, 用 link 字段兜底)
         result = get_latest_record_for_point_rule(
-            api, "rec_point_1", "rec_rule_1",
+            api, "rec_point_1", "20260624003",
             point_auto="", rule_auto="",
         )
         # new_record 不匹配, Python 侧过滤掉

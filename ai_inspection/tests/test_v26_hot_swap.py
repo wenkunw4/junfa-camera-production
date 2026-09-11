@@ -217,7 +217,7 @@ def test_swap_failure_does_not_advance_fingerprint(
 def _real_resolve(monkeypatch: pytest.MonkeyPatch, remote: Any) -> None:
     """只打桩读表，走真实的 resolve_ai_config —— 基准逻辑必须被真正执行"""
     monkeypatch.setattr(main_mod, "get_ai_provider_override",
-                        lambda _a, _s: remote)
+                        lambda _a, _s, _sub="": remote)
     monkeypatch.setattr(main_mod, "get_ai_provider", lambda _c: MagicMock())
 
 
@@ -282,7 +282,7 @@ def test_baseline_self_pinned_on_first_resolve(
     cfg = _app_cfg(site_name="A")
     cfg.local_ai_provider = None                     # 模拟未经 load() 构造
     original = cfg.ai_provider
-    monkeypatch.setattr(main_mod, "get_ai_provider_override", lambda _a, _s: None)
+    monkeypatch.setattr(main_mod, "get_ai_provider_override", lambda _a, _s, _sub="": None)
     main_mod.resolve_ai_config(cfg, MagicMock(), str(tmp_path / "config.yaml"))
     assert cfg.local_ai_provider is original
 

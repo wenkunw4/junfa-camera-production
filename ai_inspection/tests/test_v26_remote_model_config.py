@@ -59,7 +59,8 @@ def _app_cfg(models_table: str = "tblmodels", site_name: str = "",
         feishu=FeishuConfig(app_token="at", app_id="id", app_secret="sec", tables=tables),
         ai_provider=local,
         local_ai_provider=local,      # 与 load() 一致：钉住本地基准
-        inspection_units=units if units is not None else ["俊发城茉莉苑秩序", "俊发城茉莉苑环境"],
+        # v2.7: inspection_unit 已废弃；只剩 _legacy_units 供老机器推导 site_name
+        _legacy_units=units if units is not None else ["俊发城茉莉苑秩序", "俊发城茉莉苑环境"],
         screenshot=ScreenshotConfig(), schedule=ScheduleConfig(),
         notifier=NotifierConfig(), logging=LoggingConfig(),
         site_name=site_name,
@@ -253,7 +254,7 @@ def test_override_no_row_for_site() -> None:
 
 
 def _patch_override(monkeypatch: pytest.MonkeyPatch, value: Any) -> None:
-    def fake(_api: Any, _site: str) -> Any:
+    def fake(_api: Any, _site: str, _sub: str = "") -> Any:
         if isinstance(value, Exception):
             raise value
         return value

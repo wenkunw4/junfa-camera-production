@@ -81,7 +81,7 @@ def cfg() -> AppConfig:
             retry_backoff=[0.01, 0.02, 0.04],
             request_timeout_sec=5,
         ),
-        inspection_units=["test_unit_1"],
+        site_name="测试地块",
         screenshot=ScreenshotConfig(
             source="camera",
             output_dir="/tmp/ai_inspection_test",
@@ -302,18 +302,19 @@ def test_inspector_emits_step_logs_on_success(
     point = {
         "record_id": "P-100",
         "fields": {
-            "巡检点位": "测试点位",
+            "摄像头名称": "测试点位",
             "开始时间": "00:00",
             "工作时长": "24",
             "录制类型": "截图",
             "状态": "有效",
-            "巡检规则": [{"record_id": "rec_rule_1"}],
-            "巡检单位": [{"record_id": "rec_unit_1"}],
+            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
+            "标准地块": "测试地块",
+            "子地块": "",
         },
     }
     rules = {
-        "rec_rule_1": {
-            "record_id": "rec_rule_1",
+        "20260624003": {
+            "record_id": "20260624003",
             "fields": {"Prompts": "测试 prompt"},
         },
     }
@@ -323,7 +324,7 @@ def test_inspector_emits_step_logs_on_success(
             result = inspector._inspect_point_locked(
                 point=point,
                 point_id=point["record_id"],
-                point_name=point["fields"]["巡检点位"],
+                point_name=point["fields"]["摄像头名称"],
                 fields=point["fields"],
                 rules=rules,
             )
@@ -362,16 +363,17 @@ def test_inspector_point_log_attached_to_result(
     point = {
         "record_id": "P-200",
         "fields": {
-            "巡检点位": "P2",
+            "摄像头名称": "P2",
             "开始时间": "00:00",
             "工作时长": "24",
             "录制类型": "截图",
             "状态": "有效",
-            "巡检规则": [{"record_id": "rec_rule_1"}],
-            "巡检单位": [{"record_id": "rec_unit_1"}],
+            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
+            "标准地块": "测试地块",
+            "子地块": "",
         },
     }
-    rules = {"rec_rule_1": {"record_id": "rec_rule_1", "fields": {"Prompts": "p"}}}
+    rules = {"20260624003": {"record_id": "20260624003", "fields": {"Prompts": "p"}}}
     with patch("src.inspector.get_latest_record_for_point_rule", return_value=None):
         result = inspector._inspect_point_locked(
             point=point, point_id="P-200", point_name="P2",
@@ -411,16 +413,17 @@ def test_inspector_accumulate_step_stats(
     point = {
         "record_id": "P-300",
         "fields": {
-            "巡检点位": "P3",
+            "摄像头名称": "P3",
             "开始时间": "00:00",
             "工作时长": "24",
             "录制类型": "截图",
             "状态": "有效",
-            "巡检规则": [{"record_id": "rec_rule_1"}],
-            "巡检单位": [{"record_id": "rec_unit_1"}],
+            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
+            "标准地块": "测试地块",
+            "子地块": "",
         },
     }
-    rules = {"rec_rule_1": {"record_id": "rec_rule_1", "fields": {"Prompts": "p"}}}
+    rules = {"20260624003": {"record_id": "20260624003", "fields": {"Prompts": "p"}}}
     with patch("src.inspector.get_latest_record_for_point_rule", return_value=None):
         result = inspector._inspect_point_locked(
             point=point, point_id="P-300", point_name="P3",
