@@ -24,6 +24,7 @@ _TIMEOUT = 10
 
 # 「模型配置」表字段名（与 src/feishu_constants.py 的 F_MODEL_* 保持一致）
 F_PLOT = "标准地块"
+F_SUBPLOT = "子地块"   # v2.7
 F_STATUS = "状态"
 F_TYPE = "厂商"
 F_BASE_URL = "接口地址"
@@ -38,9 +39,15 @@ class FeishuLookupError(Exception):
 
 @dataclass(frozen=True)
 class PlotConfig:
-    """一个地块在「模型配置」表里的状态"""
+    """模型配置表里的一行 = 一个 (标准地块, 子地块) 组合
+
+    v2.7: 表的粒度就是二元组 —— 现场数据里**每一行的子地块都是填了的**，
+    没拆子地块的地块也会把地块名重复填一遍（如 俊发城茉莉苑/俊发城茉莉苑）。
+    所以"一个地块一行"的旧假设不成立，一个 name 会对应多个 PlotConfig。
+    """
 
     name: str
+    sub_plot: str = ""          # v2.7 子地块；与 name 一起构成本机身份
     exists: bool = False        # 表里有这一行
     active: bool = True         # 状态字段不是「无效」
     has_model: bool = False     # 厂商/接口地址/模型版本/API KEY 齐全
@@ -52,6 +59,7 @@ class PlotConfig:
     def ready(self) -> bool:
         """装机后服务能否正常起来"""
         return self.exists and self.active and self.has_model
+
 
     def describe(self) -> str:
         """给安装界面看的一句话"""
@@ -127,6 +135,38 @@ def _key_count(raw: str) -> int:
     return len([k for k in re.split(r"[,，;；\r\n]+", raw or "") if k.strip()])
 
 
+def _field_options(items: list[dict], field_name: str) -> list[str]:
+    """从 /fields 返回里取某个单选字段的全部选项名（去空白、丢空值）"""
+    for f in items:
+        if f.get("field_name") == field_name:
+            out: list[str] = []
+            for opt in (f.get("property") or {}).get("options") or []:
+                name = str(opt.get("name", "")).strip()
+                if name:
+                    out.append(name)
+            return out
+    return []
+
+
+def fetch_sub_plots(
+    app_id: str, app_secret: str, app_token: str, points_table_id: str,
+) -> list[str]:
+    """拉**点位表**「子地块」单选的全部选项（v2.7）
+
+    读点位表而不是模型配置表：子地块是点位的属性，点位表才是权威名单。
+    返回值不含空选项 —— 「无子地块」在 UI 上是固定的第一项，不从表里来。
+
+    :raises FeishuLookupError: 失败 —— 调用方应降级为可编辑文本框
+    """
+    token = get_token(app_id, app_secret)
+    fields = _get_json(
+        f"{_BASE}/bitable/v1/apps/{app_token}/tables/{points_table_id}"
+        f"/fields?page_size=100",
+        token,
+    ).get("items", [])
+    return _field_options(fields, F_SUBPLOT)
+
+
 def fetch_plots(
     app_id: str, app_secret: str, app_token: str, table_id: str,
 ) -> list[PlotConfig]:
@@ -145,19 +185,15 @@ def fetch_plots(
         f"{_BASE}/bitable/v1/apps/{app_token}/tables/{table_id}/fields?page_size=100",
         token,
     ).get("items", [])
-    options: list[str] = []
-    for f in fields:
-        if f.get("field_name") == F_PLOT:
-            for opt in (f.get("property") or {}).get("options") or []:
-                name = str(opt.get("name", "")).strip()
-                if name:
-                    options.append(name)
-            break
+    options = _field_options(fields, F_PLOT)
+    option_set = set(options)
     if not options:
         raise FeishuLookupError(f"字段「{F_PLOT}」没有可选项，请检查表结构")
 
-    # 2) 记录 → 每个地块的配置状态
-    rows: dict[str, dict] = {}
+    # 2) 记录 → 每个 (标准地块, 子地块) 的配置状态
+    #    v2.7: 键是二元组而不是地块名 —— 一个地块可能有多行
+    #    （逸天峰2、3地块 拆成 2 地块 / 3 地块两行）。
+    rows: dict[tuple[str, str], dict] = {}
     page_token = ""
     while True:
         url = (f"{_BASE}/bitable/v1/apps/{app_token}/tables/{table_id}"
@@ -169,7 +205,7 @@ def fetch_plots(
             f = rec.get("fields", {})
             name = _cell(f, F_PLOT)
             if name:
-                rows[name] = f
+                rows[(name, _cell(f, F_SUBPLOT))] = f
         if not data.get("has_more"):
             break
         page_token = data.get("page_token", "")
@@ -177,11 +213,13 @@ def fetch_plots(
             break
 
     result: list[PlotConfig] = []
-    for name in options:
-        f = rows.get(name)
-        if f is None:
-            result.append(PlotConfig(name=name, exists=False))
+    seen_plots = set()
+    for (name, sub), f in rows.items():
+        # 单选选项才是权威名单：记录里出现但选项里没有的地块，
+        # 多半是改名/手误留下的脏行，不该出现在安装界面上让人选中。
+        if name not in option_set:
             continue
+        seen_plots.add(name)
         provider = _cell(f, F_TYPE)
         base_url = _cell(f, F_BASE_URL)
         model = _cell(f, F_MODEL)
@@ -189,6 +227,7 @@ def fetch_plots(
         status = _cell(f, F_STATUS) or STATUS_ACTIVE
         result.append(PlotConfig(
             name=name,
+            sub_plot=sub,
             exists=True,
             active=(status == STATUS_ACTIVE),
             has_model=bool(provider and base_url and model and keys),
@@ -196,4 +235,10 @@ def fetch_plots(
             model=model,
             key_count=keys,
         ))
+    # 单选选项里有、但一行记录都没有的地块：照样列出来，让安装界面能提示
+    # 「需先在飞书补建这一行」，而不是让人以为这个地块不存在。
+    for name in options:
+        if name not in seen_plots:
+            result.append(PlotConfig(name=name, exists=False))
+    result.sort(key=lambda p: (p.name, p.sub_plot))
     return result

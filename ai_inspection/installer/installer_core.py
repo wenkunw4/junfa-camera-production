@@ -48,26 +48,38 @@ from cryptography.fernet import Fernet
 
 try:
     from installer_constants import DEFAULT_TABLE_MODELS as _DEFAULT_TABLE_MODELS
+    from installer_constants import DEFAULT_TABLE_RELEASES as _DEFAULT_TABLE_RELEASES
+    from installer_constants import DEFAULT_TABLE_UNITS as _DEFAULT_TABLE_UNITS
+    from installer_constants import DEFAULT_TABLE_POINTS as _DEFAULT_TABLE_POINTS
+    from installer_constants import DEFAULT_TABLE_RULES as _DEFAULT_TABLE_RULES
     from installer_constants import BIZ_PKG_NAMES
     from installer_constants import APP_VERSION as _APP_VERSION
 except ImportError:      # 极端情况下常量模块不可用时不阻断安装，特性自动关闭
     _DEFAULT_TABLE_MODELS = ""
-    _APP_VERSION = "2.6.3"   # 常量模块不可用时的兜底, 与 APP_VERSION 保持一致
+    _DEFAULT_TABLE_RELEASES = ""
+    _DEFAULT_TABLE_UNITS = "tblzcmn03kwGznpY"
+    _DEFAULT_TABLE_POINTS = "tblwHKS6ZNVRgtpo"
+    _DEFAULT_TABLE_RULES = "tblu5NVTkmgm8mE7"
+    _APP_VERSION = "2.7.0"   # 常量模块不可用时的兜底, 与 APP_VERSION 保持一致
     BIZ_PKG_NAMES = ("ai_inspection_business.tar.gz",
                      "ai_inspection_20260701_final_full.tar.gz")
 
 # ── 银柱架构文档定的硬编码值 ─────────────────
 # 飞书基础表 (王大人共享, 不变)
 FEISHU_BASE_APP_TOKEN = "U7BCbPxHeaA9ZLsnXU9cPVSanag"
+# ⚠️ 这里的表 ID 必须与 installer_constants 一致 —— 它们本来是两份独立硬编码，
+# v2.7 换点位表时这份没跟着改，装出来的机器就会指向已废弃的旧表。
 FEISHU_BASE_TABLES = {
-    "units":  "tblzcmn03kwGznpY",
-    "points": "tblAy24TaPvMEoNQ",
-    "rules":  "tblu5NVTkmgm8mE7",
+    "units":  _DEFAULT_TABLE_UNITS,
+    "points": _DEFAULT_TABLE_POINTS,
+    "rules":  _DEFAULT_TABLE_RULES,
     "orders": "tblTZ3tyC1FO9Ly8",
     # v2.6 模型配置表：一个地块一行，程序按 site_name 精确匹配后取厂商/
     # 接口地址/模型版本/API KEY。留空 = 关闭远端配置，回落 config.yaml。
     # 从 installer_constants 取，避免与安装器 UI 用的表 ID 漂移。
     "models": _DEFAULT_TABLE_MODELS,
+    # v2.7 版本发布表。留空 = 自动升级关闭。
+    "releases": _DEFAULT_TABLE_RELEASES,
 }
 
 INSTALLER_VERSION = _APP_VERSION
@@ -342,7 +354,8 @@ class Installer(QObject):
         try:
             self._log(f"=== 开始安装 v{INSTALLER_VERSION} ===")
             self._log(f"安装目录: {self.install_dir}")
-            self._log(f"地块/小区: {self.fields.get('site_name')}")
+            self._log(f"地块/小区: {self.fields.get('site_name')}"
+                      f" / {self.fields.get('sub_plot') or '无子地块'}")
             self._log(f"大模型厂商: {self.fields.get('provider_name')}")
 
             # 准备目录
@@ -763,6 +776,8 @@ class Installer(QObject):
         self._log("Step 4: 写入 config.yaml...")
 
         site = self.fields["site_name"]
+        # v2.7 子地块：UI 上多数地块选"（无 / 不区分）"，落成空串
+        sub_plot = str(self.fields.get("sub_plot") or "").strip()
         biz_token = self.fields["biz_app_token"]
         biz_table = self.fields["biz_table_id"]
         # BUG 37 (王大人 2026-07-10 11:50 拍板): 基础表 4 字段从 UI 读
@@ -791,14 +806,16 @@ class Installer(QObject):
                     "records": biz_table,                      # ③
                     "orders":  FEISHU_BASE_TABLES["orders"],   # 兜底, UI 不收
                     "models":  FEISHU_BASE_TABLES["models"],   # v2.6 兜底, UI 不收
+                    "releases": FEISHU_BASE_TABLES.get("releases", ""),  # v2.7 兜底, UI 不收
                 },
                 "http_timeout_sec": 15,
                 "max_retries": 3,
             },
-            "inspection_unit": f"{site}秩序,{site}环境",       # ①
-            # v2.6: 标准地块名，用于匹配飞书「模型配置」表（须与表里单选值一致）
-            # inspection_unit 带「秩序/环境」专业后缀，不能直接匹配，故单独存
-            "site_name": site,
+            # v2.7 本机身份：(标准地块, 子地块) 二元组，点位表/模型配置表/
+            # 版本发布表三张表统一用它匹配。inspection_unit 那套
+            # f"{site}秩序,{site}环境" 拼接已废弃。
+            "site_name": site,                                  # ①
+            "sub_plot": sub_plot,
             "ai_provider": {
                 "type": ptype,                                  # ⑥
                 "api_key_env": api_key_env,
@@ -853,20 +870,38 @@ class Installer(QObject):
                     content, site, biz_token, biz_table,
                     base_token, table_units, table_points, table_rules,
                     ptype, base_url, model, api_key_env,
-                    self.install_dir,
+                    self.install_dir, sub_plot,
                 )
                 cfg_path.write_text(content, encoding="utf-8")
                 self._log(f"  使用业务包 config.yaml 模板 (UTF-8) + patch 11 字段")
             except Exception as e:
+                # 模板 patch 失败（含字段没写进去的 InstallerError）**有意**
+                # 回落到从零重写：目标是产出一份正确的 config.yaml，
+                # 模板只是省事的捷径，捷径断了就走原路，不该让装机失败。
                 self._log(f"  ⚠️ 业务包 config.yaml 模板读失败: {e}, 改用 installer 字段重写")
-                _write_config_fresh(self, cfg_path, site, biz_token, biz_table,
-                                    base_token, table_units, table_points, table_rules,
-                                    ptype, base_url, model, api_key_env)
+                try:
+                    _write_config_fresh(self, cfg_path, site, biz_token, biz_table,
+                                        base_token, table_units, table_points, table_rules,
+                                        ptype, base_url, model, api_key_env, sub_plot)
+                except OSError as e2:
+                    raise InstallerError("Step 4", f"写 {cfg_path} 失败: {e2}") from e2
         else:
             self._log(f"  业务包无 config.yaml 模板, 用 installer 字段重写")
-            _write_config_fresh(self, cfg_path, site, biz_token, biz_table,
-                                base_token, table_units, table_points, table_rules,
-                                ptype, base_url, model, api_key_env)
+            try:
+                _write_config_fresh(self, cfg_path, site, biz_token, biz_table,
+                                    base_token, table_units, table_points, table_rules,
+                                    ptype, base_url, model, api_key_env, sub_plot)
+            except OSError as e:
+                # 写不进去（目标盘只读 / 被杀软锁 / 路径不存在）是装机最常见的
+                # 硬故障之一。裸抛 PermissionError 会绕过 InstallerError 那套
+                # "第几步 + 日志路径" 的报错契约，现场只看到一句英文异常。
+                raise InstallerError("Step 4", f"写 {cfg_path} 失败: {e}") from e
+
+        # 落盘校验：写不成 config.yaml 是装机最常见的硬故障之一
+        # （目标盘只读、被杀软锁、路径不存在）。不确认一下，Step 4 会"成功"
+        # 返回，然后 Step 8 起服务时才炸，现场根本对不上因果。
+        if not cfg_path.exists():
+            raise InstallerError("Step 4", f"config.yaml 没能写到 {cfg_path}")
 
         self._log(f"✅ Step 4 完成: {cfg_path}")
 
@@ -1324,7 +1359,7 @@ def _set_scalar(content: str, key: str, value: str, *, indented: bool = True) ->
 def _patch_config_template(content: str, site: str, biz_token: str, biz_table: str,
                           base_token: str, table_units: str, table_points: str, table_rules: str,
                           ptype: str, base_url: str, model: str, api_key_env: str,
-                          install_dir: Path) -> str:
+                          install_dir: Path, sub_plot: str = "") -> str:
     """用 site / biz_token / biz_table / base_token / table_units / table_points / table_rules
     / ptype / base_url / model / api_key_env
     改业务包 config.yaml 模板 (11 个字段)
@@ -1337,11 +1372,12 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
     另一条 _write_config_fresh 路径早就用了 install_dir, 偏偏平时不走那条。
     """
     import re
-    new_unit = f"{site}秩序,{site}环境"
-    # 王大人 7/6 13:36 拍板: regex 改 ^[ \t]* 允许前导空格 (旧版 ^ 匹不到 '  biz_app_token:')
+    # v2.7: inspection_unit 整个废弃 —— 身份改成 site_name + sub_plot 两个字段。
+    # 老模板里可能还留着这一行，整行删掉，免得升级后 config.yaml 里挂着个死键
+    # 让人以为还在起作用。
     content = re.sub(
-        r"(^[ \t]*inspection_unit:[ \t]*[\"']?)([^\"'\n]+)([\"']?[ \t]*$)",
-        rf"\g<1>{new_unit}\g<3>",
+        r"^[ \t]*inspection_unit:[^\n]*\n",
+        "",
         content,
         flags=re.MULTILINE,
     )
@@ -1365,25 +1401,9 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
             flags=re.MULTILINE,
         )
 
-    # v2.6: site_name（标准地块）—— 模板里已有则替换，没有则追加在 inspection_unit 之后
-    # WHY 单独一个字段：inspection_unit 带「秩序/环境」后缀，而模型配置表
-    # 的主字段是不带后缀的地块名，必须精确相等才能匹配（前缀匹配不安全：
-    # 「俊发城芙蓉苑」是「俊发城芙蓉苑公寓」的前缀）。
-    if re.search(r"^[ \t]*site_name:", content, flags=re.MULTILINE):
-        content = re.sub(
-            r"(^[ \t]*site_name:[ \t]*[\"']?)([^\"'\n]*)([\"']?[ \t]*$)",
-            rf"\g<1>{site}\g<3>",
-            content,
-            flags=re.MULTILINE,
-        )
-    else:
-        content = re.sub(
-            r"(^[ \t]*inspection_unit:[^\n]*$)",
-            rf'\g<1>\nsite_name: "{site}"',
-            content,
-            count=1,
-            flags=re.MULTILINE,
-        )
+    # v2.7: site_name / sub_plot 统一走下面的 _set_scalar 批量替换。
+    # 原来 site_name 有一段专用 patch，它的 else 分支把新行追加在 inspection_unit
+    # 之后 —— 那个键 v2.7 已经删了，锚点不存在，else 分支必然静默失效。
     content = re.sub(
         r"(^[ \t]*biz_app_token:[ \t]*[\"']?)([^\"'\n]+)([\"']?[ \t]*$)",
         rf"\g<1>{biz_token}\g<3>",
@@ -1434,7 +1454,9 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
     # 直接写 E:\ai_inspection\... 会让整个 config.yaml 解析失败。
     # Windows 认正斜杠, pathlib 也认。
     shot_dir = str(install_dir / "screenshots").replace("\\", "/")
-    fields = [("site_name", site), ("output_dir", shot_dir)]
+    # sub_plot 允许为空串（多数地块没拆子地块），但**这一行必须存在** ——
+    # 缺了它 v2.7 的 check_config 会拦下启动。模板里已经带了 `sub_plot: ""`。
+    fields = [("site_name", site), ("sub_plot", sub_plot), ("output_dir", shot_dir)]
     # models 为空 = 远端配置特性关闭。这种情况不去改模板，免得把模板里
     # 本来正确的表 ID 覆盖成空串，静默把特性关掉。
     if FEISHU_BASE_TABLES.get("models"):
@@ -1449,11 +1471,11 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
             f"config.yaml 模板里这些字段没能写入: {failed}\n"
             f"   业务包模板可能缺少对应的行，请检查 config.yaml。",
         )
-    _verify_patched(content, site, shot_dir)
+    _verify_patched(content, site, shot_dir, sub_plot)
     return content
 
 
-def _verify_patched(content: str, site: str, shot_dir: str = "") -> None:
+def _verify_patched(content: str, site: str, shot_dir: str = "", sub_plot: str = "") -> None:
     """解析 patch 后的 config.yaml，确认关键字段真的写进去了
 
     WHY: patch 全靠正则，任何一条不匹配都是**静默无操作** —— 装出来的
@@ -1468,9 +1490,13 @@ def _verify_patched(content: str, site: str, shot_dir: str = "") -> None:
     problems = []
     if str(d.get("site_name") or "").strip() != site:
         problems.append(f"site_name 期望 {site!r}，实际 {d.get('site_name')!r}")
-    units = str(d.get("inspection_unit") or "")
-    if site not in units:
-        problems.append(f"inspection_unit 不含地块名 {site!r}，实际 {units!r}")
+    # v2.7: inspection_unit 已废弃，改校验 sub_plot。
+    # 值可以是空串，但**键必须在** —— 缺键说明模板是 v2.6 之前的，
+    # 装出来的机器起来会一个点位都拉不到。
+    if "sub_plot" not in d:
+        problems.append("config.yaml 里没有 sub_plot 键（业务包模板太旧？）")
+    elif str(d.get("sub_plot") or "").strip() != sub_plot.strip():
+        problems.append(f"sub_plot 期望 {sub_plot!r}，实际 {d.get('sub_plot')!r}")
     if shot_dir:
         got = str((d.get("screenshot") or {}).get("output_dir") or "")
         if got.replace("\\", "/").rstrip("/") != shot_dir.rstrip("/"):
@@ -1530,7 +1556,7 @@ def _patch_ai_provider(content: str, ptype: str, base_url: str, model: str, api_
 
 def _write_config_fresh(installer_self, cfg_path, site, biz_token, biz_table,
                         base_token, table_units, table_points, table_rules,
-                        ptype, base_url, model, api_key_env):
+                        ptype, base_url, model, api_key_env, sub_plot=""):
     """备用: 用 installer 字段重写 config.yaml (尽量不用)
     BUG 37 (王大人 2026-07-10 11:50 拍板): 基础表 4 字段从 UI 读, 不再硬编码 FEISHU_BASE_*
     """
@@ -1551,8 +1577,8 @@ def _write_config_fresh(installer_self, cfg_path, site, biz_token, biz_table,
             "http_timeout_sec": 15,
             "max_retries": 3,
         },
-        "inspection_unit": f"{site}秩序,{site}环境",
-        "site_name": site,                    # v2.6 匹配模型配置表用
+        "site_name": site,                    # v2.7 标准地块
+        "sub_plot": sub_plot,                 # v2.7 子地块（空 = 无子地块）
         "ai_provider": {
             "type": ptype, "api_key_env": api_key_env, "base_url": base_url, "model": model,
             "qpm_limit": 60, "max_concurrency": 8, "max_retries": 3,
