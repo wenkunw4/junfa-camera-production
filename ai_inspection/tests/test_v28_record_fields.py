@@ -144,11 +144,31 @@ def test_single_builder_no_duplicated_dicts() -> None:
     assert src.count("FIELDS.F_REC_POINT: point_auto") == 1
 
 
-def test_scene_comes_from_point_table() -> None:
-    """场景取点位表的「巡检场景选择」，不是规则表的「场景」"""
+def test_scene_comes_from_scene_class_field() -> None:
+    """⭐ 取的必须是点位表的「摄像头场景分类」（单选，回 '环境类' 这种文字），
+    **不是**「巡检场景选择」—— 后者是查找引用，回的是选项 ID（["optkNZ4KrE"]），
+    写进记录就是一串 optXXXX。两个字段名字像、位置挨着，最容易取错。"""
     src = (Path(__file__).resolve().parent.parent / "src" / "inspector.py").read_text(
         encoding="utf-8")
-    assert "FIELDS.F_POINTS_SCENE_SELECT" in src
+    assert "FIELDS.F_POINTS_SCENE_CLASS" in src
+    assert "FIELDS.F_POINTS_SCENE_SELECT" not in src, "选项 ID 字段不该被读"
+
+
+def test_scene_read_from_real_cell_shapes() -> None:
+    """按真实单元格形状走一遍读取 —— 上一版就是因为测试直接手传
+    scene="环境卫生"、没走读取路径，才没发现取错了字段"""
+    from src.inspector import _cell_text_local
+    assert _cell_text_local("环境类") == "环境类"          # 单选真实形状
+    assert _cell_text_local(None) == ""
+    # 选项 ID 形状：真取到这个说明字段选错了，这里只是记录它长什么样
+    assert _cell_text_local(["optkNZ4KrE"]) == "optkNZ4KrE"
+
+
+def test_pipeline_reads_scene_from_point_fields() -> None:
+    """流水线里 scene 必须从 point 的 fields 取，不是从规则或别处"""
+    src = (Path(__file__).resolve().parent.parent / "src" / "inspector.py").read_text(
+        encoding="utf-8")
+    assert 'point.get("fields", {}).get(FIELDS.F_POINTS_SCENE_CLASS)' in src
 
 
 def test_streak_advances_before_noop_branch() -> None:

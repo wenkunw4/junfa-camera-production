@@ -70,9 +70,15 @@ class FieldNames:
     # v2.7 新增：点位判定为无效时写入，让运维在飞书上直接看到坏在哪
     F_POINTS_ERR_LOG = "报错日志"
     F_POINTS_LAST_CHECK = "最后检测时间"
-    # v2.7 参考字段（代码不读，登记在此以免与规则表同名字段混淆）
-    F_POINTS_CAM_CLASS = "摄像头位置分类"   # 与规则表 F_RULES_CAM_CLASS 同名同义
-    F_POINTS_SCENE_SELECT = "巡检场景选择"  # 与规则表 F_RULES_SCENE 同义
+    #: v2.8 摄像头场景分类（单选：环境类/秩序类/监控室类/门岗类）。
+    #: 原名「摄像头位置分类」、选项是 公区/停车场，v2.8 前后被改名并换了选项集，
+    #: field_id 没变（fldcdCT4m0）—— 光看 id 看不出来，只能按字段名取。
+    #: 这个值原样回填业务记录表的同名字段。
+    F_POINTS_SCENE_CLASS = "摄像头场景分类"
+    #: ⚠️ 「巡检场景选择」是查找引用，回的是**选项 ID**（["optkNZ4KrE"]）而不是
+    #: 文字，直接往记录里写会写进一串 optXXXX。要人读的场景一律用
+    #: F_POINTS_SCENE_CLASS，别用这个。
+    F_POINTS_SCENE_SELECT = "巡检场景选择"
     F_POINTS_CAM_VENDOR = "摄像头厂家"
     F_POINTS_CAM_IP = "摄像头ip"
     F_POINTS_CAM_CHANNEL = "摄像头通道"

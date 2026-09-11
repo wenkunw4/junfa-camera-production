@@ -811,7 +811,7 @@ class Inspector:
         # v2.3 任务 4：计算总耗时（亳秒）并传递给 _execute_action
         duration_ms = int((time.monotonic() - t0) * 1000)
         # v2.8: 同流水线路径 —— 场景取自点位表，计数在写之前推进
-        scene = _cell_text_local(fields.get(FIELDS.F_POINTS_SCENE_SELECT))
+        scene = _cell_text_local(fields.get(FIELDS.F_POINTS_SCENE_CLASS))
         streak = self._alarm_streak.update(point_id, ai_result.status)
         try:
             wrote = self._execute_action(
@@ -1215,7 +1215,7 @@ class Inspector:
                     # 是不写记录的，但"恢复正常"这件事照样得让计数归零 ——
                     # 计数跟的是现实，不是写没写。
                     scene = _cell_text_local(
-                        point.get("fields", {}).get(FIELDS.F_POINTS_SCENE_SELECT),
+                        point.get("fields", {}).get(FIELDS.F_POINTS_SCENE_CLASS),
                     )
                     streak = self._alarm_streak.update(point_id, ai_result.status)
 
