@@ -12,7 +12,7 @@
 
 关键顺序（不能改）：
     铺新目录 → 拷配置 → check_config 静态闸门 → --self-check 动态闸门
-    → 停老服务 → 注册并启动新服务 → 验证 RUNNING + 版本日志 → 移除老服务
+    → 停老服务 → 注册并启动新服务 → 验证 RUNNING + 持续调度心跳 → 移除老服务
 
 其中两道闸门都在**停老服务之前**跑完：这样绝大多数失败情形下，
 老服务根本没被碰过，连回滚都不需要。
@@ -66,7 +66,19 @@ _NEVER_CARRY = ("logs", "screenshots", "updates", "backup", "ffmpeg")
 
 STOP_TIMEOUT_SEC = 60
 START_TIMEOUT_SEC = 20
-LOG_WAIT_SEC = 60
+# 首轮截图/AI 分析在调度器启动前执行，较多点位可能需要数分钟。
+HEALTH_WAIT_SEC = 1800
+# 连续稳定 60s 才算活：能挡住调度器跑起来后很快又崩的重启循环；
+# 更慢的循环（跑一分钟以上才崩）这道检查挡不住，靠 NSSM 自动重启兜底。
+HEALTH_STABLE_SEC = 60
+# 心跳 5s 一次、专用执行器、misfire 宽限 5s → 正常最迟 10s 刷新一次；
+# 宽限外的那一拍会被丢弃而不是补跑，20s 允许连丢两拍，死进程的文件只会越来越旧、照样判死
+HEALTH_MAX_AGE_SEC = 20
+# started_at 与 not_before 分别取自服务进程和更新器的墙钟，容忍时钟回拨
+HEALTH_CLOCK_SKEW_SEC = 300
+# 读心跳文件偶尔会和服务的原子替换撞车（Windows 共享冲突），
+# 单次失败按漏采处理，连续超过这个次数才重新累计稳定时间
+HEALTH_READ_MISS_LIMIT = 3
 
 _log_path: Path | None = None
 
@@ -92,12 +104,19 @@ def service_name_for(version: str) -> str:
     return "AiInspection_" + re.sub(r"[^0-9A-Za-z]", "_", version)
 
 
-def run(cmd: list[str], timeout: int = 120) -> subprocess.CompletedProcess:
+def run(cmd: list[str], timeout: int = 120, *, cwd: Path | None = None) -> subprocess.CompletedProcess:
     log(f"  $ {' '.join(str(c) for c in cmd)}")
     return subprocess.run(
         [str(c) for c in cmd], capture_output=True, text=True,
-        timeout=timeout, check=False,
+        timeout=timeout, check=False, cwd=str(cwd) if cwd is not None else None,
     )
+
+
+def checked_run(cmd: list[str], timeout: int = 120) -> None:
+    """服务控制命令的非零退出码与超时都必须进入回滚。"""
+    proc = run(cmd, timeout=timeout)
+    if proc.returncode != 0:
+        raise RuntimeError(f"命令失败（exit={proc.returncode}）: {' '.join(str(c) for c in cmd)}")
 
 
 def find_nssm(install_dir: Path) -> Path | None:
@@ -141,41 +160,69 @@ def existing_service(nssm: Path) -> str | None:
     return names[0] if names else None
 
 
-def wait_version_line(app_log: Path, version: str, timeout: int) -> bool:
-    """等新服务在自己的 app.log 里打出「启动 v<版本>」
+def wait_service_healthy(
+    health_path: Path, version: str, service: str, not_before: float,
+    timeout: int = HEALTH_WAIT_SEC,
+) -> bool:
+    """验证本次启动、精确版本、RUNNING，以及同一进程持续更新的调度心跳。
 
-    只看 sc query 判不出崩溃重启循环：NSSM 配了 AppExit Default Restart +
-    5 秒延迟，一个起来就崩的服务会一直显示 RUNNING。必须看它真的把
-    启动日志写出来了（main.py 里那行是专门为这道验证加的）。
+    自检不写此文件；启动前清除旧文件，started_at 不得早于本次启动请求
+    （容忍 HEALTH_CLOCK_SKEW_SEC 的时钟回拨）。进程重启（run_id/pid 变化）
+    或心跳过期会重新累计稳定时间，不接受一行静态就绪标记；
+    单次读文件失败按漏采一次处理，连续超过 HEALTH_READ_MISS_LIMIT 才重新累计。
     """
-    needle = f"启动 v{version}"
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    identity = None
+    first_heartbeat = 0.0
+    misses = 0
+    while time.monotonic() < deadline:
         try:
-            if needle in app_log.read_text(encoding="utf-8", errors="replace"):
+            data = json.loads(health_path.read_text(encoding="utf-8"))
+            started = float(data["started_at"])
+            heartbeat = float(data["heartbeat_at"])
+            current = (str(data["run_id"]), int(data["pid"]), started)
+            valid = (
+                data["version"] == version and current[0] and current[1] > 0
+                and not_before - HEALTH_CLOCK_SKEW_SEC <= started <= heartbeat
+                and 0 <= time.time() - heartbeat <= HEALTH_MAX_AGE_SEC
+                and sc_state(service) == "RUNNING"
+            )
+            misses = 0
+            if not valid:
+                identity = None
+            elif current != identity:
+                identity, first_heartbeat = current, heartbeat
+            elif heartbeat - first_heartbeat >= HEALTH_STABLE_SEC:
                 return True
-        except OSError:
-            pass
-        time.sleep(3)
+        except (OSError, ValueError, TypeError, KeyError):
+            misses += 1
+            if misses > HEALTH_READ_MISS_LIMIT:
+                identity = None
+        time.sleep(2)
     return False
 
 
 def write_result(new_dir: Path, version: str, old_version: str,
-                 record_id: str, ok: bool, reason: str = "") -> None:
-    """结果落到**新目录**的 updates/<ver>/result.json
+                 record_id: str, ok: bool, reason: str = "",
+                 mirror: Path | None = None) -> None:
+    """结果落到 updates/<ver>/result.json，由**起来的那个服务**读它并回写飞书
 
-    新版本启动时会读它并回写飞书 —— 更新器自己够不到飞书（它正在替换的
-    就是 src 树，解 .env 的凭证链在它手上是断的）。
+    更新器自己够不到飞书（它正在替换的就是 src 树，解 .env 的凭证链在它
+    手上是断的）。成功时起来的是新服务，写新目录就够；失败/回滚后起来的
+    是老服务，必须再镜像一份到老目录，否则失败结果永远没人回写。
     """
-    try:
-        d = new_dir / "updates" / version
-        d.mkdir(parents=True, exist_ok=True)
-        (d / "result.json").write_text(json.dumps({
-            "version": version, "from": old_version, "record_id": record_id,
-            "ok": ok, "reason": reason, "at": time.time(),
-        }, ensure_ascii=False), encoding="utf-8")
-    except OSError as e:
-        log(f"  ⚠️ 写 result.json 失败: {e}")
+    for base in (new_dir, mirror):
+        if base is None:
+            continue
+        try:
+            d = base / "updates" / version
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "result.json").write_text(json.dumps({
+                "version": version, "from": old_version, "record_id": record_id,
+                "ok": ok, "reason": reason, "at": time.time(),
+            }, ensure_ascii=False), encoding="utf-8")
+        except OSError as e:
+            log(f"  ⚠️ 写 result.json 失败 ({base}): {e}")
 
 
 def block_version(*dirs: Path, version: str, reason: str) -> None:
@@ -249,6 +296,14 @@ def main() -> int:
         return 1
     old_svc = existing_service(nssm)
     log(f"  老服务: {old_svc or '（未注册）'}")
+    if old_svc == new_svc:
+        # 目标版本的服务名已经注册（上次回滚 remove 失败后人工清了 BLOCKED 重推等）。
+        # 这不是升级而是同版本原地重装：回滚里 remove 新服务会把这个唯一的服务删掉。
+        reason = f"服务 {new_svc} 已存在，同版本原地重装不在自动升级范围内，需人工处理"
+        log(f"❌ {reason}（现有服务未受影响）")
+        block_version(old_dir, version=version, reason=reason)
+        write_result(old_dir, version, old_version, record_id, False, reason)
+        return 1
 
     # ── 1) 铺新目录 ────────────────────────────────────────
     try:
@@ -306,79 +361,137 @@ def main() -> int:
         log("  ⚠️ 新目录没有 python/，回落用当前解释器 —— 新装目录将依赖旧目录，勿删旧目录")
         python_exe = Path(sys.executable)
 
-    # ── 3) 静态闸门：check_config ──────────────────────────
-    log("[3/7] 静态闸门 check_config.py…")
-    proc = run([python_exe, new_dir / "deploy" / "check_config.py"], timeout=120)
-    log((proc.stdout or "") + (proc.stderr or ""))
-    if proc.returncode != 0:
-        log("❌ 配置校验没过，中止（老服务未受影响）")
-        block_version(old_dir, new_dir, version=version, reason="check_config 失败")
-        write_result(new_dir, version, old_version, record_id, False, "check_config 失败")
+    set_env_py = new_dir / "deploy" / "set_env.py"
+    entry = set_env_py if set_env_py.exists() else (new_dir / "main.py")
+    config_args = ["--config", str(new_dir / "config.yaml")]
+
+    # 两道闸门使用新目录；自检走与服务相同的凭证加载入口。
+    # 更新器工作目录是旧目录的 updates/<版本>，不能依赖其相对路径。
+    try:
+        for step, (label, cmd, timeout) in enumerate((
+            ("check_config", [python_exe, new_dir / "deploy" / "check_config.py"], 120),
+            ("self-check", [python_exe, entry, "--self-check", *config_args], 300),
+        ), start=3):
+            log(f"[{step}/7] 配置闸门 {label}…")
+            proc = run(cmd, timeout=timeout, cwd=new_dir)
+            log((proc.stdout or "") + (proc.stderr or ""))
+            if proc.returncode != 0:
+                raise RuntimeError(f"{label} 失败（exit={proc.returncode}）")
+    except Exception as e:
+        reason = f"配置闸门失败: {e}"
+        log(f"❌ {reason}（老服务未受影响）")
+        block_version(old_dir, new_dir, version=version, reason=reason)
+        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir)
         return 1
 
-    # ── 4) 动态闸门：--self-check ──────────────────────────
-    log("[4/7] 动态闸门 main.py --self-check…")
-    proc = run([python_exe, new_dir / "main.py", "--self-check"], timeout=300)
-    log((proc.stdout or "") + (proc.stderr or ""))
-    if proc.returncode != 0:
-        log("❌ 自检没过（新版本读不到这台机器该有的点位），中止（老服务未受影响）")
-        block_version(old_dir, new_dir, version=version, reason="self-check 失败")
-        write_result(new_dir, version, old_version, record_id, False, "self-check 失败")
-        return 1
+    new_install_attempted = False
+    new_start_attempted = False
 
-    # ── 5) 停老服务 ────────────────────────────────────────
-    # 到这里两道闸门都过了，才第一次去碰运行中的服务。
-    if old_svc:
-        log(f"[5/7] 停老服务 {old_svc}…")
-        run([nssm, "stop", old_svc], timeout=90)
-        if not wait_state(old_svc, "STOPPED", STOP_TIMEOUT_SEC):
-            log(f"❌ {STOP_TIMEOUT_SEC}s 内没停下来，中止（不动任何东西）")
-            block_version(old_dir, new_dir, version=version, reason="老服务停不下来")
-            write_result(new_dir, version, old_version, record_id, False, "老服务停不下来")
-            return 1
-    else:
-        log("[5/7] 没有在跑的老服务，跳过")
+    def best_effort(cmd, timeout=90) -> bool:
+        try:
+            checked_run(cmd, timeout=timeout)
+            return True
+        except Exception as e:
+            log(f"回滚步骤失败，继续处理后续步骤: {e}")
+            return False
+
+    def disable_new_autostart() -> bool:
+        """不管新服务最后停没停下来，都不能让它下次开机和旧服务一起起来重复巡检。"""
+        return best_effort([nssm, "set", new_svc, "Start", "SERVICE_DISABLED"], timeout=60)
+
+    def wait_during_rollback(service: str, state: str, timeout: int) -> bool:
+        try:
+            return wait_state(service, state, timeout)
+        except Exception as e:
+            log(f"回滚状态确认失败 {service}/{state}: {e}")
+            return False
 
     def rollback(reason: str) -> int:
         log(f"↩️ 回滚: {reason}")
-        run([nssm, "stop", new_svc], timeout=90)
-        run([nssm, "remove", new_svc, "confirm"], timeout=60)
-        if old_svc:
-            run([nssm, "start", old_svc], timeout=90)
-            if wait_state(old_svc, "RUNNING", START_TIMEOUT_SEC):
-                log(f"✅ 老服务 {old_svc} 已恢复运行")
-            else:
-                log(f"🔥 老服务 {old_svc} 没能起回来 —— 需要人工介入，现场保留不动")
+        # 清理命令失败不能跳过旧服务恢复。但如果新服务可能仍在运行，
+        # 先用 sc 再停一次并确认，避免新旧服务同时向飞书写重复记录。
+        stopped = not new_start_attempted
+        if new_start_attempted:
+            best_effort([nssm, "stop", new_svc])
+            stopped = wait_during_rollback(new_svc, "STOPPED", STOP_TIMEOUT_SEC)
+            if not stopped:
+                best_effort(["sc", "stop", new_svc])
+                stopped = wait_during_rollback(new_svc, "STOPPED", STOP_TIMEOUT_SEC)
+        if stopped:
+            if new_install_attempted and new_svc != old_svc:
+                # 先关自启动再 remove：remove 失败时也不能留下一个开机会自己起来的服务
+                disabled = disable_new_autostart()
+                try:
+                    checked_run([nssm, "remove", new_svc, "confirm"], timeout=60)
+                except Exception as e:
+                    hint = ("已禁用自启动，不会开机拉起" if disabled
+                            else "自启动也没关掉，开机会和旧服务一起起来，重启前务必手工处理")
+                    log(f"🔥 新服务 {new_svc} 移除失败（{hint}），需人工清理: {e}")
+                    if not disabled:
+                        # 要进 reason：远端看的是飞书记录，不是这台机器的 update.log
+                        reason += "（新服务自启动未能关闭，重启前务必手工处理）"
+            if old_svc:
+                best_effort([nssm, "start", old_svc])
+                if wait_during_rollback(old_svc, "RUNNING", START_TIMEOUT_SEC):
+                    log(f"✅ 老服务 {old_svc} 已恢复运行")
+                else:
+                    log(f"🔥 老服务 {old_svc} 没能起回来，需要人工介入")
+        else:
+            # 新服务可能还在跑、旧服务已停：操作员多半会重启机器，此时两边都是自启动
+            # 就会一起起来。至少把新服务的自启动关掉，让重启后只剩旧服务。
+            disabled = new_install_attempted and disable_new_autostart()
+            reason += "；无法确认新服务已停止，为避免重复巡检未启动旧服务，需要人工介入"
+            if new_install_attempted and not disabled:
+                reason += "（新服务自启动未能关闭，重启前务必手工处理）"
+            log(f"🔥 {reason}")
         block_version(old_dir, new_dir, version=version, reason=reason)
-        write_result(new_dir, version, old_version, record_id, False, reason)
+        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir)
         return 1
 
-    # ── 6) 注册并启动新服务 ────────────────────────────────
-    log(f"[6/7] 注册并启动新服务 {new_svc}…")
-    set_env_py = new_dir / "deploy" / "set_env.py"
-    entry = set_env_py if set_env_py.exists() else (new_dir / "main.py")
-    run([nssm, "install", new_svc, python_exe, entry, "--as-service"], timeout=60)
-    run([nssm, "set", new_svc, "AppDirectory", new_dir], timeout=60)
-    run([nssm, "set", new_svc, "Start", "SERVICE_AUTO_START"], timeout=60)
-    run([nssm, "set", new_svc, "AppStdout", new_dir / "logs" / "service.out.log"], timeout=60)
-    run([nssm, "set", new_svc, "AppStderr", new_dir / "logs" / "service.err.log"], timeout=60)
-    run([nssm, "set", new_svc, "AppExit", "Default", "Restart"], timeout=60)
-    run([nssm, "set", new_svc, "AppRestartDelay", "5000"], timeout=60)
-    run([nssm, "set", new_svc, "DisplayName", f"摄像头智能巡检 v{version}"], timeout=60)
-    run([nssm, "start", new_svc], timeout=90)
+    # 从第一次停服尝试起，到健康检查通过为止，统一捕获异常回滚。
+    try:
+        if old_svc:
+            log(f"[5/7] 停老服务 {old_svc}…")
+            # 老服务本来就停着时 nssm stop 会返回非零，以最终状态为准；超时仍会抛出进回滚
+            proc = run([nssm, "stop", old_svc], timeout=90)
+            if proc.returncode != 0:
+                log(f"  nssm stop 退出码 {proc.returncode}，以 sc 状态为准")
+            if not wait_state(old_svc, "STOPPED", STOP_TIMEOUT_SEC):
+                raise RuntimeError("老服务停不下来")
 
-    if not wait_state(new_svc, "RUNNING", START_TIMEOUT_SEC):
-        return rollback("新服务起不来")
-    if not wait_version_line(new_dir / "logs" / "app.log", version, LOG_WAIT_SEC):
-        # RUNNING 但日志里没有启动行 = 崩溃重启循环
-        return rollback(f"新服务 {LOG_WAIT_SEC}s 内没打出「启动 v{version}」，疑似崩溃重启")
+        log(f"[6/7] 注册并启动新服务 {new_svc}…")
+        new_install_attempted = True
+        checked_run([nssm, "install", new_svc, python_exe, entry, "--as-service", *config_args], timeout=60)
+        for setting in (
+            ["AppDirectory", new_dir],
+            ["Start", "SERVICE_AUTO_START"],
+            ["AppStdout", new_dir / "logs" / "service.out.log"],
+            ["AppStderr", new_dir / "logs" / "service.err.log"],
+            ["AppExit", "Default", "Restart"],
+            ["AppRestartDelay", "5000"],
+            ["DisplayName", f"摄像头智能巡检 v{version}"],
+        ):
+            checked_run([nssm, "set", new_svc, *setting], timeout=60)
+        health_path = new_dir / "logs" / "service_health.json"
+        health_path.unlink(missing_ok=True)
+        not_before = time.time()
+        new_start_attempted = True
+        checked_run([nssm, "start", new_svc], timeout=90)
+        if not wait_state(new_svc, "RUNNING", START_TIMEOUT_SEC):
+            raise RuntimeError("新服务起不来")
+        if not wait_service_healthy(health_path, version, new_svc, not_before):
+            raise RuntimeError(f"新服务 {HEALTH_WAIT_SEC}s 内未通过持续调度心跳检查")
+    except Exception as e:
+        return rollback(f"升级切换失败: {e}")
 
-    # ── 7) 移除老服务 ──────────────────────────────────────
+    # 健康检查通过后，新服务已接管。旧服务清理失败保留新服务运行，
+    # 不再执行回滚（旧服务删除命令可能已实际生效）。
     if old_svc and old_svc != new_svc:
         log(f"[7/7] 新版本已验证通过，移除老服务 {old_svc}…")
-        run([nssm, "remove", old_svc, "confirm"], timeout=60)
-    else:
-        log("[7/7] 无需移除老服务")
+        try:
+            checked_run([nssm, "remove", old_svc, "confirm"], timeout=60)
+        except Exception as e:
+            log(f"⚠️ 新服务已正常接管，旧服务移除失败，请人工清理: {e}")
     # 老目录**保留不删**：出问题时它是唯一的取证和回滚材料，
     # 磁盘占用由下一次升级去清理更早的那一份。
     try:

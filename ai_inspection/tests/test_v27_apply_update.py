@@ -115,27 +115,6 @@ def test_write_result_carries_failure_reason(tmp_path: Path) -> None:
     assert data["reason"] == "self-check 失败"
 
 
-# ─── 崩溃重启循环的识别 ────────────────────────────────────
-
-def test_wait_version_line_detects_startup(tmp_path: Path) -> None:
-    log = tmp_path / "app.log"
-    log.write_text("2026-09-10 10:00:00 INFO 启动 v2.7.1 | 配置: config.yaml\n",
-                   encoding="utf-8")
-    assert au.wait_version_line(log, "2.7.1", timeout=1) is True
-
-
-def test_wait_version_line_rejects_wrong_version(tmp_path: Path) -> None:
-    """只看 sc query 判不出崩溃重启循环 —— NSSM 配了 AppExit Restart，
-    一个起来就崩的服务会一直显示 RUNNING。"""
-    log = tmp_path / "app.log"
-    log.write_text("启动 v2.7.0\n", encoding="utf-8")
-    assert au.wait_version_line(log, "2.7.1", timeout=1) is False
-
-
-def test_wait_version_line_handles_missing_log(tmp_path: Path) -> None:
-    assert au.wait_version_line(tmp_path / "nope.log", "2.7.1", timeout=1) is False
-
-
 # ─── 闸门顺序：失败时老服务不能被碰 ─────────────────────────
 
 def _stage(tmp_path: Path) -> tuple[Path, Path]:
@@ -161,7 +140,7 @@ def _stage(tmp_path: Path) -> tuple[Path, Path]:
 
 def _run_main(old: Path, run_results: dict) -> int:
     """跑 apply_update.main()，用 run_results 决定每条命令的 returncode"""
-    def fake_run(cmd, timeout=120):
+    def fake_run(cmd, timeout=120, *, cwd=None):
         text = " ".join(str(c) for c in cmd)
         for needle, rc in run_results.items():
             if needle in text:
@@ -173,7 +152,7 @@ def _run_main(old: Path, run_results: dict) -> int:
             patch.object(au, "run", side_effect=fake_run) as run_mock, \
             patch.object(au, "sc_state", return_value="RUNNING"), \
             patch.object(au, "wait_state", return_value=True), \
-            patch.object(au, "wait_version_line", return_value=True):
+            patch.object(au, "wait_service_healthy", return_value=True):
         rc = au.main()
     return rc, run_mock
 

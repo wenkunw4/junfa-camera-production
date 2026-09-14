@@ -8,7 +8,7 @@
 WHY:
   main.py 用 os.environ.get() 直接读, 不读 .env
   installer 写 .env 是 Fernet 加密的 (APP_SECRET / API_KEY), main.py 读不到明文
-  → 需要这个 wrapper: 读 .env → Fernet 解密 → 设到 os.environ → execvp main.py
+  → 需要这个 wrapper: 读 .env → Fernet 解密 → 设到 os.environ → subprocess 跑 main.py
 
 王大人 7/3 18:09 拍板: 不用 execvp, 用 NSSM set 启动
 
@@ -21,7 +21,9 @@ WHY:
   2. 读 .env, 跳过注释, 解析 KEY=VALUE
   3. FEISHU_APP_SECRET / ZHIPU_KEY_1 / 等加密字段: Fernet 解密后 setenv
   4. FEISHU_APP_ID / INSTALL_FERNET_KEY 等明文字段: 直接 setenv
-  5. setenv 完, 调 os.execvp 跑 main.py (替换当前进程, main.py 收到环境变量)
+  5. setenv 完, 用 subprocess.run 在安装目录下跑 main.py 并阻塞等它退出
+     (不用 execvp: 替换进程后 NSSM 会误判 PAUSED)
+  6. 全程只打印键名, 不打印任何凭证值 —— stdout 会被 NSSM 落到 service.out.log
 """
 from __future__ import annotations
 import os
@@ -82,7 +84,7 @@ def main() -> int:
             fernet = Fernet(key_path.read_bytes())
             print(f"[set_env] Fernet 密钥加载成功")
         except Exception as e:
-            print(f"⚠️ Fernet 密钥加载失败: {e}, 加密字段不处理")
+            print(f"⚠️ Fernet 密钥加载失败: {type(e).__name__}, 加密字段不处理")
     else:
         print(f"⚠️ Fernet 密钥不存在: {key_path}, 加密字段不处理")
 
@@ -91,7 +93,7 @@ def main() -> int:
         if key.startswith("INSTALL_") or key.startswith("INSTALLER_"):
             # 明文: 时间戳 / 版本 / Fernet 密钥
             os.environ[key] = value
-            print(f"  [明文] {key} = {value[:30]}...")
+            print(f"  [已加载] {key}")
         elif value.startswith("gAAAAA"):
             # Fernet 加密, 解密后 setenv
             if fernet is None:
@@ -100,13 +102,13 @@ def main() -> int:
             try:
                 decrypted = fernet.decrypt(value.encode()).decode()
                 os.environ[key] = decrypted
-                print(f"  [解密] {key} = {decrypted[:30]}...")
+                print(f"  [已解密] {key}")
             except Exception as e:
-                print(f"  ❌ 解密失败 {key}: {e}")
+                print(f"  ❌ 解密失败 {key}: {type(e).__name__}")
         else:
             # 明文
             os.environ[key] = value
-            print(f"  [明文] {key} = {value[:30]}...")
+            print(f"  [已加载] {key}")
 
     print(f"[set_env] starting main.py with subprocess (not execvp, NSSM-friendly)...")
     # 王大人 2026-07-03 18:39 拍板: 用 subprocess 不替换当前进程
@@ -114,7 +116,11 @@ def main() -> int:
     # subprocess.run 阻塞, 跑 main.py 完后再退出 set_env.py
     # NSSM 看到 set_env.py 持续运行, 不判定 PAUSED
     import subprocess
-    result = subprocess.run([str(python_exe), str(main_py)] + sys.argv[1:])
+    if not python_exe.exists():
+        python_exe = Path(sys.executable)
+    result = subprocess.run(
+        [str(python_exe), str(main_py)] + sys.argv[1:], cwd=str(install_dir),
+    )
     print(f"[set_env] main.py exited with code {result.returncode}")
     return result.returncode
 

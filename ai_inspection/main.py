@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import signal
 import subprocess
@@ -26,6 +27,7 @@ import sys
 import threading
 import time
 import urllib.request
+import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed  # noqa: F401  # 保留供其他模块引用 (inspector._inspect_point_phased 内部用)
 from datetime import datetime, timedelta
@@ -33,6 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from apscheduler.executors.pool import ThreadPoolExecutor as APSThreadPoolExecutor
+from apscheduler.events import EVENT_SCHEDULER_STARTED
 from apscheduler.schedulers.blocking import BlockingScheduler
 
 from src import __version__
@@ -1186,6 +1189,33 @@ def build_per_point_scheduler(
 # ─── 调度模式 ──────────────────────────────────
 
 
+def _write_service_health(path: Path, run_id: str, started_at: float) -> None:
+    """调度器开始运行后发布心跳；自检和一次性巡检不发布。
+
+    更新器检查同一进程连续更新心跳，而非仅凭早期启动日志判断成功。
+    路径固定在本安装目录，不依赖可能指向旧目录的 logging.file。
+    """
+    tmp = path.with_suffix(f".{run_id}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({
+            "version": __version__, "run_id": run_id, "pid": os.getpid(),
+            "started_at": started_at, "heartbeat_at": time.time(),
+        }), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as e:
+        # Windows 上更新器恰好在读时 replace 会报共享冲突，5s 后下一拍会补上
+        log.warning("服务心跳写入失败（下一拍重试）: %s", e)
+
+
+def _clear_service_health(path: Path, run_id: str) -> None:
+    try:
+        if json.loads(path.read_text(encoding="utf-8")).get("run_id") == run_id:
+            path.unlink(missing_ok=True)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
 def run_scheduler(
     inspector: Inspector, notifier: Notifier | None,
     interval_minutes: int,
@@ -1230,6 +1260,20 @@ def run_scheduler(
 
     # 构造 per-point 调度器
     scheduler = build_per_point_scheduler(inspector, points)
+    health_path = _install_dir() / "logs" / "service_health.json"
+    run_id, started_at = uuid.uuid4().hex, time.time()
+    # 心跳走专用单线程执行器 + 5s 宽限：巡检把默认池 50 个 worker 占满时
+    # 心跳不能跟着排队 —— 更新器把超过 15s 没刷新当作不健康。
+    scheduler.add_executor(APSThreadPoolExecutor(max_workers=1), alias="service_health")
+    scheduler.add_job(
+        _write_service_health, "interval", seconds=5, id="service_health",
+        args=[health_path, run_id, started_at], max_instances=1, coalesce=True,
+        executor="service_health", misfire_grace_time=5,
+    )
+    scheduler.add_listener(
+        lambda event: _write_service_health(health_path, run_id, started_at),
+        EVENT_SCHEDULER_STARTED,
+    )
 
     def _shutdown(signum: int, _frame: Any) -> None:
         log.info("收到信号 %d，开始优雅停机...", signum)
@@ -1246,6 +1290,8 @@ def run_scheduler(
         scheduler.start()
     except (KeyboardInterrupt, SystemExit):
         log.info("调度器已停止")
+    finally:
+        _clear_service_health(health_path, run_id)
     return 0
 
 
@@ -1283,9 +1329,7 @@ def main() -> int:
         max_size_mb=cfg.logging.max_size_mb,
         backup_count=cfg.logging.backup_count,
     )
-    # ⭐ 这一行的格式被 deploy/apply_update.py 的升级验证按 "启动 v<版本>" grep,
-    #    改格式前先改那边。只看 sc query 判不出崩溃重启循环 ——
-    #    NSSM 的 AppExit Default Restart 会让崩溃的服务一直显示 RUNNING。
+    # 这是启动尝试日志，不代表服务就绪。升级验证使用调度器的持续心跳。
     log.info("启动 v%s | AI 视频智能巡检系统，配置: %s", __version__, args.config)
     log.info("本机地块: %s / %s", cfg.site() or "（未配置）", cfg.sub_plot or "无子地块")
     log.info("大模型: %s (%s)", cfg.ai_provider.type, cfg.ai_provider.model)

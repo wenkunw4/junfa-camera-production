@@ -170,12 +170,17 @@ def test_no_stale_versions_in_non_python_artifacts(rel: str) -> None:
 
 
 def test_startup_logs_version() -> None:
-    """deploy/apply_update.py 的验证靠 grep 「启动 v<版本>」判断新服务
-    是不是真起来了（只看 sc query 判不出崩溃重启循环）。这行没了升级就瞎了。"""
+    """升级验证靠调度器持续写的 logs/service_health.json 判断新服务是不是
+    真起来了（只看 sc query 判不出崩溃重启循环，只看一行启动日志判不出
+    起来就崩）。心跳文件名、版本字段两边必须一致，任一边改了升级就瞎了。"""
     text = (ROOT / "main.py").read_text(encoding="utf-8")
     assert '"启动 v%s' in text
+    assert '"service_health.json"' in text
+    assert '"version": __version__' in text
     updater = (ROOT / "deploy" / "apply_update.py").read_text(encoding="utf-8")
-    assert 'f"启动 v{version}"' in updater
+    assert '"service_health.json"' in updater
+    assert 'data["version"] == version' in updater
+    assert 'f"启动 v{version}"' not in updater, "更新器不能再退回 grep 启动日志"
 
 
 # ─── 升级包必须自带 VERSION ─────────────────────────────────
