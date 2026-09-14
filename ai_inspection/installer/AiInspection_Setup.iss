@@ -3,13 +3,13 @@
 
 [Setup]
 AppName=AI 视频智能巡检系统安装器
-AppVersion=2.8.3
+AppVersion=2.8.4
 AppPublisher=俊启智能
 AppPublisherURL=https://www.feishu.cn
 AppCopyright=Copyright (C) 2026
 DefaultDirName={autopf}\AiInspection
 DefaultGroupName=AI 视频智能巡检
-OutputBaseFilename=AiInspection_Setup_v2.8.3
+OutputBaseFilename=AiInspection_Setup_v2.8.4
 Compression=lzma2/ultra64
 SolidCompression=yes
 PrivilegesRequired=admin
