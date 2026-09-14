@@ -490,8 +490,16 @@ class TestInstallerFlow:
             )
 
             # mock 业务包 + Python embed + pip
+            #
+            # ⚠️ _download_business_package 必须一起打桩：_find_business_package
+            # 返回 None 之后安装器会回落去 URL 下载，而那个 URL 指向生产服务器
+            # （DEFAULT_BIZ_PKG_URL），urlopen 的超时是 300 秒。
+            # 不打桩的话这条用例每跑一次就真的从生产机下载 ~60MB 业务包 ——
+            # 单跑要 4 分半，还会随网络状况随机失败，全量跑时就是这么红的。
             with patch("installer_core._find_business_package", return_value=None), \
                  patch("installer_core._find_python_embed", return_value=None), \
+                 patch.object(Installer, "_download_business_package",
+                              return_value=None), \
                  patch("installer_core.subprocess.run") as mock_run:
                 mock_run.return_value = MagicMock(returncode=0, stdout="", stderr="")
 

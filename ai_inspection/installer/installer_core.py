@@ -49,6 +49,8 @@ from cryptography.fernet import Fernet
 try:
     from installer_constants import DEFAULT_TABLE_MODELS as _DEFAULT_TABLE_MODELS
     from installer_constants import DEFAULT_TABLE_RELEASES as _DEFAULT_TABLE_RELEASES
+    from installer_constants import DEFAULT_BIZ_APP_TOKEN as _DEFAULT_BIZ_APP_TOKEN
+    from installer_constants import DEFAULT_BIZ_TABLE_RECORDS as _DEFAULT_BIZ_TABLE_RECORDS
     from installer_constants import DEFAULT_TABLE_UNITS as _DEFAULT_TABLE_UNITS
     from installer_constants import DEFAULT_TABLE_POINTS as _DEFAULT_TABLE_POINTS
     from installer_constants import DEFAULT_TABLE_RULES as _DEFAULT_TABLE_RULES
@@ -57,6 +59,8 @@ try:
 except ImportError:      # 极端情况下常量模块不可用时不阻断安装，特性自动关闭
     _DEFAULT_TABLE_MODELS = ""
     _DEFAULT_TABLE_RELEASES = ""
+    _DEFAULT_BIZ_APP_TOKEN = ""
+    _DEFAULT_BIZ_TABLE_RECORDS = ""
     _DEFAULT_TABLE_UNITS = "tblzcmn03kwGznpY"
     _DEFAULT_TABLE_POINTS = "tblwHKS6ZNVRgtpo"
     _DEFAULT_TABLE_RULES = "tblu5NVTkmgm8mE7"
@@ -100,6 +104,31 @@ FEISHU_BASE_TABLES = {
 }
 
 INSTALLER_VERSION = _APP_VERSION
+
+
+def build_tables_dict(table_units: str, table_points: str, table_rules: str,
+                      biz_table: str) -> dict:
+    """装机要写进 config.yaml 的 feishu.tables —— **唯一出处**
+
+    v2.8.4 抽出来的。在此之前同一份表清单在 step_4_write_config 里内联一份、
+    _write_config_fresh 里一份、_patch_config_template 里又补一部分，
+    三份各写各的 —— 结果 v2.7 新增的 releases 只进了其中一份，
+    而那一份恰好是**死代码**（建完就没人用），另两条真在跑的都漏了。
+    后果是所有装出来的机器 releases 为空，自动升级和版本上报从没启用过。
+
+    加新表时只改这里。
+    """
+    return {
+        "units":    table_units,
+        "points":   table_points,
+        "rules":    table_rules,
+        # 业务表：UI 不再收，运行时由「模型配置」表按地块下发；
+        # 这里写兜底值，保证远端没填时机器仍然可用。
+        "records":  biz_table or _DEFAULT_BIZ_TABLE_RECORDS,
+        "orders":   FEISHU_BASE_TABLES["orders"],
+        "models":   FEISHU_BASE_TABLES["models"],
+        "releases": FEISHU_BASE_TABLES["releases"],
+    }
 
 # 业务包路径 (开发模式: 相对 installer/ 上两级找; 打包模式: 在 _MEIPASS/ai_inspection)
 def parse_windows_drive(install_dir: str) -> str:
@@ -795,7 +824,10 @@ class Installer(QObject):
         site = self.fields["site_name"]
         # v2.7 子地块：UI 上多数地块选"（无 / 不区分）"，落成空串
         sub_plot = str(self.fields.get("sub_plot") or "").strip()
-        biz_token = self.fields["biz_app_token"]
+        # v2.8.4: UI 不再收业务表 token，空值时用兜底 —— 远端「模型配置」表
+        # 填好之后会在运行时覆盖。不给兜底的话装出来的机器 biz_app_token 为空，
+        # 连 check_config 闸门都过不去。
+        biz_token = self.fields["biz_app_token"] or _DEFAULT_BIZ_APP_TOKEN
         biz_table = self.fields["biz_table_id"]
         # BUG 37 (王大人 2026-07-10 11:50 拍板): 基础表 4 字段从 UI 读
         # 不再硬编码 FEISHU_BASE_APP_TOKEN / FEISHU_BASE_TABLES
@@ -816,15 +848,8 @@ class Installer(QObject):
                 "biz_app_token": biz_token,
                 "app_id_env": "FEISHU_APP_ID",
                 "app_secret_env": "FEISHU_APP_SECRET",
-                "tables": {
-                    "units":   table_units,                    # BUG 37
-                    "points":  table_points,                   # BUG 37
-                    "rules":   table_rules,                    # BUG 37
-                    "records": biz_table,                      # ③
-                    "orders":  FEISHU_BASE_TABLES["orders"],   # 兜底, UI 不收
-                    "models":  FEISHU_BASE_TABLES["models"],   # v2.6 兜底, UI 不收
-                    "releases": FEISHU_BASE_TABLES.get("releases", ""),  # v2.7 兜底, UI 不收
-                },
+                "tables": build_tables_dict(table_units, table_points,
+                                            table_rules, biz_table),
                 "http_timeout_sec": 15,
                 "max_retries": 3,
             },
@@ -1334,7 +1359,10 @@ def _find_business_config_template(installer_self):
     if p.exists():
         try:
             content = p.read_text(encoding="utf-8")
-            if "inspection_unit" in content and "ai_provider" in content:
+            # 判据必须是**现在的 schema 真有的**字段。原来认 inspection_unit —— 
+            # 那是 v2.7 删掉的字段，于是模板识别恒为 None，模板 patch 那条路
+            # 从 v2.7 起就成了死码，所有装机都悄悄回落到从零重写。
+            if "site_name" in content and "ai_provider" in content:
                 return p
         except Exception:
             pass
@@ -1474,10 +1502,20 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
     # sub_plot 允许为空串（多数地块没拆子地块），但**这一行必须存在** ——
     # 缺了它 v2.7 的 check_config 会拦下启动。模板里已经带了 `sub_plot: ""`。
     fields = [("site_name", site), ("sub_plot", sub_plot), ("output_dir", shot_dir)]
-    # models 为空 = 远端配置特性关闭。这种情况不去改模板，免得把模板里
-    # 本来正确的表 ID 覆盖成空串，静默把特性关掉。
-    if FEISHU_BASE_TABLES.get("models"):
-        fields.append(("models", FEISHU_BASE_TABLES["models"]))
+    # models / releases / 业务表：为空 = 该特性关闭。这种情况不去改模板，
+    # 免得把模板里本来正确的表 ID 覆盖成空串，静默把特性关掉。
+    #
+    # ⭐ releases 原来不在这个清单里，而 _write_config_fresh 也漏了它 ——
+    # 两条路一起漏，结果所有装出来的机器自动升级和版本上报都是关的。
+    # 加新表时记得**两边都要加**：这里和 build_tables_dict()。
+    for _key, _val in (
+        ("models",        FEISHU_BASE_TABLES.get("models")),
+        ("releases",      FEISHU_BASE_TABLES.get("releases")),
+        ("records",       biz_table or _DEFAULT_BIZ_TABLE_RECORDS),
+        ("biz_app_token", biz_token or _DEFAULT_BIZ_APP_TOKEN),
+    ):
+        if _val:
+            fields.append((_key, _val))
     for key, want in fields:
         content, ok = _set_scalar(content, key, want)
         if not ok:
@@ -1583,14 +1621,8 @@ def _write_config_fresh(installer_self, cfg_path, site, biz_token, biz_table,
             "biz_app_token": biz_token,
             "app_id_env": "FEISHU_APP_ID",
             "app_secret_env": "FEISHU_APP_SECRET",
-            "tables": {
-                "units":   table_units,
-                "points":  table_points,
-                "rules":   table_rules,
-                "records": biz_table,
-                "orders":  FEISHU_BASE_TABLES["orders"],  # 兜底, UI 不收
-                "models":  FEISHU_BASE_TABLES["models"],  # v2.6 兜底, UI 不收
-            },
+            "tables": build_tables_dict(table_units, table_points,
+                                        table_rules, biz_table),
             "http_timeout_sec": 15,
             "max_retries": 3,
         },

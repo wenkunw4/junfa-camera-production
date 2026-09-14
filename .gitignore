@@ -3,11 +3,16 @@
 .env.*
 !.env.example
 !*/env.template
-config/install_key.bin
-config/config_key.bin
+# ⚠️ 这些必须写成 **/... —— 带斜杠的模式会被 git 锚定到本文件所在目录（仓库根），
+# 写成 config/xxx 只匹配 <根>/config/xxx，匹配不到 ai_inspection/config/xxx。
+# 原来那几条一直是失效的：install_key.bin/config_key.bin 是解 .env 凭证的
+# Fernet 密钥，一旦谁把机器的安装目录拷进仓库再 git add -A 就跟着进去了
+# （查过：从未入库）；alarm_counters.json 则已经被误提交过一次。
+**/config/install_key.bin
+**/config/config_key.bin
 # 运行时状态：远端模型配置缓存、持续报警计数。都是本机产物，跑一次测试就会生成。
-config/ai_provider.cache.json
-config/alarm_counters.json
+**/config/ai_provider.cache.json
+**/config/alarm_counters.json
 *.enc
 *.pem
 

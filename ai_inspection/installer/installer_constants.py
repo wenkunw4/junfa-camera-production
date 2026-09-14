@@ -136,6 +136,15 @@ DEFAULT_TABLE_MODELS = "tblsq0qKGr9gh2Iu"
 # 留空 = 关闭自动升级（现场先手工升到 v2.7，把表建好再填这里）。
 DEFAULT_TABLE_RELEASES = "tblLoH8sXqiQCRsY"
 
+# v2.8.4 业务表（异常记录）的兜底值。
+# v2.8 起安装界面不再收这两项 —— 运行时由「模型配置」表按地块下发。
+# 但下发只有在那张表的「业务表token / 业务表id」两列填了值时才生效，
+# 现在 171 行全是空的，回落到 config.yaml 就必须有个能用的值；
+# 否则装出来的机器 records 为空，连自己的 check_config 闸门都过不了，
+# 一条巡检记录都写不了。远端填好之后会覆盖这里。
+DEFAULT_BIZ_APP_TOKEN = "Bxdgbi0RTau5mBsb09qcaufcncE"
+DEFAULT_BIZ_TABLE_RECORDS = "tblFSL6TvXDoiKPb"
+
 
 # ── 业务包 ─────────────────────────────────────────────
 # 业务包 = 装到目标机器上的应用本体 (main.py / src / config.yaml / deploy / ...)。

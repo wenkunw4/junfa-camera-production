@@ -734,7 +734,14 @@ def report_current_version(
     """
     table = api._cfg.tables.releases
     if not table:
-        return False                      # 未配置该表 → 特性关闭
+        # 明确告警而不是静默 return：这个特性关掉的唯一表现就是"什么都没发生"，
+        # 不说一声的话，现场根本不知道它没在跑。装机漏写 releases 那个 bug
+        # 就是这么藏了两个版本的。
+        log.warning(
+            "版本上报与自动升级已关闭：config.yaml 的 feishu.tables.releases 为空。"
+            "若非有意关闭，检查安装器是否漏写了该字段"
+        )
+        return False
     if not site_name:
         log.warning("v2.7: 未能确定本机地块名，跳过版本上报")
         return False
@@ -743,10 +750,15 @@ def report_current_version(
     if not version:
         return False
 
+    log.info(
+        "版本上报检查: table=%s 地块=(%s, %s) 当前版本=%s",
+        table, site_name, sub_plot or "无子地块", version,
+    )
     try:
         rows = api.list_records(table, page_size=500)
     except FeishuError as e:
-        log.warning("v2.7: 读版本发布表失败，跳过版本上报（不影响巡检）: %s", e)
+        log.warning("v2.7: 读版本发布表失败 table=%s，跳过版本上报（不影响巡检）: %s",
+                    table, e)
         return False
 
     hits = [
@@ -791,7 +803,8 @@ def report_current_version(
                 site_name, sub_plot or "无子地块", version,
             )
     except FeishuError as e:
-        log.warning("v2.7: 版本上报失败（不影响巡检）: %s", e)
+        log.warning("v2.7: 版本上报失败 table=%s 地块=(%s, %s)（不影响巡检）: %s",
+                    table, site_name, sub_plot or "无子地块", e)
         return False
     return True
 
