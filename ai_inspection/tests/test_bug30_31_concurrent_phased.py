@@ -188,7 +188,7 @@ def _make_phase_mocks(
 ) -> dict[str, Any]:
     """生成 3 阶段的 mock 函数 (极速版, 不影响总耗时断言)"""
 
-    def fake_capture(point_id, rtsp_url=None, detect_regions=None):
+    def fake_capture(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         tracker.enter("capture_active", "capture_max", point_id)
         try:
             time.sleep(capture_dur)

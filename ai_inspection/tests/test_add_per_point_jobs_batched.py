@@ -728,7 +728,7 @@ def test_build_per_point_scheduler_logs_manual_trigger(
         for i in range(14)
     ]
     # Mock capture_frame 返回真实文件, 避免 _read_image_bytes 找不到文件
-    def fake_capture(point_id, rtsp_url=None, detect_regions=None):
+    def fake_capture(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         import os, time as _t
         file_path = f"/tmp/logs_test_{point_id}.jpg"
         with open(file_path, "wb") as f2:
@@ -857,7 +857,7 @@ def test_build_per_point_scheduler_logs_bug29_marker(
         for i in range(14)
     ]
 
-    def fake_capture(point_id, rtsp_url=None, detect_regions=None):
+    def fake_capture(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         file_path = f"/tmp/bug29_log_{point_id}.jpg"
         with open(file_path, "wb") as f2:
             f2.write(b"\\x00" * 100)
@@ -923,7 +923,7 @@ def test_build_per_point_scheduler_bug29_phase2_pure_ai(
 
     phase3_uploads = {"n": 0}
 
-    def fake_capture(point_id, rtsp_url=None, detect_regions=None):
+    def fake_capture(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         file_path = f"/tmp/bug29_p2_{point_id}.jpg"
         with open(file_path, "wb") as f2:
             f2.write(b"\\x00" * 100)

@@ -218,7 +218,7 @@ def _make_ai_mock_with_status(ai_status: str) -> Any:
 
 def _make_capture_mock() -> Any:
     """生成截图 mock, 创建真实文件供 _read_image_bytes 读取"""
-    def fake_capture(point_id, rtsp_url=None, detect_regions=None):
+    def fake_capture(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         file_path = f"/tmp/ai_inspection_test_bug34_{point_id}.jpg"
         with open(file_path, "wb") as f:
             f.write(b"\x00" * 100)

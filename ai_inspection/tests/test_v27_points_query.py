@@ -81,14 +81,14 @@ def test_only_matching_sub_plot_returned() -> None:
     assert [p["record_id"] for p in out] == ["p1", "p3"]
 
 
-# ─── 状态 / 录制类型：空值视为通过 ──────────────────────────
+# ─── 状态不再过滤；录制类型空值视为通过 ────────────────────
 
 @pytest.mark.parametrize(("status", "kept"), [
     (None, True),      # 字段留空 = 有效（既有约定）
     ("有效", True),
-    ("无效", False),
+    ("无效", True),
 ])
-def test_status_filter(status, kept: bool) -> None:
+def test_inactive_points_remain_in_inspection(status, kept: bool) -> None:
     api = _api([_row("p1", "松云雅苑", status=status)])
     assert bool(get_active_points_for_site(api, "松云雅苑", "")) is kept
 

@@ -103,7 +103,10 @@ def invalidate_history_cache(point_id: str = "", rule_id: str = "") -> None:
 def get_active_points_for_site(
     api: FeishuAPI, site_name: str, sub_plot: str = "",
 ) -> list[dict]:
-    """按（标准地块, 子地块）拉本机要巡检的点位
+    """按（标准地块, 子地块）拉本机要巡检的点位，包括无效点位。
+
+    函数名保留以兼容现有调用方。「状态」表示取图结果，不再是调度开关；
+    无效点位仍按原频率截图，取图成功后自动恢复有效。
 
     v2.7 换表 + 换匹配方式（原 get_active_points_for_units）：
     旧版拿 f"{地块}秩序,{地块}环境" 去点位表的「巡检单位」link 字段做等值匹配，
@@ -118,7 +121,7 @@ def get_active_points_for_site(
     的行为不可靠，而"空对空成立"正是这里的核心语义。标准地块已经把 137 个
     地块收敛到一个，回来的行数很小，Python 侧再比一次代价可以忽略。
 
-    状态 / 录制类型同样在 Python 侧比，沿用既有的"空值 = 通过"约定。
+    录制类型在 Python 侧比，沿用既有的"空值 = 通过"约定。
     """
     site_name = str(site_name or "").strip()
     sub_plot = str(sub_plot or "").strip()
@@ -150,10 +153,6 @@ def get_active_points_for_site(
         # 子地块：严格相等，"" == "" 成立
         if _cell_text(f, FIELDS.F_POINTS_SUBPLOT) != sub_plot:
             continue
-        # 状态：未设或 = 有效 都算有效
-        status = _cell_text(f, FIELDS.F_POINTS_STATUS)
-        if status and status != POINT_STATUS_ACTIVE:
-            continue
         # 录制类型：未设视为通过（新表里该字段可能整列没填）
         rec_type = _cell_text(f, FIELDS.F_POINTS_RECORD_TYPE)
         if rec_type and rec_type != RECORD_TYPE_SCREENSHOT:
@@ -180,13 +179,13 @@ def get_active_points_for_site(
         )
     elif not results:
         log.error(
-            "标准地块 %r 有 %d 行，但按 子地块=%r / 状态 / 录制类型 过滤后 0 个可用点位"
+            "标准地块 %r 有 %d 行，但按 子地块=%r / 录制类型 过滤后 0 个可巡检点位"
             " —— 最常见的原因是 config.yaml 的 sub_plot 没配或配错",
             site_name, len(raw), sub_plot,
         )
     else:
         log.info(
-            "地块 (%s, %s) 命中 %d/%d 个有效点位",
+            "地块 (%s, %s) 命中 %d/%d 个可巡检点位（含无效点位）",
             site_name, sub_plot or "无子地块", len(results), len(raw),
         )
     return results
@@ -546,6 +545,11 @@ def mark_point_inactive(
     ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when or time.time()))
     err_log = f"[{ts}] 连续{fail_count}次截图失败: {reason}"[:_ERR_LOG_MAX_CHARS]
     try:
+        # 无效点位现在会一直重试截图。先查当前状态，避免每到失败阈值
+        # 就重复写无效、覆盖首次故障信息并触发表 revision 变化。
+        record = api.get_record(api._cfg.tables.points, point_id)
+        if _cell_text(record.get("fields", {}), FIELDS.F_POINTS_STATUS) == POINT_STATUS_INACTIVE:
+            return True
         api.update_record(api._cfg.tables.points, point_id, {
             FIELDS.F_POINTS_STATUS: POINT_STATUS_INACTIVE,
             FIELDS.F_POINTS_ERR_LOG: err_log,
@@ -556,6 +560,27 @@ def mark_point_inactive(
         log.error("标记点位 %s 无效失败（计数保留，下轮重试）: %s", point_id, e)
         return False
     log.warning("点位 %s 已标记为无效: %s", point_id, err_log)
+    return True
+
+
+def mark_point_active(api: FeishuAPI, point_id: str) -> bool:
+    """截图恢复成功后将无效点位改为有效；失败返回 False，供下轮重试。
+
+    本地点位缓存可能仍是无效，写前读取远端可避免重复恢复写入。
+    保留报错日志作为最近一次故障记录，最后检测时间更新为恢复时间。
+    """
+    try:
+        record = api.get_record(api._cfg.tables.points, point_id)
+        if _cell_text(record.get("fields", {}), FIELDS.F_POINTS_STATUS) != POINT_STATUS_INACTIVE:
+            return True
+        api.update_record(api._cfg.tables.points, point_id, {
+            FIELDS.F_POINTS_STATUS: POINT_STATUS_ACTIVE,
+            FIELDS.F_POINTS_LAST_CHECK: int(time.time() * 1000),
+        })
+    except FeishuError as e:
+        log.error("点位 %s 截图已恢复，但有效状态写入失败，下次成功截图重试: %s", point_id, e)
+        return False
+    log.info("点位 %s 截图恢复成功，已由无效改为有效", point_id)
     return True
 
 

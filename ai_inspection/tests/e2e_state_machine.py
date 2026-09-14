@@ -158,7 +158,7 @@ class MockRTSPCapture:
         self._file_path = file_path
         self.call_count = 0
 
-    def capture_frame(self, point_id: str, rtsp_url: str | None = None, detect_regions=None) -> CaptureResult:
+    def capture_frame(self, point_id: str, rtsp_url: str | None = None, detect_regions=None, *, point_status="") -> CaptureResult:
         self.call_count += 1
         if not self._success:
             return CaptureResult(False, None, "Mock 截图失败", 100)
@@ -571,7 +571,7 @@ def scenario_6_detect_region_crop() -> bool:
     # Mock RTSP：用 MockRTSPCaptureWithRegion 验证 detect_regions 传入
     from src.rtsp_capture import CaptureResult
     class MockRTSPCaptureWithRegion(MockRTSPCapture):
-        def capture_frame(self, point_id, rtsp_url=None, detect_regions=None):
+        def capture_frame(self, point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
             self.last_detect_regions = detect_regions
             self.call_count += 1
             Path(self._file_path).parent.mkdir(parents=True, exist_ok=True)

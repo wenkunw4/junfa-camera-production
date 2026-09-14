@@ -182,6 +182,7 @@ def test_empty_output_file_is_failure(cap: RTSPCapture, tmp_path: Path) -> None:
 def _api() -> MagicMock:
     api = MagicMock()
     api._cfg.tables.points = "tbl_points"
+    api.get_record.return_value = {"record_id": "rec_1", "fields": {FIELDS.F_POINTS_STATUS: "有效"}}
     return api
 
 
@@ -213,10 +214,9 @@ def test_error_log_is_truncated() -> None:
     assert len(fields[FIELDS.F_POINTS_ERR_LOG]) <= 500
 
 
-def test_no_automatic_recovery_anywhere() -> None:
-    """v2.7 决策：不自动恢复。任何地方都不该往点位表写「有效」。"""
-    src = Path(__file__).resolve().parent.parent / "src"
-    for f in (src / "rtsp_capture.py", src / "feishu_business.py"):
-        text = f.read_text(encoding="utf-8")
-        assert 'F_POINTS_STATUS: POINT_STATUS_ACTIVE' not in text
-        assert 'F_POINTS_STATUS: "有效"' not in text
+def test_already_inactive_does_not_repeat_status_write() -> None:
+    """无效点位继续截图，但持续失败不能反复覆盖故障日志。"""
+    api = _api()
+    api.get_record.return_value["fields"][FIELDS.F_POINTS_STATUS] = POINT_STATUS_INACTIVE
+    assert mark_point_inactive(api, "rec_1", "still offline", fail_count=3) is True
+    api.update_record.assert_not_called()

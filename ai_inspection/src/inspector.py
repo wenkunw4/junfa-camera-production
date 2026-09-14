@@ -679,6 +679,7 @@ class Inspector:
             )
         cap = self._rtsp.capture_frame(
             point_id, rtsp_url, detect_regions=detect_regions,
+            point_status=_cell_text_local(fields.get(FIELDS.F_POINTS_STATUS)),
         )
         step_ms = int((time.monotonic() - step_t0) * 1000)
         if not cap.success:
@@ -1056,6 +1057,9 @@ class Inspector:
                         _link_text(point.get("fields", {}).get(FIELDS.F_POINTS_LINK)),
                         detect_regions=parse_detect_region(
                             point.get("fields", {}).get(FIELDS.F_POINTS_DETECT),
+                        ),
+                        point_status=_cell_text_local(
+                            point.get("fields", {}).get(FIELDS.F_POINTS_STATUS),
                         ),
                     )
                 except Exception as e:  # noqa: BLE001 - 隔离点位异常

@@ -75,7 +75,7 @@ MANUAL_TRIGGER_MAX_WORKERS = 2   # BUG 26 王大人 7/7 12:06 拍板: 3→2, 14/
 
 # ─── 全局兜底首次执行标记 (BUG 19 修复) ──────────────
 # 启动后第一次 _safe_global_tick 执行时, 如果 _points_cache is None,
-# 仅加载点位到缓存, 不调用 _rebuild_scheduler_jobs。
+# 点位及频率未变时仅加载缓存；新增/删除/改频率时增量同步调度。
 # WHY: _point_table_revision 初始为 -1, 首次 _check_and_reload 后会从 -1 跳到真实值,
 #      但此时 per-point 调度器已经被 build_per_point_scheduler 建好了,
 #      再走 _rebuild_scheduler_jobs 会导致 14 个 add_job 全部 next_run_time=now()
@@ -658,8 +658,27 @@ def _rebuild_scheduler_jobs(
                 scheduler.remove_job(job.id)
             except Exception as e:
                 log.warning("清理旧 job 失败 %s: %s", job.id, e)
-    # 2) 添加/更新新点位的 jobs (内部 add_job 已用 try/except 包裹)
-    _add_per_point_jobs(scheduler, inspector, new_points)
+    # 2) 状态/报错日志/最后检测时间变化也会触发 revision。
+    # 频率未变的点位保留原 job 和 next_run_time，否则频繁状态写入会
+    # 把正常点位的下次巡检一直向后推。job 执行时会读取最新点位缓存。
+    changed_points = [
+        p for p in new_points
+        if p.get("record_id") and not _point_job_matches(scheduler, inspector, p)
+    ]
+    _add_per_point_jobs(scheduler, inspector, changed_points)
+
+
+def _point_job_matches(
+    scheduler: BlockingScheduler, inspector: Inspector, point: dict,
+) -> bool:
+    job = scheduler.get_job(f"point_{point.get('record_id')}")
+    if job is None:
+        return False
+    freq = _resolve_point_frequency(
+        point, inspector._cfg.schedule.default_point_freq_sec,
+        inspector._cfg.schedule.min_point_freq_sec,
+    )
+    return getattr(job.trigger, "interval", None) == timedelta(seconds=freq)
 
 
 # ─── v2.7 远程升级 ──────────────────────────────────────
@@ -984,13 +1003,9 @@ def _safe_global_tick(
     BUG 18 修复：整个函数体用 _scheduler_rebuild_lock 保护，避免与
     正在运行的 _inspect_single_point 产生 race condition。
 
-    BUG 19 修复：首次执行（_global_tick_first_run=True）时,
-    如果 _points_cache is None, 仅加载点位到缓存, 不重建调度。
-    WHY: 启动后 _point_table_revision=-1, 首次 _check_and_reload() 会
-         跳到真实 revision 值, 判定 "变化", _points_cache 被设为 None。
-         但此时 build_per_point_scheduler 已经建好 per-point 调度器,
-         再 _rebuild_scheduler_jobs 会 14 个 add_job 全部 next_run_time=now()
-         → 前 7 个触发, 后 7 个丢调度。首次仅刷缓存, 第二次才允许重建。
+    首次刷新点位及频率未变时保留调度；有变化时增量同步。
+    后续状态变化同样不会重置已有点位的 next_run_time，避免取图状态
+    写回飞书引起频繁重建，导致其他点位一直等不到下一次执行。
     """
     global _global_tick_first_run
     # v2.6 热切换：放在调度锁**之外**——它要访问飞书，可能耗时数秒，
@@ -1027,18 +1042,23 @@ def _safe_global_tick(
                     return
                 inspector._points_cache = new_points
                 inspector._points_cache_by_id = {p["record_id"]: p for p in new_points}
-                # BUG 19 修复: 首次执行仅刷缓存, 不重建调度 (per-point 调度器已建好)
+                # 首次执行只有在点位及频率都未变时才跳过同步。
+                # 启动截图期间可能新增点位，不能把新点位只放进缓存却不建 job。
                 if _global_tick_first_run:
                     _global_tick_first_run = False
-                    log.info(
-                        "全局兜底：首次执行, 已加载点位缓存 (%d 个), 跳过重建调度",
-                        len(new_points),
-                    )
-                    return
+                    expected_ids = {f"point_{p['record_id']}" for p in new_points}
+                    actual_ids = {j.id for j in scheduler.get_jobs() if j.id.startswith("point_")}
+                    if expected_ids == actual_ids and all(
+                        _point_job_matches(scheduler, inspector, p) for p in new_points
+                    ):
+                        log.info(
+                            "全局兜底：首次执行，点位及频率未变，保留现有调度 (%d 个)",
+                            len(new_points),
+                        )
+                        return
                 # 重建 jobs (不使用 remove_all_jobs, 避免 race condition)
                 _rebuild_scheduler_jobs(scheduler, inspector, new_points)
-                # 重新加全局兜底（自己）
-                _schedule_global_tick(scheduler, inspector)
+                # global_tick 自己不需要重建，保留原触发时间。
                 log.info(
                     "全局兜底：已重建调度（%d 个点位）", len(new_points),
                 )

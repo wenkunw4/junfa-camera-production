@@ -268,7 +268,7 @@ def _make_phase_mocks(
 ) -> dict[str, Any]:
     """生成 3 阶段的 mock 函数"""
 
-    def fake_capture(point_id, rtsp_url=None, detect_regions=None):
+    def fake_capture(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         """阶段 1 截图: 14 并发"""
         tracker.enter("capture_active", "capture_max", point_id)
         try:
@@ -674,7 +674,7 @@ def test_phased_failed_phase1_does_not_block_others(
     tracker = PhasedTracker()
     failing = {"rec_005"}
 
-    def fake_capture_fail(point_id, rtsp_url=None, detect_regions=None):
+    def fake_capture_fail(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         if point_id in failing:
             return CaptureResult(False, None, "RTSP 拉流失败", 100)
         tracker.enter("capture_active", "capture_max", point_id)
@@ -993,7 +993,7 @@ def test_phase2_5_concurrent_with_real_ai_mock(
         finally:
             ai_tracker.exit()
 
-    def fast_capture(point_id, rtsp_url=None, detect_regions=None):
+    def fast_capture(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         file_path = f"/tmp/concur28_{point_id}.jpg"
         with open(file_path, "wb") as f:
             f.write(b"\x00" * 100)
@@ -1066,7 +1066,7 @@ def test_phase3_5_concurrent_with_real_feishu_mock(
 
     write_tracker = ConcurrencyTracker()
 
-    def fast_capture(point_id, rtsp_url=None, detect_regions=None):
+    def fast_capture(point_id, rtsp_url=None, detect_regions=None, *, point_status=""):
         file_path = f"/tmp/concur28w_{point_id}.jpg"
         with open(file_path, "wb") as f:
             f.write(b"\x00" * 100)

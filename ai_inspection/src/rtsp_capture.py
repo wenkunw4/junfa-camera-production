@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from src.config import ScreenshotConfig
+from src.feishu_constants import POINT_STATUS_INACTIVE
 from src.utils import (
     RTSPError,
     RTSPTimeoutError,
@@ -155,8 +156,11 @@ class RTSPCapture:
         # 而"为什么被停用"这件事已经持久化在飞书的「报错日志」字段里了。
         self._failures: dict[str, tuple[int, float]] = {}
         self._lock = threading.Lock()
-        # 正在写飞书"停用"的点位，防止并发下重复写
+        # 正在写飞书状态的点位，防止并发下重复写
         self._marking: set[str] = set()
+        # 本进程标过无效、尚未确认恢复写入的点位。点位缓存热刷新前也能恢复；
+        # 重启后由 capture_frame 的 point_status 从飞书状态重新发现。
+        self._inactive_points: set[str] = set()
         # 连续本机故障次数（ffmpeg 丢了 / 盘满了这类，与点位无关）
         self._local_fault_streak = 0
         # 提前检查 ffmpeg 可用性（仅 camera 模式）
@@ -179,6 +183,24 @@ class RTSPCapture:
         point_id: str,
         rtsp_url: str | None = None,
         detect_regions: list[tuple[int, int, int, int]] | None = None,
+        *,
+        point_status: str = "",
+    ) -> CaptureResult:
+        """按原频率截图；无效点位取图成功后恢复状态，并返回同一张图供 AI 使用。
+
+        状态写入失败不影响本次图像分析，下次成功截图继续尝试恢复。
+        point_status 来自点位缓存；写回前由业务层核对远端状态。
+        """
+        result = self._capture_frame(point_id, rtsp_url, detect_regions)
+        if result.success:
+            self._maybe_mark_active(point_id, point_status)
+        return result
+
+    def _capture_frame(
+        self,
+        point_id: str,
+        rtsp_url: str | None,
+        detect_regions: list[tuple[int, int, int, int]] | None,
     ) -> CaptureResult:
         """截取一帧（统一接口，可选按检测点位裁剪）
 
@@ -304,6 +326,13 @@ class RTSPCapture:
         size = path.stat().st_size
         if size < self._MIN_VALID_IMAGE_BYTES:
             return False, f"ffmpeg 输出为空文件（rc=0 但只有 {size} 字节）"
+        # 仅凭大小不能确认拉流恢复：截断或损坏的 JPEG 也可能超过 1KB。
+        from PIL import Image
+        try:
+            with Image.open(path) as image:
+                image.load()
+        except (OSError, ValueError) as e:
+            return False, f"ffmpeg 输出图片无法解码: {e}"
         return True, None
 
     def _run_ffmpeg(self, rtsp_url: str, output_path: str) -> tuple[bool, str | None]:
@@ -659,15 +688,33 @@ class RTSPCapture:
                 # 下一轮从头再来，永远标不成无效。
                 log.error("点位 %s 停用未写入飞书，保留计数 %d，下轮重试", point_id, count)
                 return
-            # ⭐ 标记成功后清零：点位已移出轮转，运维若在飞书把它改回
-            # "有效"，应当重新获得完整的 max_consecutive_failures 次机会。
-            # 不清零的话计数会一直累加，改回有效后**只要再失败一次**
-            # （count 已 > 阈值）就立刻又被停用 —— 调试期间等于每试一次
-            # 就得去飞书改一次状态。现场实测踩过：3→4→5 连续三轮。
+            # 无效点位继续留在轮转；记住恢复待办，避免等待缓存热刷新。
+            # 持续失败时业务层会跳过重复的无效写入。
             with self._lock:
                 self._failures.pop(point_id, None)
-            log.info("点位 %s 失败计数已清零（重新启用后可再试 %d 次）",
-                     point_id, self._cfg.max_consecutive_failures)
+                self._inactive_points.add(point_id)
+        finally:
+            with self._lock:
+                self._marking.discard(point_id)
+
+
+    def _maybe_mark_active(self, point_id: str, point_status: str) -> None:
+        """成功截图后恢复无效状态；与停用共用写入互斥，失败保留待办。"""
+        if not self._feishu:
+            return
+        with self._lock:
+            if point_status == POINT_STATUS_INACTIVE:
+                self._inactive_points.add(point_id)
+            if point_id not in self._inactive_points or point_id in self._marking:
+                return
+            self._marking.add(point_id)
+        try:
+            from src.feishu_business import mark_point_active
+            if mark_point_active(self._feishu, point_id):
+                with self._lock:
+                    self._inactive_points.discard(point_id)
+        except Exception as e:
+            log.error("点位 %s 恢复状态异常，下次成功截图重试: %s", point_id, e)
         finally:
             with self._lock:
                 self._marking.discard(point_id)

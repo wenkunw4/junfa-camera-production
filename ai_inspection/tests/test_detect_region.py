@@ -26,19 +26,18 @@ from src.utils import parse_detect_region
 # ─── Fixture ────────────────────────────────────────────
 
 
-def _ffmpeg_writes_file(returncode: int = 0, size: int = 4096):
+def _ffmpeg_writes_file(returncode: int = 0):
     """给 mock 的 subprocess.run 用：让它像真 ffmpeg 一样把输出文件写出来
 
-    v2.7 的成功判据是 `rc==0 且 文件存在 且 >= 1KB`（0 字节 JPEG 以前会被
-    当成成功送进大模型）。所以测试不能再只 patch Path.exists —— 输出文件名
-    带时间戳，没法预先创建，只能让这个 mock 在被调用时写出来。
+    输出需要是能解码的真实图片，不能只写 JPEG 文件头或 mock Path.exists。
     """
     from unittest.mock import MagicMock as _MM
 
     def _run(cmd, *a, **kw):
         out = Path(cmd[-1])
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(b"\xff\xd8" + b"x" * size)
+        from PIL import Image
+        Image.new("RGB", (640, 480)).save(out, format="JPEG")
         res = _MM()
         res.returncode = returncode
         res.stderr = b""

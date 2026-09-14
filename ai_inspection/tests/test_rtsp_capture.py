@@ -208,7 +208,8 @@ def test_marks_inactive_handles_feishu_error(capture: RTSPCapture) -> None:
 def test_run_ffmpeg_success(capture: RTSPCapture, tmp_output_dir: str) -> None:
     """_run_ffmpeg 成功路径"""
     out = str(Path(tmp_output_dir) / "test.jpg")
-    Path(out).write_bytes(b"\xff\xd8" + b"x" * 4096)   # 假装 ffmpeg 产出了一张图
+    from PIL import Image
+    Image.new("RGB", (640, 480)).save(out, format="JPEG")
     mock_result = MagicMock()
     mock_result.returncode = 0
     mock_result.stderr = b""
