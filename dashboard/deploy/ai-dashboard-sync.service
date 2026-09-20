@@ -1,0 +1,15 @@
+[Unit]
+Description=AI 巡检业务看板 增量同步
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/ai-dashboard/src
+EnvironmentFile=/opt/ai-dashboard/env
+ExecStart=/opt/ai-dashboard/.venv/bin/python -m app.sync.runner incr
+# 对账每天跟在增量后面跑一次，发现数量不符会把该源标记为下轮全量
+ExecStartPost=/opt/ai-dashboard/.venv/bin/python -m app.sync.runner reconcile
+TimeoutStartSec=3600
+StandardOutput=append:/opt/ai-dashboard/logs/sync.log
+StandardError=append:/opt/ai-dashboard/logs/sync.log

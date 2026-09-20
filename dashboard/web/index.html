@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI 巡检业务看板</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="login" class="login-wrap">
+  <form class="login-card" id="login-form">
+    <h1>AI 巡检业务看板</h1>
+    <p class="sub">请使用分配的账号登录</p>
+    <label>用户名<input id="u" autocomplete="username" required></label>
+    <label>密码<input id="p" type="password" autocomplete="current-password" required></label>
+    <button type="submit">登录</button>
+    <div class="err" id="login-err" hidden></div>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header class="topbar">
+    <div class="brand">AI 巡检业务看板</div>
+    <nav class="tabs" id="tabs">
+      <button data-view="overview" class="on">业务总览</button>
+      <button data-view="sites">地块对比</button>
+      <button data-view="records">违规明细</button>
+      <button data-view="orders">工单进度</button>
+    </nav>
+    <div class="right">
+      <span class="fresh" id="fresh"></span>
+      <button class="ghost" id="screen-btn" title="大屏轮播">大屏</button>
+      <span class="who" id="who"></span>
+      <button class="ghost" id="logout">退出</button>
+    </div>
+  </header>
+
+  <section class="filters" id="filters">
+    <label>起<input type="date" id="f-from"></label>
+    <label>止<input type="date" id="f-to"></label>
+    <label>项目<select id="f-project"><option value="">全部</option></select></label>
+    <label>标准地块<select id="f-std"><option value="">全部</option></select></label>
+    <label>子地块<select id="f-sub"><option value="">全部</option></select></label>
+    <label>场景<select id="f-scene"><option value="">全部</option></select></label>
+    <button id="apply">查询</button>
+    <button class="ghost" id="reset">重置</button>
+    <span class="spacer"></span>
+    <button class="ghost" id="export-btn" hidden>导出 CSV</button>
+  </section>
+
+  <main id="main"></main>
+  <div class="toast" id="toast" hidden></div>
+  <div class="lightbox" id="lightbox" hidden><img id="lb-img" alt="巡检截图"><button id="lb-close">关闭</button></div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

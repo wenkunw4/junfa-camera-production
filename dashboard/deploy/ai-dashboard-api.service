@@ -1,0 +1,17 @@
+[Unit]
+Description=AI 巡检业务看板 API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ai-dashboard/src
+EnvironmentFile=/opt/ai-dashboard/env
+ExecStart=/opt/ai-dashboard/.venv/bin/uvicorn app.api.main:app --host 0.0.0.0 --port 8010 --workers 2
+Restart=always
+RestartSec=5
+StandardOutput=append:/opt/ai-dashboard/logs/api.log
+StandardError=append:/opt/ai-dashboard/logs/api.log
+
+[Install]
+WantedBy=multi-user.target

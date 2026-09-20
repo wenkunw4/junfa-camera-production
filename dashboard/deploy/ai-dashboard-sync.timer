@@ -1,0 +1,10 @@
+[Unit]
+Description=每日 01:07 同步飞书业务数据
+
+[Timer]
+OnCalendar=*-*-* 01:07:00
+Persistent=true
+RandomizedDelaySec=180
+
+[Install]
+WantedBy=timers.target

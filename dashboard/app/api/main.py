@@ -1,0 +1,263 @@
+"""FastAPI 应用。端口 8010，避开已占用的 8000/8001。"""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import io
+import json
+import logging
+import secrets
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from .. import db
+from ..config import ROOT, load
+from ..feishu import Feishu
+from . import queries as q
+from .auth import (COOKIE, CurrentUser, load_user, make_session, require_admin,
+                   hash_password, verify_password, assert_site_allowed)
+
+log = logging.getLogger("api")
+
+app = FastAPI(title="AI 巡检业务看板", docs_url=None, redoc_url=None)
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    cfg = load()
+    if not cfg.api.secret_key:
+        cfg.api.secret_key = secrets.token_hex(32)
+        log.warning("未设置 DASH_SECRET_KEY，本次使用临时密钥，重启后会话失效")
+    app.state.cfg = cfg
+    app.state.feishu = Feishu(cfg.feishu)
+    log.info("看板 API 启动，库 %s@%s", cfg.db.database, cfg.db.host)
+
+
+def conn_dep():
+    # 只读查询走连接池，避免每请求一次 0.26s 的远程握手
+    with db.session(app.state.cfg.db, autocommit=True) as c:
+        yield c
+
+
+def _filters(date_from: str | None = Query(None, alias="from"),
+             date_to: str | None = Query(None, alias="to"),
+             project: str | None = None, std_site: str | None = None,
+             sub_site: str | None = None, scene: str | None = None) -> q.Filters:
+    return q.Filters(date_from, date_to, project, std_site, sub_site, scene)
+
+
+# ───────────────────── 健康与登录 ─────────────────────
+
+@app.get("/api/health")
+def health() -> dict:
+    try:
+        with db.session(app.state.cfg.db) as c:
+            db.scalar(c, "SELECT 1")
+        return {"ok": True, "time": dt.datetime.now().isoformat(timespec="seconds")}
+    except Exception as e:                        # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(e)[:200]}, status_code=503)
+
+
+@app.post("/api/login")
+async def login(request: Request, response: Response) -> dict:
+    body = await request.json()
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    cfg = app.state.cfg
+    with db.session(cfg.db, autocommit=True) as c:
+        u = db.one(c, "SELECT * FROM dash_user WHERE username=%s AND is_active=1",
+                   (username,))
+        if not u or not verify_password(password, u["pwd_hash"]):
+            raise HTTPException(401, "用户名或密码错误")
+        db.execute(c, "UPDATE dash_user SET last_login=%s WHERE id=%s",
+                   (dt.datetime.now(), u["id"]))
+    token = make_session(u, cfg.api.secret_key, cfg.api.session_hours)
+    response.set_cookie(COOKIE, token, httponly=True, samesite="lax",
+                        max_age=cfg.api.session_hours * 3600, path="/")
+    return {"username": u["username"], "display_name": u["display_name"],
+            "role": u["role"], "token": token}
+
+
+@app.post("/api/logout")
+def logout(response: Response) -> dict:
+    response.delete_cookie(COOKIE, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(user: CurrentUser = Depends(load_user)) -> dict:
+    return {"username": user.username, "role": user.role,
+            "all_sites": user.all_sites, "site_count": len(user.site_ids)}
+
+
+# ───────────────────── 业务查询 ─────────────────────
+
+@app.get("/api/filters")
+def filters(user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.filter_options(c, user)
+
+
+@app.get("/api/overview")
+def overview(f: q.Filters = Depends(_filters),
+             user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.overview(c, user, f)
+
+
+@app.get("/api/sites")
+def sites(f: q.Filters = Depends(_filters),
+          user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return {"rows": q.site_compare(c, user, f)}
+
+
+@app.get("/api/sites/{site_id}")
+def site_detail(site_id: int, f: q.Filters = Depends(_filters),
+                user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.site_detail(c, user, site_id, f)
+
+
+@app.get("/api/records")
+def records(f: q.Filters = Depends(_filters), std_status: str | None = None,
+            std_review: str | None = None, keyword: str | None = None,
+            page: int = 1, size: int = 50,
+            user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.records_page(c, user, f, std_status=std_status, std_review=std_review,
+                          keyword=keyword, page=page, size=size)
+
+
+@app.get("/api/orders")
+def orders(f: q.Filters = Depends(_filters), std_status: str | None = None,
+           min_level: int | None = None, page: int = 1, size: int = 50,
+           user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.orders_page(c, user, f, std_status=std_status, min_level=min_level,
+                         page=page, size=size)
+
+
+@app.get("/api/freshness")
+def freshness(user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.freshness(c)
+
+
+# ───────────────────── 截图代理 ─────────────────────
+
+@app.get("/api/photo/{record_id}/{index}")
+def photo(record_id: str, index: int, user: CurrentUser = Depends(load_user),
+          c=Depends(conn_dep)):
+    """只接受本库记录里的 file_token，不接受任意外部 URL。"""
+    row = db.one(c, "SELECT site_id, photo_tokens FROM dash_record "
+                    "WHERE record_id=%s LIMIT 1", (record_id,))
+    if not row or not row["photo_tokens"]:
+        raise HTTPException(404, "无截图")
+    if row["site_id"]:
+        assert_site_allowed(user, row["site_id"])
+    try:
+        tokens = json.loads(row["photo_tokens"])
+    except (ValueError, TypeError):
+        raise HTTPException(404, "截图信息损坏")
+    if not 0 <= index < len(tokens):
+        raise HTTPException(404, "索引越界")
+    url = app.state.feishu.media_download_url(tokens[index])
+    if not url:
+        raise HTTPException(502, "取截图链接失败")
+    import requests
+    r = requests.get(url, timeout=30, stream=True)
+    if r.status_code != 200:
+        raise HTTPException(502, "截图下载失败")
+    return StreamingResponse(r.iter_content(64 * 1024),
+                             media_type=r.headers.get("Content-Type", "image/jpeg"),
+                             headers={"Cache-Control": "private, max-age=600"})
+
+
+# ───────────────────── 导出 ─────────────────────
+
+def _csv_stream(rows: list[dict], columns: list[tuple[str, str]]):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([label for _, label in columns])
+    yield "﻿" + buf.getvalue()          # BOM，Excel 打开不乱码
+    buf.seek(0), buf.truncate(0)
+    for r in rows:
+        w.writerow([r.get(key, "") if r.get(key) is not None else "" for key, _ in columns])
+        yield buf.getvalue()
+        buf.seek(0), buf.truncate(0)
+
+
+REC_COLS = [("src_created_at", "时间"), ("project", "项目"), ("std_site", "标准地块"),
+            ("sub_site", "子地块"), ("location", "位置"), ("point_code", "点位"),
+            ("rule_code", "规则"), ("scene", "场景"), ("ai_verdict", "AI判定"),
+            ("ai_conclusion", "AI识别结论"), ("review_verdict", "复核结果"),
+            ("raw_status", "状态"), ("alarm_times", "持续报警次数"),
+            ("escalation_label", "升级层级"), ("order_nos", "关联工单")]
+ORD_COLS = [("order_no", "工单编号"), ("src_created_at", "创建时间"),
+            ("raw_status", "工单状态"), ("project", "项目"), ("std_site", "标准地块"),
+            ("sub_site", "子地块"), ("location", "位置"), ("scene", "场景"),
+            ("alarm_times", "持续报警次数"), ("escalation_label", "升级层级"),
+            ("owner", "责任人"), ("director", "地块主任"), ("proj_head", "项目总"),
+            ("reason", "问题原因"), ("reason_detail", "原因详情")]
+
+
+@app.get("/api/export/{kind}")
+def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None = None,
+           user: CurrentUser = Depends(load_user), c=Depends(conn_dep)):
+    """导出受同一套权限约束，上限 20000 行。"""
+    if kind not in ("records", "orders"):
+        raise HTTPException(404, "未知导出类型")
+    if kind == "records":
+        rows, cols = [], REC_COLS
+        page = 1
+        while page <= 40:
+            d = q.records_page(c, user, f, std_status=std_status, page=page, size=500)
+            rows += d["rows"]
+            if len(rows) >= d["total"]:
+                break
+            page += 1
+    else:
+        rows, cols = [], ORD_COLS
+        page = 1
+        while page <= 40:
+            d = q.orders_page(c, user, f, std_status=std_status, page=page, size=500)
+            rows += d["rows"]
+            if len(rows) >= d["total"]:
+                break
+            page += 1
+    name = f"{kind}_{dt.date.today():%Y%m%d}.csv"
+    return StreamingResponse(_csv_stream(rows, cols), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+# ───────────────────── 用户管理 ─────────────────────
+
+@app.post("/api/admin/users")
+async def create_user(request: Request, admin: CurrentUser = Depends(require_admin)) -> dict:
+    body = await request.json()
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    if len(username) < 2 or len(password) < 8:
+        raise HTTPException(400, "用户名至少 2 位，密码至少 8 位")
+    with db.session(app.state.cfg.db, autocommit=True) as c:
+        if db.one(c, "SELECT id FROM dash_user WHERE username=%s", (username,)):
+            raise HTTPException(409, "用户名已存在")
+        db.execute(c, "INSERT INTO dash_user (username, display_name, pwd_hash, role, "
+                      "all_sites) VALUES (%s,%s,%s,%s,%s)",
+                   (username, body.get("display_name") or username,
+                    hash_password(password), body.get("role") or "viewer",
+                    1 if body.get("all_sites") else 0))
+        uid = db.scalar(c, "SELECT LAST_INSERT_ID()")
+        for sid in body.get("site_ids") or []:
+            db.execute(c, "INSERT IGNORE INTO dash_user_site (user_id, site_id) "
+                          "VALUES (%s,%s)", (uid, int(sid)))
+    return {"id": uid, "username": username}
+
+
+# ───────────────────── 静态前端 ─────────────────────
+
+WEB = ROOT / "web"
+if WEB.exists():
+    @app.get("/")
+    def index():
+        return FileResponse(WEB / "index.html")
+
+    app.mount("/", StaticFiles(directory=str(WEB), html=True), name="web")

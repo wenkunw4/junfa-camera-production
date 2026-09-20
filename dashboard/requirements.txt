@@ -1,0 +1,6 @@
+pymysql==1.1.1
+requests>=2.31
+PyYAML>=6.0
+fastapi>=0.110
+uvicorn[standard]>=0.29
+itsdangerous>=2.1

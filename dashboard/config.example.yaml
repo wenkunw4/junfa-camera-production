@@ -1,0 +1,20 @@
+db:
+  host: ""             # 用 DASH_DB_HOST 环境变量注入
+  port: 3306
+  user: aivideo
+  password: ""          # 用 DASH_DB_PASS 环境变量注入，不要写在这里
+  database: aivideo
+
+feishu:
+  app_id: ""            # FEISHU_APP_ID
+  app_secret: ""        # FEISHU_APP_SECRET
+  qps: 8.0
+
+sync:
+  overlap_hours: 2      # 注意飞书过滤按天比较，小于一天的重叠不起作用
+  page_size: 500
+  fallback_ratio: 3.0
+
+api:
+  port: 8010
+  secret_key: ""        # DASH_SECRET_KEY

@@ -1,0 +1,108 @@
+"""同步入口。
+
+用法：
+  python -m app.sync.runner registry     只登记主数据
+  python -m app.sync.runner full         首次全量导入
+  python -m app.sync.runner incr         增量（默认，systemd timer 调这个）
+  python -m app.sync.runner reconcile    总数对账
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import json
+import logging
+import sys
+
+from .. import db
+from ..config import load
+from ..feishu import Feishu
+from ..mapping import Mapper
+
+log = logging.getLogger("sync")
+
+
+def setup_logging(verbose: bool = False) -> None:
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s  %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+
+
+def start_job(conn, job_type: str) -> int:
+    db.execute(conn, "INSERT INTO dash_sync_job (job_type, started_at) VALUES (%s,%s)",
+               (job_type, dt.datetime.now()))
+    return db.scalar(conn, "SELECT LAST_INSERT_ID()")
+
+
+def finish_job(conn, job_id: int, status: str, stats: dict, error: str | None = None) -> None:
+    db.execute(conn, """
+        UPDATE dash_sync_job SET finished_at=%s, status=%s, src_total=%s,
+               src_skipped=%s, src_ok=%s, src_failed=%s, rows_upsert=%s,
+               api_calls=%s, detail=%s, error=%s
+         WHERE id=%s
+    """, (dt.datetime.now(), status, stats.get("src_total", 0),
+          stats.get("src_skipped", 0), stats.get("src_ok", 0),
+          stats.get("src_failed", 0), stats.get("rows_upsert", 0),
+          stats.get("api_calls", 0),
+          json.dumps(stats.get("detail"), ensure_ascii=False, default=str)[:16_000_000]
+          if stats.get("detail") else None,
+          (error or "")[:65000] or None, job_id))
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", nargs="?", default="incr",
+                    choices=["registry", "full", "incr", "reconcile"])
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--source", help="只同步指定 app_token，用于排错")
+    args = ap.parse_args(argv)
+    setup_logging(args.verbose)
+
+    cfg = load()
+    if not cfg.feishu.app_id or not cfg.feishu.app_secret:
+        log.error("缺少飞书凭证，请设置 FEISHU_APP_ID / FEISHU_APP_SECRET")
+        return 2
+    fs = Feishu(cfg.feishu)
+    started = dt.datetime.now()
+
+    from . import registry, records as rec_sync
+
+    with db.session(cfg.db, autocommit=True) as conn:
+        job_id = start_job(conn, args.mode)
+        stats: dict = {}
+        try:
+            if args.mode == "registry":
+                stats["detail"] = {
+                    "sites": registry.sync_sites_and_sources(conn, fs, cfg),
+                    "points": registry.sync_points(conn, fs, cfg),
+                    "onboarding": registry.sync_onboarding(conn, fs, cfg),
+                    "owners": registry.sync_owners(conn, fs, cfg),
+                }
+            elif args.mode == "reconcile":
+                stats = rec_sync.reconcile(conn, fs, cfg)
+            else:
+                mapper = Mapper.load(conn)
+                stats = rec_sync.sync_all(conn, fs, cfg, mapper,
+                                          full=(args.mode == "full"),
+                                          only_token=args.source)
+                mapper.flush_unknowns(conn)
+            stats["api_calls"] = fs.call_count
+            status = "success" if not stats.get("src_failed") else "partial"
+            finish_job(conn, job_id, status, stats)
+            log.info("完成 %s，用时 %.1fs，飞书调用 %s 次",
+                     args.mode, (dt.datetime.now() - started).total_seconds(), fs.call_count)
+            log.info("结果 %s", json.dumps(
+                {k: v for k, v in stats.items() if k != "detail"}, ensure_ascii=False))
+            return 0 if status == "success" else 1
+        except Exception as e:                    # noqa: BLE001
+            log.exception("同步失败")
+            stats["api_calls"] = fs.call_count
+            finish_job(conn, job_id, "failed", stats, error=repr(e))
+            return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

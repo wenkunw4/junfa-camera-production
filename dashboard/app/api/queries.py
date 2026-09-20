@@ -1,0 +1,306 @@
+"""聚合查询。
+
+工单的派生字段（巡检单位/位置/场景/持续报警次数/升级层级）全部从
+dash_order_record 关联回 dash_record 重算，不依赖飞书的公式和查找引用值。
+这是 2026-09-18 实测「关联记录变化不刷新工单更新时间」后定下的口径。
+"""
+from __future__ import annotations
+
+import datetime as dt
+from typing import Any
+
+from .. import db
+from ..mapping import escalation_label
+
+# 工单挂回它的首条巡检记录，用于取场景、升级层级等派生值
+ORDER_WITH_REC = """
+  FROM dash_order o
+  LEFT JOIN dash_order_record orr
+         ON orr.source_id = o.source_id AND orr.order_rec_id = o.record_id
+  LEFT JOIN dash_record r
+         ON r.source_id = orr.rec_source_id AND r.record_id = orr.insp_rec_id
+        AND r.is_deleted = 0
+"""
+
+
+class Filters:
+    """共用筛选。日期按北京时间，含首尾两端。"""
+
+    def __init__(self, date_from: str | None = None, date_to: str | None = None,
+                 project: str | None = None, std_site: str | None = None,
+                 sub_site: str | None = None, scene: str | None = None,
+                 site_id: int | None = None):
+        self.date_from = date_from
+        self.date_to = date_to
+        self.project = project
+        self.std_site = std_site
+        self.sub_site = sub_site
+        self.scene = scene
+        self.site_id = site_id
+
+    def where(self, user, rec_alias: str = "r", *, scene_col: str | None = None,
+              date_col: str | None = None) -> tuple[str, list]:
+        from .auth import site_filter
+        date_col = date_col or f"{rec_alias}.src_created_at"
+        scene_col = scene_col or f"{rec_alias}.std_scene"
+        clauses, args = [f"{rec_alias}.is_deleted = 0"], []
+
+        perm, perm_args = site_filter(user, rec_alias)
+        clauses.append(perm)
+        args += perm_args
+
+        if self.date_from:
+            clauses.append(f"{date_col} >= %s")
+            args.append(f"{self.date_from} 00:00:00")
+        if self.date_to:
+            clauses.append(f"{date_col} <= %s")
+            args.append(f"{self.date_to} 23:59:59")
+        if self.scene:
+            clauses.append(f"{scene_col} = %s")
+            args.append(self.scene)
+        if self.site_id:
+            clauses.append(f"{rec_alias}.site_id = %s")
+            args.append(self.site_id)
+        if self.project or self.std_site or self.sub_site:
+            sub, sub_args = [], []
+            if self.project:
+                sub.append("s.project = %s")
+                sub_args.append(self.project)
+            if self.std_site:
+                sub.append("s.std_site = %s")
+                sub_args.append(self.std_site)
+            if self.sub_site:
+                sub.append("s.sub_site = %s")
+                sub_args.append(self.sub_site)
+            clauses.append(f"{rec_alias}.site_id IN "
+                           f"(SELECT s.id FROM dash_site s WHERE {' AND '.join(sub)})")
+            args += sub_args
+        return " AND ".join(clauses), args
+
+
+# ───────────────────── 业务总览 ─────────────────────
+
+def overview(conn, user, f: Filters) -> dict[str, Any]:
+    w, a = f.where(user)
+    kpi = db.one(conn, f"""
+        SELECT COUNT(*)                                            AS records,
+               SUM(std_status = 'auto_cleared')                    AS auto_cleared,
+               SUM(std_status IN ('first_alarm','repeat_alarm'))   AS persisting,
+               SUM(std_status = 'first_alarm')                     AS first_alarm,
+               SUM(std_status = 'repeat_alarm')                    AS repeat_alarm,
+               SUM(std_review = 'escalated')                       AS escalated,
+               SUM(escalation_lv >= 4)                             AS high_escalation,
+               COUNT(DISTINCT site_id)                             AS sites,
+               MIN(src_created_at)                                 AS first_at,
+               MAX(src_created_at)                                 AS last_at
+          FROM dash_record r WHERE {w}
+    """, a) or {}
+
+    ow, oa = f.where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    orders = db.one(conn, f"""
+        SELECT COUNT(DISTINCT o.record_id)                                   AS orders,
+               COUNT(DISTINCT CASE WHEN o.std_status='open'      THEN o.record_id END) AS open_cnt,
+               COUNT(DISTINCT CASE WHEN o.std_status='reviewing' THEN o.record_id END) AS reviewing_cnt,
+               COUNT(DISTINCT CASE WHEN o.std_status='done'      THEN o.record_id END) AS done_cnt,
+               COUNT(DISTINCT CASE WHEN o.std_status='rejected'  THEN o.record_id END) AS rejected_cnt
+        {ORDER_WITH_REC} WHERE {ow}
+    """, oa) or {}
+
+    by_day = db.query(conn, f"""
+        SELECT DATE(src_created_at) AS d, COUNT(*) AS n,
+               SUM(std_review='escalated') AS escalated
+          FROM dash_record r WHERE {w} AND src_created_at IS NOT NULL
+         GROUP BY DATE(src_created_at) ORDER BY d
+    """, a)
+    by_scene = db.query(conn, f"""
+        SELECT std_scene AS scene, COUNT(*) AS n,
+               SUM(std_review='escalated') AS escalated
+          FROM dash_record r WHERE {w}
+         GROUP BY std_scene ORDER BY n DESC
+    """, a)
+    top_sites = db.query(conn, f"""
+        SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
+               COUNT(*) AS n, SUM(r.std_review='escalated') AS escalated
+          FROM dash_record r JOIN dash_site s ON s.id = r.site_id
+         WHERE {w} GROUP BY s.id ORDER BY escalated DESC, n DESC LIMIT 10
+    """, a)
+    by_level = db.query(conn, f"""
+        SELECT escalation_lv AS lv, COUNT(*) AS n
+          FROM dash_record r WHERE {w} AND escalation_lv > 0
+         GROUP BY escalation_lv ORDER BY escalation_lv
+    """, a)
+    for r in by_level:
+        r["label"] = escalation_label(r["lv"])
+
+    return {"kpi": {**kpi, **orders}, "by_day": by_day, "by_scene": by_scene,
+            "top_sites": top_sites, "by_level": by_level}
+
+
+# ───────────────────── 地块对比 ─────────────────────
+
+def site_compare(conn, user, f: Filters) -> list[dict]:
+    w, a = f.where(user)
+    rows = db.query(conn, f"""
+        SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
+               s.onboard_date, s.point_count,
+               COUNT(r.id)                         AS records,
+               SUM(r.std_status='auto_cleared')    AS auto_cleared,
+               SUM(r.std_review='escalated')       AS escalated,
+               SUM(r.escalation_lv=1)              AS lv1, SUM(r.escalation_lv=2) AS lv2,
+               SUM(r.escalation_lv=3)              AS lv3, SUM(r.escalation_lv=4) AS lv4,
+               SUM(r.escalation_lv=5)              AS lv5,
+               MAX(r.src_created_at)               AS last_at,
+               DATEDIFF(CURDATE(), s.onboard_date) AS observed_days
+          FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
+         WHERE s.id IN (SELECT site_id FROM dash_source_site)
+         GROUP BY s.id ORDER BY records DESC, s.std_site
+    """, a)
+    owners = {r["site_id"]: r for r in db.query(conn, """
+        SELECT site_id, COUNT(*) AS scenes, SUM(filled_cnt=5) AS full_scenes,
+               SUM(filled_cnt=0) AS empty_scenes
+          FROM dash_site_owner WHERE site_id IS NOT NULL GROUP BY site_id
+    """)}
+    for r in rows:
+        o = owners.get(r["site_id"], {})
+        r["owner_scenes"] = o.get("scenes", 0)
+        r["owner_full"] = o.get("full_scenes", 0)
+        r["owner_empty"] = o.get("empty_scenes", 0)
+    return rows
+
+
+# ───────────────────── 地块详情 ─────────────────────
+
+def site_detail(conn, user, site_id: int, f: Filters) -> dict[str, Any]:
+    from .auth import assert_site_allowed
+    assert_site_allowed(user, site_id)
+    f.site_id = site_id
+    w, a = f.where(user)
+    site = db.one(conn, "SELECT * FROM dash_site WHERE id=%s", (site_id,))
+    by_day = db.query(conn, f"""
+        SELECT DATE(src_created_at) AS d, COUNT(*) AS n,
+               SUM(std_review='escalated') AS escalated
+          FROM dash_record r WHERE {w} AND src_created_at IS NOT NULL
+         GROUP BY DATE(src_created_at) ORDER BY d
+    """, a)
+    by_scene = db.query(conn, f"""
+        SELECT std_scene AS scene, COUNT(*) AS n FROM dash_record r
+         WHERE {w} GROUP BY std_scene ORDER BY n DESC
+    """, a)
+    top_points = db.query(conn, f"""
+        SELECT COALESCE(NULLIF(r.location,''), r.point_code, '未知') AS location,
+               r.std_scene AS scene, COUNT(*) AS n,
+               SUM(r.std_review='escalated') AS escalated,
+               MAX(r.escalation_lv) AS max_lv
+          FROM dash_record r WHERE {w}
+         GROUP BY location, r.std_scene ORDER BY n DESC LIMIT 20
+    """, a)
+    owners = db.query(conn, """
+        SELECT scene, owner, reviewer, manager, director, proj_head, func_head, filled_cnt
+          FROM dash_site_owner WHERE site_id=%s ORDER BY scene
+    """, (site_id,))
+    return {"site": site, "by_day": by_day, "by_scene": by_scene,
+            "top_points": top_points, "owners": owners}
+
+
+# ───────────────────── 明细 ─────────────────────
+
+def records_page(conn, user, f: Filters, *, std_status: str | None = None,
+                 std_review: str | None = None, keyword: str | None = None,
+                 page: int = 1, size: int = 50) -> dict[str, Any]:
+    w, a = f.where(user)
+    if std_status:
+        w += " AND r.std_status = %s"
+        a.append(std_status)
+    if std_review:
+        w += " AND r.std_review = %s"
+        a.append(std_review)
+    if keyword:
+        w += " AND (r.location LIKE %s OR r.ai_conclusion LIKE %s OR r.point_code LIKE %s)"
+        a += [f"%{keyword}%"] * 3
+    total = db.scalar(conn, f"SELECT COUNT(*) FROM dash_record r WHERE {w}", a)
+    size = max(1, min(size, 500))
+    rows = db.query(conn, f"""
+        SELECT r.id, r.record_id, r.source_id, r.auto_no, r.location, r.point_code,
+               r.rule_code, r.std_scene AS scene, r.ai_verdict, r.std_ai_verdict,
+               r.ai_conclusion, r.review_verdict, r.std_review, r.raw_status,
+               r.std_status, r.alarm_times, r.escalation_lv, r.photo_tokens,
+               r.src_created_at, r.src_updated_at,
+               s.project, s.std_site, s.sub_site,
+               (SELECT GROUP_CONCAT(o.order_no) FROM dash_order_record orr
+                  JOIN dash_order o ON o.source_id=orr.source_id AND o.record_id=orr.order_rec_id
+                 WHERE orr.rec_source_id=r.source_id AND orr.insp_rec_id=r.record_id) AS order_nos
+          FROM dash_record r LEFT JOIN dash_site s ON s.id = r.site_id
+         WHERE {w} ORDER BY r.src_created_at DESC, r.id DESC LIMIT %s OFFSET %s
+    """, a + [size, (page - 1) * size])
+    for r in rows:
+        r["escalation_label"] = escalation_label(r["escalation_lv"])
+    return {"total": total, "page": page, "size": size, "rows": rows}
+
+
+def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
+                min_level: int | None = None, page: int = 1,
+                size: int = 50) -> dict[str, Any]:
+    w, a = f.where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    if std_status:
+        w += " AND o.std_status = %s"
+        a.append(std_status)
+    if min_level:
+        w += " AND r.escalation_lv >= %s"
+        a.append(min_level)
+    total = db.scalar(conn, f"SELECT COUNT(DISTINCT o.record_id) {ORDER_WITH_REC} WHERE {w}", a)
+    size = max(1, min(size, 500))
+    rows = db.query(conn, f"""
+        SELECT o.id, o.record_id, o.source_id, o.order_no, o.raw_status, o.std_status,
+               o.reason, o.reason_detail, o.src_created_at, o.src_updated_at,
+               o.src_finished_at,
+               r.location, r.point_code, r.std_scene AS scene, r.ai_conclusion,
+               r.alarm_times, r.escalation_lv, r.photo_tokens, r.record_id AS insp_rec_id,
+               s.project, s.std_site, s.sub_site,
+               ow.owner, ow.director, ow.proj_head, ow.func_head
+        {ORDER_WITH_REC}
+          LEFT JOIN dash_site s ON s.id = o.site_id
+          LEFT JOIN dash_site_owner ow ON ow.site_id = o.site_id AND ow.scene = r.std_scene
+         WHERE {w}
+         GROUP BY o.record_id, o.source_id
+         ORDER BY r.escalation_lv DESC, o.src_created_at DESC LIMIT %s OFFSET %s
+    """, a + [size, (page - 1) * size])
+    for r in rows:
+        r["escalation_label"] = escalation_label(r["escalation_lv"] or 0)
+    return {"total": total, "page": page, "size": size, "rows": rows}
+
+
+# ───────────────────── 运维信息 ─────────────────────
+
+def freshness(conn) -> dict[str, Any]:
+    job = db.one(conn, "SELECT * FROM dash_sync_job ORDER BY id DESC LIMIT 1")
+    stale = db.query(conn, """
+        SELECT s.app_token, s.table_kind, s.last_sync_at, s.last_error, s.consecutive_err,
+               (SELECT CONCAT(d.std_site,'/',d.sub_site) FROM dash_source_site ss
+                  JOIN dash_site d ON d.id=ss.site_id
+                 WHERE ss.source_id=s.id ORDER BY ss.is_primary DESC LIMIT 1) AS site
+          FROM dash_source s
+         WHERE s.is_active=1 AND s.table_kind IN ('record','order')
+           AND (s.consecutive_err > 0 OR s.last_sync_at IS NULL)
+         ORDER BY s.consecutive_err DESC LIMIT 20
+    """)
+    unknown = db.query(conn, """
+        SELECT field, raw_value, hit_count, last_seen FROM dash_unknown_value
+         WHERE resolved=0 ORDER BY hit_count DESC LIMIT 20
+    """)
+    return {"last_job": job, "problem_sources": stale, "unknown_values": unknown}
+
+
+def filter_options(conn, user) -> dict[str, Any]:
+    from .auth import site_filter
+    perm, args = site_filter(user, "s")
+    sites = db.query(conn, f"""
+        SELECT s.id, s.project, s.std_site, s.sub_site, s.point_count, s.onboard_date
+          FROM dash_site s
+         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {perm}
+         ORDER BY s.project, s.std_site, s.sub_site
+    """, args)
+    scenes = [r["std_scene"] for r in db.query(
+        conn, "SELECT DISTINCT std_scene FROM dash_record WHERE std_scene<>'unknown' "
+              "ORDER BY std_scene")]
+    projects = sorted({s["project"] for s in sites if s["project"]})
+    return {"sites": sites, "scenes": scenes, "projects": projects}
