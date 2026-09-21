@@ -231,7 +231,9 @@ function showTip(e, s) {
       <span>未完结</span><span style="color:${openOrders ? "var(--orange)" : "var(--ink-3)"}">${num(openOrders)}</span>
       <span>点位故障</span><span style="color:${s.p_fault ? "var(--red)" : "var(--ink-3)"}">${num(s.p_fault)}</span>
     </div>
-    <div class="foot">${esc(s.district || s.project || "")}　点击看明细</div>`;
+    <div class="foot">${esc(s.district || s.project || "")}${
+      s.cur_version ? `　v${esc(s.cur_version)}` : ""}${
+      s.reported_at ? `　上报 ${fmtT(s.reported_at)}` : ""}　点击看明细</div>`;
   t.hidden = false;
   const pad = 16, w = t.offsetWidth, h = t.offsetHeight;
   t.style.left = Math.min(e.clientX + pad, innerWidth - w - pad) + "px";
@@ -326,7 +328,7 @@ function renderPanels() {
   $("#panel-left").innerHTML = `
     <div class="sec">
       <h3>地块总览</h3>
-      <p class="note">${d.sites.length} 个地块，${d.placed} 个已定位。
+      <p class="note">${d.sites.length} 个已上线地块（版本发布表里有上报记录）。
         右侧数字为 巡检/工单/完结。点一行看明细。</p>
       <div class="slist">${d.sites.map(s => `
         <div class="srow" data-site="${s.site_id}">

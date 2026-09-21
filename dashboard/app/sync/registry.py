@@ -225,6 +225,7 @@ def sync_onboarding(conn, fs: Feishu, cfg) -> dict[str, Any]:
     rows = list(fs.search_records(cfg.feishu.main_app_token, cfg.feishu.table_releases,
                                  page_size=cfg.sync.page_size))
     reported: dict[tuple[str, str], dt.datetime | None] = {}
+    latest: dict[tuple[str, str], tuple[dt.datetime | None, str]] = {}
     for it in rows:
         f = it["fields"]
         std = as_text(f.get("标准地块")) or ""
@@ -233,9 +234,13 @@ def sync_onboarding(conn, fs: Feishu, cfg) -> dict[str, Any]:
             continue
         ms = as_number(f.get("上报时间"))
         when = dt.datetime.fromtimestamp(ms / 1000) if ms else None
+        ver = (as_text(f.get("当前版本")) or "")[:32]
         key = (std, sub)
         if key not in reported or (when and reported[key] and when < reported[key]):
             reported[key] = when
+        # 上线判定取最新一次上报，接入日期取最早一次，两个口径不同
+        if key not in latest or (when and latest[key][0] and when > latest[key][0]):
+            latest[key] = (when, ver)
 
     known = {(r["std_site"], r["sub_site"]): r["id"]
              for r in db.query(conn, "SELECT id,std_site,sub_site FROM dash_site")}
@@ -259,15 +264,28 @@ def sync_onboarding(conn, fs: Feishu, cfg) -> dict[str, Any]:
                        "UPDATE dash_site SET onboard_date=%s WHERE id=%s "
                        "AND onboard_date IS NULL", (when.date(), sid))
 
+    # 上线标记：版本发布表里有上报记录才算上线。
+    # 先全部清空再写，机器下线撤表时标记要跟着消失。
+    db.execute(conn, "UPDATE dash_site SET cur_version=NULL, reported_at=NULL")
+    online = 0
+    for key, (when, ver) in latest.items():
+        sid = known.get(key)
+        if not sid:
+            continue
+        db.execute(conn, "UPDATE dash_site SET cur_version=%s, reported_at=%s WHERE id=%s",
+                   (ver or None, when, sid))
+        online += 1
+
     with_source = {r["site_id"] for r in db.query(
         conn, "SELECT DISTINCT site_id FROM dash_source_site")}
     reported_ids = {known[k] for k in reported if k in known}
     no_table = [f"{a}/{b}" for (a, b), i in known.items()
                 if i in reported_ids and i not in with_source]
 
-    log.info("已上报 %s 个地块，回填接入日期 %s 个，模型配置缺行 %s 个，缺业务表 %s 个",
-             len(reported), updated, len(missing), len(no_table))
-    return {"reported": len(reported), "onboard_filled": updated,
+    log.info("已上报 %s 个地块，标记上线 %s 个，回填接入日期 %s 个，"
+             "模型配置缺行 %s 个，缺业务表 %s 个",
+             len(reported), online, updated, len(missing), len(no_table))
+    return {"reported": len(reported), "online": online, "onboard_filled": updated,
             "not_in_models": missing, "no_business_table": no_table}
 
 

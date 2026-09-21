@@ -12,6 +12,13 @@ from typing import Any
 from .. import db
 from ..mapping import escalation_label
 
+# 看板只展示已上线的地块：既建了业务表，又在版本发布表里有上报记录。
+# 建了表不等于上线——机器没装、没联网的地块会显示成一个没有任何数据的
+# 空壳，看的人会以为是系统漏数，而不是这台机器还没装。
+VISIBLE_SITES = ("SELECT s2.id FROM dash_site s2 "
+                 "WHERE s2.id IN (SELECT site_id FROM dash_source_site) "
+                 "AND s2.reported_at IS NOT NULL")
+
 # 工单挂回它的首条巡检记录，用于取场景、升级层级等派生值
 ORDER_WITH_REC = """
   FROM dash_order o
@@ -48,6 +55,8 @@ class Filters:
         perm, perm_args = site_filter(user, rec_alias, scene_col)
         clauses.append(perm)
         args += perm_args
+        # 未上线地块的历史数据也不展示，否则总览数字和地图对不上
+        clauses.append(f"{rec_alias}.site_id IN ({VISIBLE_SITES})")
 
         if self.date_from:
             clauses.append(f"{date_col} >= %s")
@@ -156,7 +165,7 @@ def site_compare(conn, user, f: Filters) -> list[dict]:
                MAX(r.src_created_at)               AS last_at,
                DATEDIFF(CURDATE(), s.onboard_date) AS observed_days
           FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
-         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm}
+         WHERE s.id IN ({VISIBLE_SITES}) AND {sperm}
          GROUP BY s.id ORDER BY records DESC, s.std_site
     """, a + sargs)
     owners = {r["site_id"]: r for r in db.query(conn, """
@@ -301,7 +310,7 @@ def filter_options(conn, user) -> dict[str, Any]:
     sites = db.query(conn, f"""
         SELECT s.id, s.project, s.std_site, s.sub_site, s.point_count, s.onboard_date
           FROM dash_site s
-         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {perm}
+         WHERE s.id IN ({VISIBLE_SITES}) AND {perm}
          ORDER BY s.project, s.std_site, s.sub_site
     """, args)
     scenes = [r["std_scene"] for r in db.query(
@@ -342,7 +351,7 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                           AND r.src_created_at >= {since}) AS recent
           FROM dash_point p
           JOIN dash_site s ON s.id = p.site_id
-         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm} AND {narrow}
+         WHERE s.id IN ({VISIBLE_SITES}) AND {sperm} AND {narrow}
          ORDER BY s.project, s.sub_site, p.point_code
     """, sargs + nargs)
 
@@ -396,7 +405,7 @@ def site_map(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                SUM(p.is_active = 1 AND p.err_log IS NOT NULL
                    AND p.err_log <> '')                              AS faulty
           FROM dash_site s LEFT JOIN dash_point p ON p.site_id = s.id
-         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm}
+         WHERE s.id IN ({VISIBLE_SITES}) AND {sperm}
          GROUP BY s.id ORDER BY s.point_count DESC
     """, sargs)
     for r in rows:
@@ -455,6 +464,7 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
     sites = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                s.lng, s.lat, s.district, s.point_count,
+               s.cur_version, s.reported_at,
                (SELECT COUNT(*) FROM dash_point p
                  WHERE p.site_id=s.id AND p.is_active=0)                     AS p_dead,
                (SELECT COUNT(*) FROM dash_point p
@@ -474,7 +484,7 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                SUM(r.std_status='auto_cleared')                              AS closed,
                MAX(r.src_created_at)                                         AS last_at
           FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
-         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm}
+         WHERE s.id IN ({VISIBLE_SITES}) AND {sperm}
          GROUP BY s.id ORDER BY records DESC, s.point_count DESC
     """, a + sargs)
     for r in sites:
