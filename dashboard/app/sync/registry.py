@@ -163,7 +163,7 @@ def sync_points(conn, fs: Feishu, cfg) -> int:
 
 def sync_owners(conn, fs: Feishu, cfg) -> int:
     """责任人配置。缺口就是管理层要的可行动指标，所以统计填充数。"""
-    from ..mapping import as_people
+    from ..mapping import as_people, as_open_ids
     now = dt.datetime.now()
     sources = db.query(conn, """
         SELECT s.id, s.app_token, s.table_id,
@@ -181,20 +181,20 @@ def sync_owners(conn, fs: Feishu, cfg) -> int:
             continue
         for it in recs:
             f = it["fields"]
-            people = {
-                "owner": as_people(f.get("责任人")),
-                "reviewer": as_people(f.get("审核人")),
-                "manager": as_people(f.get("专业经理")),
-                "director": as_people(f.get("地块主任")),
-                "proj_head": as_people(f.get("项目总")),
-                "func_head": as_people(f.get("职能责任人")),
+            src = {
+                "owner": f.get("责任人"), "reviewer": f.get("审核人"),
+                "manager": f.get("专业经理"), "director": f.get("地块主任"),
+                "proj_head": f.get("项目总"), "func_head": f.get("职能责任人"),
             }
+            people = {k: as_people(v) for k, v in src.items()}
+            # open_id 是飞书免登唯一能对上的标识，姓名会重名也会改
+            ids = {f"{k}_ids": as_open_ids(v) for k, v in src.items()}
             import json as _json
             chat = f.get("推送群组")
             rows.append({
                 "source_id": s["id"], "site_id": s["site_id"],
                 "scene": (as_text(f.get("场景分类")) or "未分类")[:32],
-                **people,
+                **people, **ids,
                 "chat_json": _json.dumps(chat, ensure_ascii=False) if chat else None,
                 # 审核人不在升级链上，且实测全库从未填过，不计入
                 "filled_cnt": sum(1 for k, v in people.items()
@@ -204,8 +204,9 @@ def sync_owners(conn, fs: Feishu, cfg) -> int:
     if rows:
         db.upsert(conn, "dash_site_owner", rows,
                   update_cols=["site_id", "owner", "reviewer", "manager", "director",
-                               "proj_head", "func_head", "chat_json", "filled_cnt",
-                               "synced_at"])
+                               "proj_head", "func_head", "owner_ids", "reviewer_ids",
+                               "manager_ids", "director_ids", "proj_head_ids",
+                               "func_head_ids", "chat_json", "filled_cnt", "synced_at"])
     log.info("责任人配置 %s 行，失败源 %s 个", len(rows), failed)
     return len(rows)
 
@@ -263,3 +264,71 @@ def sync_onboarding(conn, fs: Feishu, cfg) -> dict[str, Any]:
              len(reported), updated, len(missing), len(no_table))
     return {"reported": len(reported), "onboard_filled": updated,
             "not_in_models": missing, "no_business_table": no_table}
+
+
+# 升级链上的五个角色。审核人不在链上，且实测全库从未填过，不授权。
+GRANT_ROLES = [("owner_ids", "地块责任人"), ("manager_ids", "专业经理"),
+               ("director_ids", "地块主任"), ("proj_head_ids", "项目总"),
+               ("func_head_ids", "职能负责人")]
+
+
+def rebuild_owner_grants(conn) -> dict[str, Any]:
+    """按责任人配置重建授权。
+
+    只重建 origin='owner' 的行，人工授予的 origin='manual' 原样保留。
+    这是整套设计的核心：在飞书里改责任人，次日同步后权限自动跟上，
+    不需要第二个地方维护。
+
+    人还没在看板登录过时，dash_user 里没有他的行，这里先不建账号——
+    首次免登时自动建号并立刻补授权，见 api/main.py 的回调。
+    """
+    known = {r["open_id"]: r["id"] for r in db.query(
+        conn, "SELECT id, open_id FROM dash_user WHERE open_id IS NOT NULL")}
+    rows = db.query(conn, """
+        SELECT site_id, scene, owner_ids, manager_ids, director_ids,
+               proj_head_ids, func_head_ids
+          FROM dash_site_owner WHERE site_id IS NOT NULL
+    """)
+    wanted: set[tuple[int, int, str, str]] = set()
+    unknown: set[str] = set()
+    for r in rows:
+        for col, label in GRANT_ROLES:
+            for oid in (r[col] or "").split(","):
+                oid = oid.strip()
+                if not oid:
+                    continue
+                uid = known.get(oid)
+                if uid:
+                    wanted.add((uid, r["site_id"], r["scene"], label))
+                else:
+                    unknown.add(oid)
+
+    db.execute(conn, "DELETE FROM dash_grant WHERE origin='owner'")
+    if wanted:
+        db.upsert(conn, "dash_grant",
+                  [{"user_id": u, "site_id": s, "scene": sc, "origin": "owner",
+                    "role_label": lb} for u, s, sc, lb in wanted],
+                  update_cols=["role_label"])
+    log.info("授权重建：%s 条（覆盖 %s 个已登录用户），另有 %s 个责任人尚未登录过",
+             len(wanted), len({w[0] for w in wanted}), len(unknown))
+    return {"grants": len(wanted), "users": len({w[0] for w in wanted}),
+            "not_yet_logged_in": len(unknown)}
+
+
+def grants_for_open_id(conn, open_id: str, user_id: int) -> int:
+    """首次登录时立刻给这个人补上 owner 授权，不用等次日同步。"""
+    rows = db.query(conn, """
+        SELECT site_id, scene, owner_ids, manager_ids, director_ids,
+               proj_head_ids, func_head_ids
+          FROM dash_site_owner WHERE site_id IS NOT NULL
+    """)
+    out = []
+    for r in rows:
+        for col, label in GRANT_ROLES:
+            if open_id in [x.strip() for x in (r[col] or "").split(",")]:
+                out.append({"user_id": user_id, "site_id": r["site_id"],
+                            "scene": r["scene"], "origin": "owner",
+                            "role_label": label})
+    if out:
+        db.upsert(conn, "dash_grant", out, update_cols=["role_label"])
+    return len(out)

@@ -10,7 +10,7 @@ python -m app.migrate                  # 建表，可重复执行
 python -m app.init_admin <用户名>       # 建管理员，密码只打印一次
 python -m app.sync.runner registry     # 登记地块/数据源/点位/责任人
 python -m app.sync.runner full         # 首次全量导入
-uvicorn app.api.main:app --port 8010
+uvicorn app.api.main:app --port 13520
 ```
 
 日常由 systemd 托管：`ai-dashboard-api.service` 常驻，

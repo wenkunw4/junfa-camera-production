@@ -45,7 +45,7 @@ class Filters:
         scene_col = scene_col or f"{rec_alias}.std_scene"
         clauses, args = [f"{rec_alias}.is_deleted = 0"], []
 
-        perm, perm_args = site_filter(user, rec_alias)
+        perm, perm_args = site_filter(user, rec_alias, scene_col)
         clauses.append(perm)
         args += perm_args
 
@@ -172,7 +172,7 @@ def site_compare(conn, user, f: Filters) -> list[dict]:
 
 def site_detail(conn, user, site_id: int, f: Filters) -> dict[str, Any]:
     from .auth import assert_site_allowed
-    assert_site_allowed(user, site_id)
+    assert_site_allowed(conn, user, site_id)
     f.site_id = site_id
     w, a = f.where(user)
     site = db.one(conn, "SELECT * FROM dash_site WHERE id=%s", (site_id,))

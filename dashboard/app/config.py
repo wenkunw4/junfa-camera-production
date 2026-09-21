@@ -51,9 +51,14 @@ class SyncConfig:
 @dataclass
 class APIConfig:
     host: str = "0.0.0.0"
-    port: int = 8010
+    port: int = 13520
     session_hours: int = 12
     secret_key: str = ""
+    # 飞书回调地址。留空则按请求推断，换端口/换机器不用改配置；
+    # 但飞书后台登记的必须和实际发出去的完全一致，所以正式环境建议写死。
+    feishu_redirect: str = ""
+    # 关掉后只能用密码登录，排障时用
+    feishu_login: bool = True
 
 
 @dataclass
@@ -93,4 +98,6 @@ def load(path: str | Path | None = None) -> Config:
         cfg.feishu.app_secret = env["FEISHU_APP_SECRET"]
     if env.get("DASH_SECRET_KEY"):
         cfg.api.secret_key = env["DASH_SECRET_KEY"]
+    if env.get("DASH_FEISHU_REDIRECT"):
+        cfg.api.feishu_redirect = env["DASH_FEISHU_REDIRECT"]
     return cfg

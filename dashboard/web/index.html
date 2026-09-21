@@ -15,6 +15,11 @@
     <label>密码<input id="p" type="password" autocomplete="current-password" required></label>
     <button type="submit">登录</button>
     <div class="err" id="login-err" hidden></div>
+    <div id="feishu-box" hidden>
+      <div class="or">或</div>
+      <a class="feishu-btn" href="/api/auth/feishu/login">用飞书账号登录</a>
+      <p class="hint">用飞书登录后，能看到的地块由业务表里的责任人配置决定。</p>
+    </div>
   </form>
 </div>
 

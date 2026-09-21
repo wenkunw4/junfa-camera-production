@@ -77,10 +77,17 @@ class CurrentUser:
     role: str
     all_sites: bool
     site_ids: list[int]
+    open_id: str | None = None
+    source: str = "local"
+    grant_count: int = 0
 
     @property
     def is_admin(self) -> bool:
         return self.role == "admin"
+
+    @property
+    def has_any_grant(self) -> bool:
+        return self.all_sites or self.is_admin or self.grant_count > 0
 
 
 def load_user(request: Request) -> CurrentUser:
@@ -97,9 +104,13 @@ def load_user(request: Request) -> CurrentUser:
                    (data["uid"],))
         if not u:
             raise HTTPException(401, "账号不存在或已停用")
+        n = db.scalar(conn, "SELECT COUNT(*) FROM dash_grant WHERE user_id=%s", (u["id"],))
         sites = [r["site_id"] for r in db.query(
-            conn, "SELECT site_id FROM dash_user_site WHERE user_id=%s", (u["id"],))]
-    return CurrentUser(u["id"], u["username"], u["role"], bool(u["all_sites"]), sites)
+            conn, "SELECT DISTINCT site_id FROM dash_grant "
+                  "WHERE user_id=%s AND site_id IS NOT NULL", (u["id"],))]
+    return CurrentUser(u["id"], u["username"], u["role"], bool(u["all_sites"]), sites,
+                       open_id=u.get("open_id"), source=u.get("source") or "local",
+                       grant_count=n or 0)
 
 
 def require_admin(user: CurrentUser = Depends(load_user)) -> CurrentUser:
@@ -108,18 +119,38 @@ def require_admin(user: CurrentUser = Depends(load_user)) -> CurrentUser:
     return user
 
 
-def site_filter(user: CurrentUser, alias: str = "r") -> tuple[str, list]:
-    """返回 (SQL 片段, 参数)。无权限时返回恒假条件，而不是放行。"""
+def site_filter(user: CurrentUser, alias: str = "r",
+                scene_col: str | None = None) -> tuple[str, list]:
+    """授权过滤。返回 (SQL 片段, 参数)。
+
+    授权单元是 (地块, 场景)，NULL 当通配符：
+      (NULL, NULL)      全部地块全部场景，管理层一行搞定
+      (12,   NULL)      某地块全部场景，地块主任
+      (NULL, '环境类')   全部地块的环境类，职能负责人
+      (12,   '环境类')   某地块的环境类，地块责任人
+
+    没有任何授权时返回恒假条件，而不是放行——权限是查询层的硬约束。
+    """
     if user.all_sites or user.is_admin:
         return "1=1", []
-    if not user.site_ids:
+    if not user.grant_count:
         return "1=0", []
-    marks = ",".join(["%s"] * len(user.site_ids))
-    return f"{alias}.site_id IN ({marks})", list(user.site_ids)
+    scene_col = scene_col or f"{alias}.std_scene"
+    return (f"EXISTS (SELECT 1 FROM dash_grant g WHERE g.user_id=%s "
+            f"AND (g.site_id IS NULL OR g.site_id = {alias}.site_id) "
+            f"AND (g.scene IS NULL OR g.scene = {scene_col}))"), [user.id]
 
 
-def assert_site_allowed(user: CurrentUser, site_id: int) -> None:
+def assert_site_allowed(conn, user: CurrentUser, site_id: int) -> None:
+    """地块级判断：该地块下任一场景有授权即放行，具体行仍由 site_filter 过滤。
+
+    连接由调用方传入——调用点都在请求处理里，那里已经有连接了，
+    另开一条既浪费又会把这个模块和 app 实例绑死。
+    """
     if user.all_sites or user.is_admin:
         return
-    if site_id not in user.site_ids:
+    ok = user.grant_count and db.scalar(
+        conn, "SELECT COUNT(*) FROM dash_grant WHERE user_id=%s "
+              "AND (site_id IS NULL OR site_id=%s)", (user.id, site_id))
+    if not ok:
         raise HTTPException(403, "无权访问该地块")

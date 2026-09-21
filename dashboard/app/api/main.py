@@ -1,4 +1,4 @@
-"""FastAPI 应用。端口 8010，避开已占用的 8000/8001。"""
+"""FastAPI 应用。端口 13520，避开已占用的 8000/8001/8326/8521。"""
 from __future__ import annotations
 
 import csv
@@ -18,6 +18,7 @@ from .. import db
 from ..config import ROOT, load
 from ..feishu import Feishu
 from . import queries as q
+from .feishu_auth import router as feishu_router
 from .auth import (COOKIE, CurrentUser, load_user, make_session, require_admin,
                    hash_password, verify_password, assert_site_allowed)
 
@@ -34,7 +35,9 @@ def _startup() -> None:
         log.warning("未设置 DASH_SECRET_KEY，本次使用临时密钥，重启后会话失效")
     app.state.cfg = cfg
     app.state.feishu = Feishu(cfg.feishu)
-    log.info("看板 API 启动，库 %s@%s", cfg.db.database, cfg.db.host)
+    log.info("看板 API 启动，库 %s@%s，飞书免登 %s",
+             cfg.db.database, cfg.db.host,
+             "开" if cfg.api.feishu_login and cfg.feishu.app_id else "关")
 
 
 def conn_dep():
@@ -90,8 +93,9 @@ def logout(response: Response) -> dict:
 
 @app.get("/api/me")
 def me(user: CurrentUser = Depends(load_user)) -> dict:
-    return {"username": user.username, "role": user.role,
-            "all_sites": user.all_sites, "site_count": len(user.site_ids)}
+    return {"username": user.username, "role": user.role, "source": user.source,
+            "all_sites": user.all_sites, "site_count": len(user.site_ids),
+            "grant_count": user.grant_count}
 
 
 # ───────────────────── 业务查询 ─────────────────────
@@ -152,7 +156,7 @@ def photo(record_id: str, index: int, user: CurrentUser = Depends(load_user),
     if not row or not row["photo_tokens"]:
         raise HTTPException(404, "无截图")
     if row["site_id"]:
-        assert_site_allowed(user, row["site_id"])
+        assert_site_allowed(c, user, row["site_id"])
     try:
         tokens = json.loads(row["photo_tokens"])
     except (ValueError, TypeError):
@@ -250,6 +254,17 @@ async def create_user(request: Request, admin: CurrentUser = Depends(require_adm
             db.execute(c, "INSERT IGNORE INTO dash_user_site (user_id, site_id) "
                           "VALUES (%s,%s)", (uid, int(sid)))
     return {"id": uid, "username": username}
+
+
+app.include_router(feishu_router)
+
+
+@app.get("/api/auth/options")
+def auth_options() -> dict:
+    """前端据此决定显不显示「飞书登录」按钮。"""
+    cfg = app.state.cfg
+    return {"feishu": bool(cfg.api.feishu_login and cfg.feishu.app_id),
+            "password": True}
 
 
 # ───────────────────── 静态前端 ─────────────────────

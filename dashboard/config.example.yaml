@@ -16,5 +16,5 @@ sync:
   fallback_ratio: 3.0
 
 api:
-  port: 8010
+  port: 13520
   secret_key: ""        # DASH_SECRET_KEY

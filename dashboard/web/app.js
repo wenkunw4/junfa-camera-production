@@ -489,7 +489,10 @@ async function render() {
 async function boot() {
   const me = await api("/api/me");
   state.user = me;
-  $("#who").textContent = `${me.username}${me.all_sites ? "" : `（${me.site_count} 个地块）`}`;
+  const scope = me.all_sites ? "全部地块"
+    : `${me.site_count} 个地块 / ${me.grant_count} 条授权`;
+  $("#who").textContent = `${me.username}（${scope}）`;
+  $("#who").title = me.source === "feishu" ? "飞书账号，权限来自责任人配置" : "本地账号";
   state.options = await api("/api/filters");
   fillOptions();
   showApp();
@@ -497,4 +500,10 @@ async function boot() {
   setInterval(loadFreshness, 300000);
 }
 
-boot().catch(() => showLogin());
+boot().catch(async () => {
+  showLogin();
+  try {
+    const o = await (await fetch("/api/auth/options")).json();
+    $("#feishu-box").hidden = !o.feishu;
+  } catch { /* 拿不到就只显示密码登录 */ }
+});

@@ -172,6 +172,18 @@ def as_people(v: Any) -> str | None:
     return ",".join(names) or None
 
 
+def as_open_ids(v: Any) -> str | None:
+    """人员字段 → 「ou_xxx,ou_yyy」。飞书免登返回的就是 open_id，
+    姓名会重名也会改，对不上人。"""
+    if not v:
+        return None
+    items = v.get("value") if isinstance(v, dict) else v
+    if not isinstance(items, list):
+        return None
+    ids = [x["id"] for x in items if isinstance(x, dict) and x.get("id")]
+    return ",".join(ids) or None
+
+
 def link_ids(v: Any) -> list[str]:
     """关联字段 → record_id 列表。"""
     if not v:
