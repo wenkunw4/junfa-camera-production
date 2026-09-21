@@ -74,13 +74,14 @@ class Mapper:
         if not self.unknowns:
             return 0
         now = dt.datetime.now()
-        rows = [(f, v, n, now, now, n, now) for (f, v), n in self.unknowns.items()]
+        rows = [(f, v, n, now, now) for (f, v), n in self.unknowns.items()]
         with conn.cursor() as cur:
             cur.executemany(
                 "INSERT INTO dash_unknown_value "
                 "(field, raw_value, hit_count, first_seen, last_seen) "
                 "VALUES (%s,%s,%s,%s,%s) "
-                "ON DUPLICATE KEY UPDATE hit_count=hit_count+%s, last_seen=%s",
+                "ON DUPLICATE KEY UPDATE hit_count=hit_count+VALUES(hit_count), "
+                "last_seen=VALUES(last_seen)",
                 rows)
         n = len(self.unknowns)
         for (field, value), cnt in sorted(self.unknowns.items(), key=lambda x: -x[1])[:10]:

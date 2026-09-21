@@ -123,3 +123,16 @@ def test_whitelist_refresh_preserves_manual_local_grants(conn,seed):
     seed('dash_grant',user_id=2,site_id=1,origin='allow',role_label='白名单')
     registry.apply_whitelist(conn)
     assert db.query(conn,'SELECT user_id,origin FROM dash_grant')==[{'user_id':1,'origin':'manual'}]
+
+
+def test_unknown_values_batch_insert_and_increment(conn):
+    conn.raw.execute('CREATE UNIQUE INDEX unknown_key ON dash_unknown_value(field,raw_value)')
+    mapper=Mapper([])
+    mapper.map('status','unexpected')
+    mapper.map('status','unexpected')
+    mapper.map('review','another')
+    assert mapper.flush_unknowns(conn)==2
+    assert not mapper.unknowns
+    mapper.map('status','unexpected')
+    assert mapper.flush_unknowns(conn)==1
+    assert db.scalar(conn,"SELECT hit_count FROM dash_unknown_value WHERE field='status'")==3
