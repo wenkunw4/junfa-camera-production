@@ -140,6 +140,12 @@ def orders(f: q.Filters = Depends(_filters), std_status: str | None = None,
                          page=page, size=size)
 
 
+@app.get("/api/points")
+def points(f: q.Filters = Depends(_filters), days: int = 7,
+           user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.point_grid(c, user, f, days=days)
+
+
 @app.get("/api/freshness")
 def freshness(user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.freshness(c)

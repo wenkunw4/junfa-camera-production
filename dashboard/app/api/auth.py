@@ -120,7 +120,8 @@ def require_admin(user: CurrentUser = Depends(load_user)) -> CurrentUser:
 
 
 def site_filter(user: CurrentUser, alias: str = "r",
-                scene_col: str | None = None) -> tuple[str, list]:
+                scene_col: str | None = None,
+                site_col: str | None = None) -> tuple[str, list]:
     """授权过滤。返回 (SQL 片段, 参数)。
 
     授权单元是 (地块, 场景)，NULL 当通配符：
@@ -130,15 +131,26 @@ def site_filter(user: CurrentUser, alias: str = "r",
       (12,   '环境类')   某地块的环境类，地块责任人
 
     没有任何授权时返回恒假条件，而不是放行——权限是查询层的硬约束。
+
+    site_col / scene_col 要按被过滤的表给：
+      dash_record / dash_order   site_id + std_scene，用默认值
+      dash_site                  主键叫 id，且没有场景列，传 site_col="s.id"
+                                 且 scene_col 显式给 "" 表示不按场景限制
+    写错列名会让整个接口 500，前端拿不到筛选项就退回登录页，
+    看起来像「授权后还是没登录上」，排查方向完全跑偏。
     """
     if user.all_sites or user.is_admin:
         return "1=1", []
     if not user.grant_count:
         return "1=0", []
-    scene_col = scene_col or f"{alias}.std_scene"
+    site_col = site_col or f"{alias}.site_id"
+    if scene_col is None:
+        scene_col = f"{alias}.std_scene"
+    scene_cond = (f" AND (g.scene IS NULL OR g.scene = {scene_col})"
+                  if scene_col else "")
     return (f"EXISTS (SELECT 1 FROM dash_grant g WHERE g.user_id=%s "
-            f"AND (g.site_id IS NULL OR g.site_id = {alias}.site_id) "
-            f"AND (g.scene IS NULL OR g.scene = {scene_col}))"), [user.id]
+            f"AND (g.site_id IS NULL OR g.site_id = {site_col})"
+            f"{scene_cond})"), [user.id]
 
 
 def assert_site_allowed(conn, user: CurrentUser, site_id: int) -> None:

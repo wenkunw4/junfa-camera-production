@@ -32,9 +32,13 @@ a{color:var(--blue)}
 .or{text-align:center;color:var(--ink-3);font-size:12px;margin:2px 0 10px;
   display:flex;align-items:center;gap:10px}
 .or::before,.or::after{content:"";flex:1;height:1px;background:var(--line)}
-.feishu-btn{display:block;text-align:center;padding:8px 14px;border-radius:var(--radius);
+.feishu-btn{display:block;text-align:center;padding:10px 14px;border-radius:var(--radius);
   border:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:14px}
 .feishu-btn:hover{border-color:var(--blue);color:var(--blue)}
+.feishu-btn.primary{background:var(--blue);border-color:var(--blue);color:#fff;
+  font-weight:600;padding:11px 14px;margin-top:4px}
+.feishu-btn.primary:hover{background:#1d5490;border-color:#1d5490;color:#fff}
+#login-form{display:flex;flex-direction:column;gap:12px;margin-top:6px}
 .hint{margin:9px 0 0;font-size:12px;color:var(--ink-3);line-height:1.5}
 
 /* 顶栏 */
@@ -162,4 +166,79 @@ body.screen .bar-track{background:#222a34}
   .topbar .right{width:100%;margin-left:0}
   main{padding:12px}
   .bar-row{grid-template-columns:76px 1fr 86px}
+}
+
+
+/* ══════════════ 科技风主题 ══════════════
+   深色底 + 青蓝主色 + 等宽数字 + 细发光。
+   只在 body.tech 下生效，加个开关是因为白天在会议室投屏时
+   深色反而看不清，两套都留着让人自己选。 */
+body.tech{
+  --bg:#070b12; --surface:#0d141f; --line:#1b2637; --line-2:#141d2b;
+  --ink:#dce6f2; --ink-2:#8ba0bb; --ink-3:#556880;
+  --blue:#2fd3e1; --blue-soft:#0f2730;
+  --orange:#f0a641; --orange-soft:#2a2013;
+  --red:#ff5c6c; --green:#3ddc97; --purple:#9d8cff;
+  color-scheme: dark;
+  background-image:
+    linear-gradient(rgba(47,211,225,.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(47,211,225,.035) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+body.tech .topbar{background:rgba(13,20,31,.86);backdrop-filter:blur(8px);
+  border-bottom:1px solid var(--line)}
+body.tech .brand{color:var(--blue);letter-spacing:1px;
+  text-shadow:0 0 14px rgba(47,211,225,.45)}
+body.tech .filters{background:rgba(13,20,31,.7)}
+body.tech .card,body.tech .kpi{
+  background:linear-gradient(160deg, rgba(20,31,48,.92), rgba(10,16,26,.92));
+  border:1px solid var(--line);position:relative}
+/* 卡片左上角一小段高亮边，比整圈发光克制，也更像仪表 */
+body.tech .card::before,body.tech .kpi::before{
+  content:"";position:absolute;left:-1px;top:-1px;width:26px;height:2px;
+  background:var(--blue);box-shadow:0 0 10px var(--blue)}
+body.tech .kpi .v{font-family:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+  letter-spacing:-.5px;text-shadow:0 0 18px currentColor}
+body.tech .tabs button.on{text-shadow:0 0 12px rgba(47,211,225,.6)}
+body.tech th{background:rgba(13,20,31,.96);color:var(--blue);
+  text-transform:none;letter-spacing:.5px;border-bottom:1px solid var(--line)}
+body.tech tbody tr:hover{background:rgba(47,211,225,.07)}
+body.tech td.n,body.tech th.n{font-family:"IBM Plex Mono",ui-monospace,monospace}
+body.tech input,body.tech select{background:#0b1420;border-color:var(--line);
+  color:var(--ink)}
+body.tech button{box-shadow:0 0 12px rgba(47,211,225,.25)}
+body.tech button.ghost{box-shadow:none}
+body.tech .bar-fill{box-shadow:0 0 10px currentColor}
+body.tech .login-card{background:linear-gradient(160deg,rgba(20,31,48,.95),rgba(10,16,26,.95));
+  border-color:var(--line)}
+
+/* ══════════════ 点位点亮矩阵 ══════════════ */
+.grid-legend{display:flex;gap:18px;flex-wrap:wrap;font-size:12.5px;
+  color:var(--ink-2);margin:0 0 14px}
+.grid-legend span{display:flex;align-items:center;gap:6px}
+.dot{width:10px;height:10px;border-radius:2px;display:inline-block}
+.dot.live{background:var(--green)}
+.dot.idle{background:var(--orange)}
+.dot.dead{background:var(--ink-3)}
+body.tech .dot.live{box-shadow:0 0 8px var(--green)}
+body.tech .dot.idle{box-shadow:0 0 8px var(--orange)}
+
+.site-grid{display:flex;flex-direction:column;gap:14px}
+.site-row{display:grid;grid-template-columns:150px 1fr;gap:14px;align-items:start}
+.site-row .meta{font-size:12.5px;line-height:1.5}
+.site-row .meta b{display:block;color:var(--ink);font-weight:600;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.site-row .meta em{font-style:normal;color:var(--ink-3);
+  font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:11.5px}
+.cells{display:flex;flex-wrap:wrap;gap:3px}
+.cell{width:13px;height:13px;border-radius:2px;background:var(--ink-3);
+  opacity:.35;cursor:default;transition:transform .12s}
+.cell.live{background:var(--green);opacity:1}
+.cell.idle{background:var(--orange);opacity:.85}
+.cell:hover{transform:scale(1.5);opacity:1;position:relative;z-index:2}
+body.tech .cell.live{box-shadow:0 0 6px var(--green)}
+body.tech .cell.idle{box-shadow:0 0 5px var(--orange)}
+
+@media (max-width:760px){
+  .site-row{grid-template-columns:1fr;gap:6px}
 }

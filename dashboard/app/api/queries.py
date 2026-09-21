@@ -140,6 +140,10 @@ def overview(conn, user, f: Filters) -> dict[str, Any]:
 
 def site_compare(conn, user, f: Filters) -> list[dict]:
     w, a = f.where(user)
+    # 地块级权限要单独加在 WHERE 上。只把它放在 JOIN 条件里的话，
+    # 未授权地块照样会列出来（数据全是 0），等于泄漏了全部地块名单。
+    from .auth import site_filter
+    sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
     rows = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                s.onboard_date, s.point_count,
@@ -152,9 +156,9 @@ def site_compare(conn, user, f: Filters) -> list[dict]:
                MAX(r.src_created_at)               AS last_at,
                DATEDIFF(CURDATE(), s.onboard_date) AS observed_days
           FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
-         WHERE s.id IN (SELECT site_id FROM dash_source_site)
+         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm}
          GROUP BY s.id ORDER BY records DESC, s.std_site
-    """, a)
+    """, a + sargs)
     owners = {r["site_id"]: r for r in db.query(conn, """
         SELECT site_id, COUNT(*) AS scenes, SUM(filled_cnt=5) AS full_scenes,
                SUM(filled_cnt=0) AS empty_scenes
@@ -292,7 +296,8 @@ def freshness(conn) -> dict[str, Any]:
 
 def filter_options(conn, user) -> dict[str, Any]:
     from .auth import site_filter
-    perm, args = site_filter(user, "s")
+    # dash_site 的主键叫 id，也没有场景列，所以要显式指明
+    perm, args = site_filter(user, "s", scene_col="", site_col="s.id")
     sites = db.query(conn, f"""
         SELECT s.id, s.project, s.std_site, s.sub_site, s.point_count, s.onboard_date
           FROM dash_site s
@@ -304,3 +309,47 @@ def filter_options(conn, user) -> dict[str, Any]:
               "ORDER BY std_scene")]
     projects = sorted({s["project"] for s in sites if s["project"]})
     return {"sites": sites, "scenes": scenes, "projects": projects}
+
+
+# ───────────────────── 点位点亮 ─────────────────────
+
+def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
+    """点位状态矩阵。
+
+    三态而不是两态：「有效但近期没动静」是最值得看的一类——点位配好了、
+    状态是有效，但没产生过任何巡检记录，说明摄像头不通或规则没配。
+    只分有效/无效的话这批会被算进「正常」，问题就藏住了。
+    """
+    from .auth import site_filter
+    sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
+    since = f"DATE_SUB(NOW(), INTERVAL {int(days)} DAY)"
+    rows = db.query(conn, f"""
+        SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
+               p.id, p.point_code, p.point_name, p.scene, p.is_active,
+               EXISTS (SELECT 1 FROM dash_record r
+                        WHERE r.site_id = p.site_id
+                          AND r.point_code = p.point_code
+                          AND r.src_created_at >= {since}) AS recent
+          FROM dash_point p
+          JOIN dash_site s ON s.id = p.site_id
+         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm}
+         ORDER BY s.project, s.sub_site, p.point_code
+    """, sargs)
+
+    sites: dict[int, dict] = {}
+    for r in rows:
+        st = sites.setdefault(r["site_id"], {
+            "site_id": r["site_id"], "project": r["project"],
+            "std_site": r["std_site"], "sub_site": r["sub_site"],
+            "points": [], "live": 0, "idle": 0, "dead": 0})
+        state = "dead" if not r["is_active"] else ("live" if r["recent"] else "idle")
+        st[state] += 1
+        st["points"].append({
+            "code": r["point_code"], "name": r["point_name"],
+            "scene": r["scene"], "state": state})
+    out = sorted(sites.values(), key=lambda x: -(len(x["points"])))
+    total = {"live": sum(s["live"] for s in out), "idle": sum(s["idle"] for s in out),
+             "dead": sum(s["dead"] for s in out)}
+    total["points"] = sum(total.values())
+    total["sites"] = len(out)
+    return {"sites": out, "total": total, "days": days}

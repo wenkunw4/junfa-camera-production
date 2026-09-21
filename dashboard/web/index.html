@@ -8,19 +8,24 @@
 </head>
 <body>
 <div id="login" class="login-wrap">
-  <form class="login-card" id="login-form">
+  <div class="login-card">
     <h1>AI 巡检业务看板</h1>
-    <p class="sub">请使用分配的账号登录</p>
-    <label>用户名<input id="u" autocomplete="username" required></label>
-    <label>密码<input id="p" type="password" autocomplete="current-password" required></label>
-    <button type="submit">登录</button>
+    <p class="sub">巡检记录、工单进度与责任人配置</p>
+    <a class="feishu-btn primary" id="feishu-go" href="/api/auth/feishu/login">
+      用飞书账号登录
+    </a>
+    <p class="hint">登录后能看到哪些地块，由飞书业务表里的「责任人」配置决定。
+      如果你是地块责任人、专业经理、地块主任、项目总或职能负责人，会自动获得对应权限。</p>
     <div class="err" id="login-err" hidden></div>
-    <div id="feishu-box" hidden>
-      <div class="or">或</div>
-      <a class="feishu-btn" href="/api/auth/feishu/login">用飞书账号登录</a>
-      <p class="hint">用飞书登录后，能看到的地块由业务表里的责任人配置决定。</p>
-    </div>
-  </form>
+
+    <!-- 应急入口：飞书不可用时，地址栏加 ?local=1 显示密码登录 -->
+    <form id="login-form" hidden>
+      <div class="or">应急登录</div>
+      <label>用户名<input id="u" autocomplete="username"></label>
+      <label>密码<input id="p" type="password" autocomplete="current-password"></label>
+      <button type="submit">登录</button>
+    </form>
+  </div>
 </div>
 
 <div id="app" hidden>
@@ -31,9 +36,11 @@
       <button data-view="sites">地块对比</button>
       <button data-view="records">违规明细</button>
       <button data-view="orders">工单进度</button>
+      <button data-view="points">点位状态</button>
     </nav>
     <div class="right">
       <span class="fresh" id="fresh"></span>
+      <button class="ghost" id="theme-btn" title="切换深色科技风">◐</button>
       <button class="ghost" id="screen-btn" title="大屏轮播">大屏</button>
       <span class="who" id="who"></span>
       <button class="ghost" id="logout">退出</button>

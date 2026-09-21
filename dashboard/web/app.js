@@ -375,6 +375,47 @@ $("#lightbox").addEventListener("click", e => {
   if (e.target.id === "lightbox") $("#lightbox").hidden = true;
 });
 
+
+/* ── 点位状态 ── */
+async function viewPoints() {
+  const main = $("#main");
+  main.innerHTML = `<div class="loading">加载中…</div>`;
+  const d = await api(`/api/points?${qs({ days: 7 })}`);
+  const t = d.total;
+  const kpis = [
+    ["点位总数", num(t.points), "", `${t.sites} 个地块`],
+    ["近 7 天有记录", num(t.live), "ok", `占 ${pct(t.live, t.points)}%，确认在工作`],
+    ["配了没动静", num(t.idle), "alert", `状态有效但 7 天零记录，多半是摄像头不通或规则没配`],
+    ["已标为无效", num(t.dead), "", `点位表里主动停用的`],
+  ];
+  main.innerHTML = `
+    <div class="kpis">${kpis.map(([k, v, c, n]) => `
+      <div class="kpi ${c}"><span class="k">${k}</span>
+        <span class="v">${v}</span><span class="n">${esc(n)}</span></div>`).join("")}</div>
+
+    <div class="card">
+      <h2>点位点亮</h2>
+      <p class="note">一格一个点位，鼠标悬停看名称。
+        「配了没动静」是最值得追的一类——点位配好了、状态是有效，但没产生过任何巡检记录。
+        只看有效/无效的话，这批会被算进正常，问题就藏住了。</p>
+      <div class="grid-legend">
+        <span><i class="dot live"></i>近 7 天有记录</span>
+        <span><i class="dot idle"></i>有效但无记录</span>
+        <span><i class="dot dead"></i>已标为无效</span>
+      </div>
+      <div class="site-grid">${d.sites.map(s => `
+        <div class="site-row">
+          <div class="meta">
+            <b title="${esc(s.sub_site)}">${esc(s.sub_site)}</b>
+            <em>${s.live}/${s.idle}/${s.dead}</em>
+          </div>
+          <div class="cells">${s.points.map(p => `
+            <i class="cell ${p.state}" title="${esc(p.name || p.code)}　${esc(p.scene || "未分类")}　${
+              { live: "近7天有记录", idle: "有效但无记录", dead: "已标为无效" }[p.state]}"></i>`).join("")}</div>
+        </div>`).join("")}</div>
+    </div>`;
+}
+
 /* ── 筛选与导航 ── */
 function fillOptions() {
   const o = state.options;
@@ -441,6 +482,18 @@ function switchView(v) {
   render();
 }
 
+
+/* ── 主题 ── */
+function applyTheme(tech) {
+  document.body.classList.toggle("tech", tech);
+  $("#theme-btn").textContent = tech ? "◑" : "◐";
+  $("#theme-btn").title = tech ? "切回浅色" : "切换深色科技风";
+  try { localStorage.setItem("dash_theme", tech ? "tech" : "light"); } catch { /* 隐私模式 */ }
+}
+$("#theme-btn").addEventListener("click", () =>
+  applyTheme(!document.body.classList.contains("tech")));
+try { applyTheme(localStorage.getItem("dash_theme") === "tech"); } catch { /* 忽略 */ }
+
 /* ── 大屏 ── */
 $("#screen-btn").addEventListener("click", () => {
   state.screen = !state.screen;
@@ -448,7 +501,8 @@ $("#screen-btn").addEventListener("click", () => {
   $("#screen-btn").textContent = state.screen ? "退出大屏" : "大屏";
   clearInterval(state.timer);
   if (state.screen) {
-    const views = ["overview", "sites"];
+    applyTheme(true);           // 大屏默认深色，投屏更显眼
+    const views = ["overview", "sites", "points"];
     let i = 0;
     state.timer = setInterval(() => { i = (i + 1) % views.length; switchView(views[i]); }, 20000);
     switchView("overview");
@@ -481,6 +535,7 @@ async function render() {
     if (state.view === "sites") return await viewSites();
     if (state.view === "records") return await viewRecords();
     if (state.view === "orders") return await viewOrders();
+    if (state.view === "points") return await viewPoints();
   } catch (e) {
     $("#main").innerHTML = `<div class="card"><div class="banner">${esc(e.message)}</div></div>`;
   }
@@ -502,8 +557,13 @@ async function boot() {
 
 boot().catch(async () => {
   showLogin();
+  // 默认只给飞书入口。密码登录是应急手段：飞书侧配置出问题时，
+  // 地址栏加 ?local=1 就能拿到表单，否则没人能进来排障。
+  const local = new URLSearchParams(location.search).has("local");
+  $("#login-form").hidden = !local;
   try {
     const o = await (await fetch("/api/auth/options")).json();
-    $("#feishu-box").hidden = !o.feishu;
-  } catch { /* 拿不到就只显示密码登录 */ }
+    $("#feishu-go").hidden = !o.feishu;
+    if (!o.feishu) $("#login-form").hidden = false;   // 飞书没配就只能用密码
+  } catch { $("#login-form").hidden = false; }
 });
