@@ -1,0 +1,124 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const path = require('node:path');
+
+function setup() {
+  const elements = new Map();
+  function el(selector) {
+    if (!elements.has(selector)) elements.set(selector, {
+      innerHTML: '', textContent: '', value: '', hidden: true, dataset: {}, listeners: {},
+      classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+      addEventListener(type, handler) { this.listeners[type] = handler; },
+      querySelectorAll() { return []; }, querySelector() { return null; },
+    });
+    return elements.get(selector);
+  }
+  const requests = [];
+  const context = vm.createContext({
+    document: { querySelector: el, querySelectorAll: () => [], addEventListener() {}, body: el('body'), documentElement: el('html') },
+    fetch(url) { return new Promise((resolve,reject) => requests.push({url, resolve, reject})); },
+    URLSearchParams, AbortController, FormData, setTimeout, clearTimeout,
+    setInterval() { return 1; }, clearInterval() {}, addEventListener() {},
+    requestAnimationFrame() {}, cancelAnimationFrame() {}, console,
+  });
+  for (const name of ['map.js', 'charts.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../web', name), 'utf8'), context);
+  }
+  const source = fs.readFileSync(path.join(__dirname, '../web/app.js'), 'utf8');
+  vm.runInContext(source.slice(0, source.lastIndexOf('boot().catch')), context);
+  vm.runInContext('state.geo = {}; renderPanels = () => {}; drawMap = () => {}; loadFreshness = async () => {};', context);
+  return { context, el, requests, run: js => vm.runInContext(js, context) };
+}
+function respond(request, data) { request.resolve({status:200,ok:true,json:async () => data}); }
+function rows(id) { return {rows:[{record_id:id,location:id,source_id:1}],total:1,page:1,size:40}; }
+
+test('late dashboard response cannot replace newest filter result even if abort is ignored', async () => {
+  const h=setup();
+  const old=h.run('state.filters.project="A"; load()');
+  const fresh=h.run('state.filters.project="B"; load()');
+  respond(h.requests[1], {tag:'B'}); await fresh;
+  respond(h.requests[0], {tag:'A'}); await old;
+  assert.equal(h.run('state.data.tag'),'B');
+  assert.equal(h.el('#apply').textContent,'查询');
+});
+
+test('late drawer response cannot replace the selected site', async () => {
+  const h=setup();
+  const first=h.run('openDrawer({site_id:1,sub_site:"A"})');
+  const second=h.run('openDrawer({site_id:2,sub_site:"B"})');
+  assert.match(h.requests[0].url,/site_id=1/);
+  assert.match(h.requests[1].url,/site_id=2/);
+  respond(h.requests[1], rows('B-result')); await second;
+  respond(h.requests[0], rows('A-result')); await first;
+  assert.match(h.el('#drawer-body').innerHTML,/B-result/);
+  assert.doesNotMatch(h.el('#drawer-body').innerHTML,/A-result/);
+});
+
+test('tab switching invalidates older drawer responses', async () => {
+  const h=setup();
+  const first=h.run('openDrawer({site_id:1,sub_site:"A"})');
+  const second=h.run('state.dtab="orders"; renderDrawer()');
+  respond(h.requests[1],{rows:[{order_no:'ORDER-B'}],total:1,page:1,size:40}); await second;
+  respond(h.requests[0], rows('RECORD-A')); await first;
+  assert.match(h.el('#drawer-body').innerHTML,/ORDER-B/);
+  assert.doesNotMatch(h.el('#drawer-body').innerHTML,/RECORD-A/);
+});
+
+test('closing drawer prevents late response from rendering', async () => {
+  const h=setup();
+  const pending=h.run('openDrawer({site_id:1,sub_site:"A"})');
+  h.run('closeDrawer()');
+  respond(h.requests[0],rows('late-result')); await pending;
+  assert.equal(h.el('#drawer').hidden,true);
+  assert.doesNotMatch(h.el('#drawer-body').innerHTML,/late-result/);
+});
+
+test('changing draft project does not silently change applied filters', () => {
+  const h=setup();
+  h.run('state.options={sites:[]}; state.filters.project="A";');
+  h.el('#f-project').value='B';
+  h.el('#f-project').listeners.change();
+  assert.equal(h.run('state.filters.project'),'A');
+});
+
+test('point table never falls back to another site', () => {
+  const h=setup();
+  const html=h.run('tablePoints({sites:[{site_id:2,points:[{code:"SECRET"}]}],days:7},{site_id:1})');
+  assert.doesNotMatch(html,/SECRET/);
+  assert.match(html,/没有点位/);
+});
+
+test('photo URL includes source identity and filters are carried into exports', () => {
+  const h=setup();
+  assert.match(h.run('thumbs({record_id:"R",source_id:7,photo_tokens:"[1]"})'),/source_id=7/);
+  h.run('state.filters.site_id="4"; state.detail={min_level:"4", keyword:"门口"};');
+  const html=h.run('detailTools("records",{site_id:4,...state.detail})');
+  assert.match(html,/export\/records\?/);
+  assert.match(html,/min_level=4/);
+  assert.match(html,/site_id=4/);
+});
+
+test('failed query keeps last snapshot and blocks misleading drilldown', async () => {
+  const h=setup(); h.run('state.data={tag:"previous"};');
+  const pending=h.run('load()'); h.requests[0].reject(new Error('offline')); await pending;
+  assert.equal(h.run('state.data.tag'),'previous');
+  assert.equal(h.run('state.dataError'),true);
+  await h.run('openDrawer({site_id:2,sub_site:"B"})');
+  assert.equal(h.requests.length,1);
+  h.run('clearTimeout(toast._t)');
+});
+
+
+test('site list search and exception sort preserve source data', () => {
+  const h=setup();
+  h.run('state.siteSearch="A"; state.siteSort="p_fault";');
+  const result=h.run('visibleSites([{site_id:1,project:"A",p_fault:1},{site_id:2,project:"B",p_fault:9},{site_id:3,project:"A",p_fault:3}])');
+  assert.deepEqual(Array.from(result, r => r.site_id),[3,1]);
+});
+
+test('single-day trend has visible markers', () => {
+  const h=setup();
+  assert.match(h.run('lineChart([{d:"2026-09-21",n:3}],[{key:"n",label:"巡检",color:"red"}])'),/<circle/);
+});

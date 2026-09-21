@@ -60,6 +60,8 @@ def sync_sites_and_sources(conn, fs: Feishu, cfg) -> dict[str, Any]:
         else:
             no_token.append(f"{std}/{sub}")
 
+    # 与完整主数据/授权快照一同提交。移除的地块不再可见。
+    db.execute(conn, "UPDATE dash_site SET is_active=0")
     # 地块入库
     db.upsert(conn, "dash_site", list(sites.values()),
               update_cols=["project", "is_active"])
@@ -84,19 +86,23 @@ def sync_sites_and_sources(conn, fs: Feishu, cfg) -> dict[str, Any]:
                 "app_token": tok, "table_id": t["table_id"], "table_kind": kind,
                 "base_name": base_name, "is_active": 1,
             })
+    if skipped:
+        raise RuntimeError(f"主数据表清单读取失败：{len(skipped)} 个源，保留上次快照")
     if src_rows:
         db.upsert(conn, "dash_source", src_rows, update_cols=["table_kind", "is_active"])
 
     src_ids = {(r["app_token"], r["table_id"]): r["id"]
                for r in db.query(conn, "SELECT id,app_token,table_id FROM dash_source")}
+    live_sources = {(r["app_token"], r["table_id"]) for r in src_rows}
     for tok, keys in token_map.items():
         for (app_token, table_id), sid in src_ids.items():
-            if app_token != tok:
+            if app_token != tok or (app_token, table_id) not in live_sources:
                 continue
             for i, key in enumerate(keys):
                 if key in site_ids:
                     link_rows.append({"source_id": sid, "site_id": site_ids[key],
                                       "is_primary": 1 if i == 0 else 0})
+    db.execute(conn, "DELETE FROM dash_source_site")
     if link_rows:
         db.upsert(conn, "dash_source_site", link_rows, update_cols=["is_primary"])
 
@@ -106,10 +112,9 @@ def sync_sites_and_sources(conn, fs: Feishu, cfg) -> dict[str, Any]:
     # 只在模型配置表完整读成功时才执行——读失败会抛异常走不到这里，
     # 不会误判「源表已清空」。
     deactivated = 0
-    if token_map and not skipped:
-        live = set(token_map)
-        for r in db.query(conn, "SELECT id, app_token FROM dash_source WHERE is_active=1"):
-            if r["app_token"] not in live:
+    if not skipped:
+        for r in db.query(conn, "SELECT id, app_token, table_id FROM dash_source WHERE is_active=1"):
+            if (r["app_token"], r["table_id"]) not in live_sources:
                 db.execute(conn, "UPDATE dash_source SET is_active=0, "
                                  "last_error='模型配置表已移除该业务表' WHERE id=%s", (r["id"],))
                 deactivated += 1
@@ -153,6 +158,10 @@ def sync_points(conn, fs: Feishu, cfg) -> int:
             "is_active": 1 if as_text(f.get("状态")) == "有效" else 0,
             "synced_at": now,
         })
+    seen = {r["record_id"] for r in rows}
+    missing = [(r["record_id"],) for r in db.query(conn, "SELECT record_id FROM dash_point")
+               if r["record_id"] not in seen]
+    db.executemany(conn, "DELETE FROM dash_point WHERE record_id=%s", missing)
     n = db.upsert(conn, "dash_point", rows,
                   update_cols=["point_code", "point_name", "site_id", "std_site",
                                "sub_site", "scene", "rule_codes", "err_log", "err_at",
@@ -206,6 +215,10 @@ def sync_owners(conn, fs: Feishu, cfg) -> int:
                                   if v and k != "reviewer"),
                 "synced_at": now,
             })
+    if failed:
+        raise RuntimeError(f"责任人读取失败：{failed} 个源，保留上次授权快照")
+    # 当前完整快照替换，移除已经删除的场景/责任人；与授权重建同一事务。
+    db.execute(conn, "DELETE FROM dash_site_owner")
     if rows:
         db.upsert(conn, "dash_site_owner", rows,
                   update_cols=["site_id", "owner", "reviewer", "manager", "director",
@@ -358,7 +371,7 @@ def grants_for_open_id(conn, open_id: str, user_id: int) -> int:
 
 
 def apply_whitelist(conn) -> int:
-    """白名单展开成 manual 授权。
+    """白名单展开成 allow 授权，保留 manual 本地人工授权。
 
     白名单按 open_id 记，人可能还没登录过看板（那时还没有 user_id），
     所以这里只处理已经有账号的；没账号的等他首次登录时一并补上。
@@ -369,11 +382,11 @@ def apply_whitelist(conn) -> int:
           JOIN dash_user u ON u.open_id = w.open_id
          WHERE w.is_active = 1
     """)
-    db.execute(conn, "DELETE FROM dash_grant WHERE origin='manual' AND role_label<>'管理员'")
+    db.execute(conn, "DELETE FROM dash_grant WHERE origin='allow'")
     if rows:
         db.upsert(conn, "dash_grant",
                   [{"user_id": r["user_id"], "site_id": r["site_id"], "scene": r["scene"],
-                    "origin": "manual", "role_label": r["role_label"]} for r in rows],
+                    "origin": "allow", "role_label": r["role_label"]} for r in rows],
                   update_cols=["role_label"])
     log.info("白名单授权 %s 条", len(rows))
     return len(rows)
@@ -386,7 +399,7 @@ def whitelist_for_open_id(conn, open_id: str, user_id: int) -> int:
     if rows:
         db.upsert(conn, "dash_grant",
                   [{"user_id": user_id, "site_id": r["site_id"], "scene": r["scene"],
-                    "origin": "manual", "role_label": r["role_label"]} for r in rows],
+                    "origin": "allow", "role_label": r["role_label"]} for r in rows],
                   update_cols=["role_label"])
     return len(rows)
 

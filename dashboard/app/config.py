@@ -44,6 +44,7 @@ class FeishuConfig:
 
 @dataclass
 class SyncConfig:
+    full_refresh_hours: int = 20   # 每日调度可完整核对一次，覆盖小幅编辑和删除
     overlap_hours: int = 2          # 水位重叠窗口
     page_size: int = 500
     # revision 增量超过拉回行数的这个倍数时转全量重拉

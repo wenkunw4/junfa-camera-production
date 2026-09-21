@@ -11,6 +11,7 @@ feishu:
   qps: 8.0
 
 sync:
+  full_refresh_hours: 20 # 每日调度完整核对，增量闸门不能替代内容对账
   overlap_hours: 2      # 注意飞书过滤按天比较，小于一天的重叠不起作用
   page_size: 500
   fallback_ratio: 3.0

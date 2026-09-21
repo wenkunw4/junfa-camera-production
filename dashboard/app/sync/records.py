@@ -1,14 +1,9 @@
 """巡检记录与工单同步。
 
-策略（依据 2026-09-18 实测，见开发计划 §3.1）：
-  闸门   每个 base 调 1 次 /tables 拿全部表的 revision，没变就整个跳过
-  增量   创建时间 拉新增，更新时间 拉改动
-  兜底   revision 涨了很多但没拉回多少行 → 该表转全量重拉
-  存储   只存实体字段，派生值由 SQL 关联重算
-
-为什么不能只靠更新时间：
-  巡检记录的「完成状态更新时间」实测只监听「复核员判定结果」一个字段，
-  改其他字段一律不刷新。人在界面上手工编辑会整个漏掉，所以必须有 revision 闸门。
+revision 未变化时跳过记录读取，定期完整核对绕过闸门。
+巡检记录的更新时间不覆盖所有字段，因此 revision 变化即完整读取；
+工单通常按创建/更新时间增量读取，差额异常时转全量。
+完整分页后软删除缺失记录；数据、关联和同步水位由调用方原子提交。
 """
 from __future__ import annotations
 
@@ -113,7 +108,7 @@ def _site_for_source(conn, source_id: int) -> int | None:
 
 
 def _existing_hashes(conn, table: str, source_id: int) -> dict[str, str]:
-    rows = db.query(conn, f"SELECT record_id, content_hash FROM {table} WHERE source_id=%s",
+    rows = db.query(conn, f"SELECT record_id, content_hash FROM {table} WHERE source_id=%s AND is_deleted=0",
                     (source_id,))
     return {r["record_id"]: r["content_hash"] for r in rows}
 
@@ -150,7 +145,11 @@ def sync_one_source(conn, fs: Feishu, cfg, mapper: Mapper, src: dict,
     site_id = _site_for_source(conn, src["id"])
 
     watermark = src["watermark"]
-    use_full = full or watermark is None or src["last_revision"] < 0
+    # 巡检更新时间不能覆盖手工编辑；revision 有变化时完整核对该表。
+    # 工单继续增量，周期性全量负责删除及不更新时间的关联变化。
+    use_full = (full or watermark is None or src["last_revision"] < 0
+                or revision < 0 or revision < src["last_revision"]
+                or (kind == "record" and revision != src["last_revision"]))
     fetched: dict[str, dict] = {}
 
     if use_full:
@@ -171,8 +170,9 @@ def sync_one_source(conn, fs: Feishu, cfg, mapper: Mapper, src: dict,
         # 差额兜底：revision 涨了很多，但增量没拉回相应的行，说明有改动
         # 没被水位线覆盖（巡检记录的更新时间只监听复核员判定结果）
         rev_gap = revision - src["last_revision"]
-        if (rev_gap >= cfg.sync.fallback_min_gap
-                and rev_gap > len(fetched) * cfg.sync.fallback_ratio):
+        if ((rev_gap > 0 and not fetched) or
+                (rev_gap >= cfg.sync.fallback_min_gap
+                 and rev_gap > len(fetched) * cfg.sync.fallback_ratio)):
             log.info("  差额兜底：revision +%s 但只拉回 %s 行，转全量", rev_gap, len(fetched))
             fetched.clear()
             for it in fs.search_records(src["app_token"], src["table_id"],
@@ -194,6 +194,21 @@ def sync_one_source(conn, fs: Feishu, cfg, mapper: Mapper, src: dict,
               update_cols=REC_UPDATE_COLS if kind == "record" else ORD_UPDATE_COLS)
     n = len(changed)
 
+    # 只有完整分页成功后才会到这里。缺失记录软删除；恢复的记录因 known
+    # 不包含已删除行而必定重新写入。事务由 sync_all 持有。
+    deleted = 0
+    if mode != "incr":
+        missing = sorted(set(known) - set(fetched))
+        for start in range(0, len(missing), 500):
+            ids = missing[start:start + 500]
+            marks = ",".join(["%s"] * len(ids))
+            deleted += db.execute(conn, f"UPDATE {table} SET is_deleted=1, synced_at=%s "
+                                  f"WHERE source_id=%s AND record_id IN ({marks})",
+                                  [now, src["id"], *ids])
+            if kind == "order":
+                db.execute(conn, "DELETE FROM dash_order_record WHERE source_id=%s "
+                           f"AND order_rec_id IN ({marks})", [src["id"], *ids])
+
     # 工单 ↔ 巡检记录 关联：派生字段全靠它重算
     n_link = 0
     if kind == "order" and fetched:
@@ -202,6 +217,13 @@ def sync_one_source(conn, fs: Feishu, cfg, mapper: Mapper, src: dict,
         rec_src = db.one(conn, "SELECT id FROM dash_source WHERE app_token=%s "
                                "AND table_kind='record'", (src["app_token"],))
         rec_source_id = rec_src["id"] if rec_src else None
+        # 替换本批工单的完整关联集合，包含取消全部关联的情况。
+        ids = list(fetched)
+        for start in range(0, len(ids), 500):
+            batch = ids[start:start + 500]
+            marks = ",".join(["%s"] * len(batch))
+            db.execute(conn, "DELETE FROM dash_order_record WHERE source_id=%s "
+                       f"AND order_rec_id IN ({marks})", [src["id"], *batch])
         links = []
         for rid, it in fetched.items():
             for insp in link_ids(it["fields"].get("违规记录")):
@@ -211,13 +233,13 @@ def sync_one_source(conn, fs: Feishu, cfg, mapper: Mapper, src: dict,
             n_link = db.upsert(conn, "dash_order_record", links,
                                update_cols=["rec_source_id", "insp_rec_id"])
 
-    # 水位推进到本批最大源时间，没有就用当前时间
+    # 水位只前进不回退；首次同步没有源时间时使用当前时间
     times = [r["src_updated_at"] or r["src_created_at"] for r in rows]
     times = [t for t in times if t]
-    new_watermark = max(times) if times else now
+    new_watermark = max([t for t in [watermark, *times] if t] or [now])
 
     return {"mode": mode, "fetched": len(fetched), "changed": len(changed),
-            "upserted": n, "links": n_link, "history": n_hist,
+            "upserted": n, "deleted": deleted, "links": n_link, "history": n_hist,
             "watermark": new_watermark}
 
 
@@ -255,22 +277,34 @@ def sync_all(conn, fs: Feishu, cfg, mapper: Mapper, full: bool = False,
         todo = []
         for s in group:
             rev = revs.get(s["table_id"], -1)
-            if not full and rev >= 0 and rev == s["last_revision"]:
+            checked_at = dt.datetime.now()
+            last_full = s.get("last_full_sync_at")
+            force_full = (full or last_full is None or
+                          checked_at - last_full >= dt.timedelta(
+                              hours=cfg.sync.full_refresh_hours))
+            if not force_full and rev >= 0 and rev == s["last_revision"]:
+                db.execute(conn, "UPDATE dash_source SET last_checked_at=%s, "
+                           "last_error=NULL, consecutive_err=0 WHERE id=%s",
+                           (checked_at, s["id"]))
                 stats["src_skipped"] += 1
                 continue
-            todo.append((s, rev))
+            todo.append((s, rev, force_full))
         if not todo:
             continue
 
-        for s, rev in todo:
+        for s, rev, force_full in todo:
             label = f"{app_token[:8]}/{s['table_kind']}"
             try:
-                r = sync_one_source(conn, fs, cfg, mapper, s, rev, full)
-                db.execute(conn, """
-                    UPDATE dash_source SET last_revision=%s, watermark=%s,
-                           last_sync_at=%s, last_error=NULL, consecutive_err=0
-                     WHERE id=%s
-                """, (rev, r["watermark"], dt.datetime.now(), s["id"]))
+                with db.transaction(conn):
+                    r = sync_one_source(conn, fs, cfg, mapper, s, rev, force_full)
+                    now = dt.datetime.now()
+                    db.execute(conn, """
+                        UPDATE dash_source SET last_revision=%s, watermark=%s,
+                               last_sync_at=%s, last_checked_at=%s,
+                               last_full_sync_at=COALESCE(%s,last_full_sync_at),
+                               last_error=NULL, consecutive_err=0 WHERE id=%s
+                    """, (rev, r["watermark"], now, now,
+                          now if r["mode"] != "incr" else None, s["id"]))
                 stats["src_ok"] += 1
                 stats["rows_upsert"] += r["upserted"]
                 detail[f"{app_token}:{s['table_kind']}"] = r
@@ -288,8 +322,9 @@ def sync_all(conn, fs: Feishu, cfg, mapper: Mapper, full: bool = False,
                 log.exception("  %s 同步异常", label)
                 detail[f"{app_token}:{s['table_kind']}"] = {"error": repr(e)[:200]}
 
-    _backfill_site_ids(conn)
-    _backfill_finished_at(conn)
+    with db.transaction(conn):
+        _backfill_site_ids(conn)
+        _backfill_finished_at(conn)
     stats["detail"] = detail
     return stats
 
@@ -329,7 +364,7 @@ def _backfill_site_ids(conn) -> None:
           JOIN dash_record r
             ON r.source_id = orr.rec_source_id AND r.record_id = orr.insp_rec_id
            SET o.site_id = r.site_id
-         WHERE r.site_id IS NOT NULL
+         WHERE r.site_id IS NOT NULL AND r.is_deleted=0 AND o.is_deleted=0
     """)
     db.execute(conn, """
         UPDATE dash_order o

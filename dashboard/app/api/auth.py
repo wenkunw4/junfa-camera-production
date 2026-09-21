@@ -31,7 +31,7 @@ def hash_password(pwd: str, salt: str | None = None) -> str:
 def verify_password(pwd: str, stored: str) -> bool:
     try:
         algo, iters, salt, digest = stored.split("$")
-    except ValueError:
+    except (ValueError, AttributeError, TypeError):
         return False
     if algo != "pbkdf2_sha256":
         return False

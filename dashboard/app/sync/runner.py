@@ -75,15 +75,16 @@ def main(argv: list[str] | None = None) -> int:
         stats: dict = {}
         try:
             if args.mode == "registry":
-                stats["detail"] = {
-                    "sites": registry.sync_sites_and_sources(conn, fs, cfg),
-                    "points": registry.sync_points(conn, fs, cfg),
-                    "geo": registry.sync_geo(conn, fs, cfg),
-                    "onboarding": registry.sync_onboarding(conn, fs, cfg),
-                    "owners": registry.sync_owners(conn, fs, cfg),
-                    "grants": registry.rebuild_owner_grants(conn),
-                    "whitelist": registry.apply_whitelist(conn),
-                }
+                with db.transaction(conn):
+                    stats["detail"] = {
+                        "sites": registry.sync_sites_and_sources(conn, fs, cfg),
+                        "points": registry.sync_points(conn, fs, cfg),
+                        "geo": registry.sync_geo(conn, fs, cfg),
+                        "onboarding": registry.sync_onboarding(conn, fs, cfg),
+                        "owners": registry.sync_owners(conn, fs, cfg),
+                        "grants": registry.rebuild_owner_grants(conn),
+                        "whitelist": registry.apply_whitelist(conn),
+                    }
             elif args.mode == "reconcile":
                 stats = rec_sync.reconcile(conn, fs, cfg)
             else:
@@ -93,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
                                           only_token=args.source)
                 mapper.flush_unknowns(conn)
             stats["api_calls"] = fs.call_count
-            status = "success" if not stats.get("src_failed") else "partial"
+            status = "partial" if stats.get("src_failed") or stats.get("mismatch") else "success"
             finish_job(conn, job_id, status, stats)
             log.info("完成 %s，用时 %.1fs，飞书调用 %s 次",
                      args.mode, (dt.datetime.now() - started).total_seconds(), fs.call_count)

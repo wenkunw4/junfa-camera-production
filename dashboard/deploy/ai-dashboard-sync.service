@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=oneshot
 WorkingDirectory=/opt/ai-dashboard/src
 EnvironmentFile=/opt/ai-dashboard/env
+ExecStartPre=/opt/ai-dashboard/.venv/bin/python -m app.sync.runner registry
 ExecStart=/opt/ai-dashboard/.venv/bin/python -m app.sync.runner incr
 # 对账每天跟在增量后面跑一次，发现数量不符会把该源标记为下轮全量
 ExecStartPost=/opt/ai-dashboard/.venv/bin/python -m app.sync.runner reconcile

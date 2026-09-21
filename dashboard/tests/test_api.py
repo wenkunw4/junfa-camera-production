@@ -1,0 +1,57 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+import datetime as dt
+import pytest
+from fastapi.testclient import TestClient
+from app import db
+from app.api import main
+from app.api.auth import load_user
+
+@pytest.fixture
+def client(conn,dataset):
+    user=dataset[0]
+    main.app.dependency_overrides[load_user]=lambda:user
+    main.app.dependency_overrides[main.conn_dep]=lambda:conn
+    main.app.state.feishu=SimpleNamespace(media_download_url=Mock(return_value='https://example.test/image'))
+    # No lifespan: startup would read deployment config. Dependencies are local fixtures.
+    client=TestClient(main.app)
+    yield client
+    client.close()
+    main.app.dependency_overrides.clear()
+
+@pytest.mark.parametrize('query', ['from=bad','from=2026-09-03&to=2026-09-01','page=0','size=501','site_id=0','min_level=6'])
+def test_bad_filters_rejected(client,query):
+    assert client.get('/api/records?'+query).status_code==422
+
+@pytest.mark.parametrize('record', ['r1security','r2env','unassigned','deleted'])
+def test_photos_respect_scene_site_and_deletion(client,seed,record):
+    seed('dash_record',source_id=1,record_id='unassigned',site_id=None,std_scene='环境类',photo_tokens='["test"]')
+    seed('dash_record',source_id=1,record_id='deleted',site_id=1,std_scene='环境类',is_deleted=1,photo_tokens='["test"]')
+    assert client.get(f'/api/photo/{record}/0?source_id=1').status_code==404
+    main.app.state.feishu.media_download_url.assert_not_called()
+
+
+def test_photo_authorized_and_stream_closed(client,monkeypatch):
+    response=Mock(status_code=200,headers={'Content-Type':'image/jpeg'})
+    response.iter_content.return_value=iter([b'image'])
+    monkeypatch.setattr('requests.get',lambda *a,**kw:response)
+    r=client.get('/api/photo/r1env/0?source_id=1')
+    assert r.status_code==200 and r.content==b'image'
+    response.close.assert_called_once()
+
+
+def test_export_matches_record_filter(client):
+    assert 'r1security' not in client.get('/api/export/records').text
+    # A high-level filter that excludes the fixture record yields only the header.
+    r=client.get('/api/export/records?min_level=5')
+    assert r.status_code==200 and len(r.text.splitlines())==1
+
+
+def test_end_date_includes_fractional_last_second(client,conn):
+    db.execute(conn,"UPDATE dash_record SET src_created_at=%s WHERE record_id='r1env'",[dt.datetime(2026,9,1,23,59,59,500000)])
+    assert client.get('/api/records?from=2026-09-01&to=2026-09-01').json()['total']==1
+
+
+def test_csv_formula_is_escaped():
+    out=''.join(main._csv_stream([{'x':'=HYPERLINK("bad")'}],[('x','value')]))
+    assert "'=HYPERLINK" in out

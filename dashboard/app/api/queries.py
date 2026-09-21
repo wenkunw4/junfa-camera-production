@@ -16,17 +16,18 @@ from ..mapping import escalation_label
 # 建了表不等于上线——机器没装、没联网的地块会显示成一个没有任何数据的
 # 空壳，看的人会以为是系统漏数，而不是这台机器还没装。
 VISIBLE_SITES = ("SELECT s2.id FROM dash_site s2 "
-                 "WHERE s2.id IN (SELECT site_id FROM dash_source_site) "
+                 "WHERE s2.is_active=1 AND s2.id IN (SELECT ss.site_id FROM dash_source_site ss "
+                 "JOIN dash_source src ON src.id=ss.source_id WHERE src.is_active=1) "
                  "AND s2.reported_at IS NOT NULL")
 
-# 工单挂回它的首条巡检记录，用于取场景、升级层级等派生值
+# 工单关联的有效巡检记录；聚合去重，明细从符合条件的记录中确定性选取一条。
 ORDER_WITH_REC = """
   FROM dash_order o
   LEFT JOIN dash_order_record orr
          ON orr.source_id = o.source_id AND orr.order_rec_id = o.record_id
   LEFT JOIN dash_record r
          ON r.source_id = orr.rec_source_id AND r.record_id = orr.insp_rec_id
-        AND r.is_deleted = 0
+        AND r.is_deleted = 0 AND r.site_id = o.site_id
 """
 
 
@@ -57,13 +58,14 @@ class Filters:
         args += perm_args
         # 未上线地块的历史数据也不展示，否则总览数字和地图对不上
         clauses.append(f"{rec_alias}.site_id IN ({VISIBLE_SITES})")
+        clauses.append(f"{rec_alias}.source_id IN (SELECT id FROM dash_source WHERE is_active=1)")
 
         if self.date_from:
             clauses.append(f"{date_col} >= %s")
             args.append(f"{self.date_from} 00:00:00")
         if self.date_to:
-            clauses.append(f"{date_col} <= %s")
-            args.append(f"{self.date_to} 23:59:59")
+            clauses.append(f"{date_col} < %s")
+            args.append(str(dt.date.fromisoformat(str(self.date_to)) + dt.timedelta(days=1)) + " 00:00:00")
         if self.scene:
             clauses.append(f"{scene_col} = %s")
             args.append(self.scene)
@@ -86,6 +88,58 @@ class Filters:
             args += sub_args
         return " AND ".join(clauses), args
 
+    def sites(self, user, alias="s") -> tuple[str, list]:
+        """地块维度条件，独立于事实表日期，不让 LEFT JOIN 吞掉筛选。"""
+        from .auth import site_filter
+        perm, args = site_filter(user, alias, scene_col="", site_col=f"{alias}.id")
+        clauses = [f"{alias}.id IN ({VISIBLE_SITES})", perm]
+        for key, col in (("project", "project"), ("std_site", "std_site"),
+                         ("sub_site", "sub_site"), ("site_id", "id")):
+            value = getattr(self, key)
+            if value is not None and value != "":
+                clauses.append(f"{alias}.{col}=%s")
+                args.append(value)
+        if self.scene and not (user.all_sites or user.is_admin):
+            clauses.append(f"EXISTS (SELECT 1 FROM dash_grant g WHERE g.user_id=%s "
+                           f"AND (g.site_id IS NULL OR g.site_id={alias}.id) "
+                           "AND (g.scene IS NULL OR g.scene=%s))")
+            args += [user.id, self.scene]
+        return " AND ".join(clauses), args
+
+
+def fill_days(rows: list[dict], f: Filters) -> list[dict]:
+    """创建批次趋势补齐自然日，防止空档被压缩。"""
+    def date_of(value):
+        if isinstance(value, dt.datetime):
+            return value.date()
+        return value if isinstance(value, dt.date) else dt.date.fromisoformat(str(value)[:10])
+    by_date = {date_of(r["d"]): r for r in rows}
+    start = date_of(f.date_from) if f.date_from else min(by_date, default=None)
+    end = date_of(f.date_to) if f.date_to else max(by_date, default=None)
+    if start is None or end is None or start > end:
+        return rows
+    # 极端异常源日期不允许耗尽内存；常规 API 同时校验了显式日期范围。
+    if (end - start).days > 3660:
+        return rows
+    return [{"d": start + dt.timedelta(days=i), "n": 0, "escalated": 0, "closed": 0,
+             **by_date.get(start + dt.timedelta(days=i), {})}
+            for i in range((end - start).days + 1)]
+
+
+def order_metrics(conn, user, f: Filters, *, by_site=False):
+    w, a = f.where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    rows = db.query(conn, f"""
+        SELECT {"o.site_id," if by_site else ""}
+               COUNT(DISTINCT o.id) AS orders,
+               COUNT(DISTINCT CASE WHEN o.std_status='done' THEN o.id END) AS order_done,
+               COUNT(DISTINCT CASE WHEN o.std_status='rejected' THEN o.id END) AS order_rejected,
+               COUNT(DISTINCT CASE WHEN o.std_status IN ('open','reviewing') THEN o.id END) AS order_pending,
+               COUNT(DISTINCT CASE WHEN o.std_status='unknown' THEN o.id END) AS order_unknown
+        {ORDER_WITH_REC} WHERE {w}
+        {"GROUP BY o.site_id" if by_site else ""}
+    """, a)
+    return rows if by_site else (rows[0] if rows else {})
+
 
 # ───────────────────── 业务总览 ─────────────────────
 
@@ -107,11 +161,11 @@ def overview(conn, user, f: Filters) -> dict[str, Any]:
 
     ow, oa = f.where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
     orders = db.one(conn, f"""
-        SELECT COUNT(DISTINCT o.record_id)                                   AS orders,
-               COUNT(DISTINCT CASE WHEN o.std_status='open'      THEN o.record_id END) AS open_cnt,
-               COUNT(DISTINCT CASE WHEN o.std_status='reviewing' THEN o.record_id END) AS reviewing_cnt,
-               COUNT(DISTINCT CASE WHEN o.std_status='done'      THEN o.record_id END) AS done_cnt,
-               COUNT(DISTINCT CASE WHEN o.std_status='rejected'  THEN o.record_id END) AS rejected_cnt
+        SELECT COUNT(DISTINCT o.id)                                   AS orders,
+               COUNT(DISTINCT CASE WHEN o.std_status='open'      THEN o.id END) AS open_cnt,
+               COUNT(DISTINCT CASE WHEN o.std_status='reviewing' THEN o.id END) AS reviewing_cnt,
+               COUNT(DISTINCT CASE WHEN o.std_status='done'      THEN o.id END) AS done_cnt,
+               COUNT(DISTINCT CASE WHEN o.std_status='rejected'  THEN o.id END) AS rejected_cnt
         {ORDER_WITH_REC} WHERE {ow}
     """, oa) or {}
 
@@ -141,7 +195,7 @@ def overview(conn, user, f: Filters) -> dict[str, Any]:
     for r in by_level:
         r["label"] = escalation_label(r["lv"])
 
-    return {"kpi": {**kpi, **orders}, "by_day": by_day, "by_scene": by_scene,
+    return {"kpi": {**kpi, **orders}, "by_day": fill_days(by_day, f), "by_scene": by_scene,
             "top_sites": top_sites, "by_level": by_level}
 
 
@@ -152,7 +206,7 @@ def site_compare(conn, user, f: Filters) -> list[dict]:
     # 地块级权限要单独加在 WHERE 上。只把它放在 JOIN 条件里的话，
     # 未授权地块照样会列出来（数据全是 0），等于泄漏了全部地块名单。
     from .auth import site_filter
-    sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
+    sperm, sargs = f.sites(user)
     rows = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                s.onboard_date, s.point_count,
@@ -165,14 +219,18 @@ def site_compare(conn, user, f: Filters) -> list[dict]:
                MAX(r.src_created_at)               AS last_at,
                DATEDIFF(CURDATE(), s.onboard_date) AS observed_days
           FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
-         WHERE s.id IN ({VISIBLE_SITES}) AND {sperm}
+         WHERE {sperm}
          GROUP BY s.id ORDER BY records DESC, s.std_site
     """, a + sargs)
-    owners = {r["site_id"]: r for r in db.query(conn, """
+    operm, oargs = site_filter(user, "ow", scene_col="ow.scene")
+    if f.scene:
+        operm += " AND ow.scene=%s"
+        oargs.append(f.scene)
+    owners = {r["site_id"]: r for r in db.query(conn, f"""
         SELECT site_id, COUNT(*) AS scenes, SUM(filled_cnt=5) AS full_scenes,
                SUM(filled_cnt=0) AS empty_scenes
-          FROM dash_site_owner WHERE site_id IS NOT NULL GROUP BY site_id
-    """)}
+          FROM dash_site_owner ow WHERE site_id IS NOT NULL AND {operm} GROUP BY site_id
+    """, oargs)}
     for r in rows:
         o = owners.get(r["site_id"], {})
         r["owner_scenes"] = o.get("scenes", 0)
@@ -207,11 +265,16 @@ def site_detail(conn, user, site_id: int, f: Filters) -> dict[str, Any]:
           FROM dash_record r WHERE {w}
          GROUP BY location, r.std_scene ORDER BY n DESC LIMIT 20
     """, a)
-    owners = db.query(conn, """
+    from .auth import site_filter
+    operm, oargs = site_filter(user, "ow", scene_col="ow.scene")
+    if f.scene:
+        operm += " AND ow.scene=%s"
+        oargs.append(f.scene)
+    owners = db.query(conn, f"""
         SELECT scene, owner, reviewer, manager, director, proj_head, func_head, filled_cnt
-          FROM dash_site_owner WHERE site_id=%s ORDER BY scene
-    """, (site_id,))
-    return {"site": site, "by_day": by_day, "by_scene": by_scene,
+          FROM dash_site_owner ow WHERE site_id=%s AND {operm} ORDER BY scene
+    """, [site_id, *oargs])
+    return {"site": site, "by_day": fill_days(by_day, f), "by_scene": by_scene,
             "top_points": top_points, "owners": owners}
 
 
@@ -219,7 +282,7 @@ def site_detail(conn, user, site_id: int, f: Filters) -> dict[str, Any]:
 
 def records_page(conn, user, f: Filters, *, std_status: str | None = None,
                  std_review: str | None = None, keyword: str | None = None,
-                 page: int = 1, size: int = 50) -> dict[str, Any]:
+                 min_level: int | None = None, page: int = 1, size: int = 50) -> dict[str, Any]:
     w, a = f.where(user)
     if std_status:
         w += " AND r.std_status = %s"
@@ -227,6 +290,9 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
     if std_review:
         w += " AND r.std_review = %s"
         a.append(std_review)
+    if min_level:
+        w += " AND r.escalation_lv >= %s"
+        a.append(min_level)
     if keyword:
         w += " AND (r.location LIKE %s OR r.ai_conclusion LIKE %s OR r.point_code LIKE %s)"
         a += [f"%{keyword}%"] * 3
@@ -241,7 +307,7 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
                s.project, s.std_site, s.sub_site,
                (SELECT GROUP_CONCAT(o.order_no) FROM dash_order_record orr
                   JOIN dash_order o ON o.source_id=orr.source_id AND o.record_id=orr.order_rec_id
-                 WHERE orr.rec_source_id=r.source_id AND orr.insp_rec_id=r.record_id) AS order_nos
+                 WHERE orr.rec_source_id=r.source_id AND orr.insp_rec_id=r.record_id AND o.is_deleted=0) AS order_nos
           FROM dash_record r LEFT JOIN dash_site s ON s.id = r.site_id
          WHERE {w} ORDER BY r.src_created_at DESC, r.id DESC LIMIT %s OFFSET %s
     """, a + [size, (page - 1) * size])
@@ -260,7 +326,7 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
     if min_level:
         w += " AND r.escalation_lv >= %s"
         a.append(min_level)
-    total = db.scalar(conn, f"SELECT COUNT(DISTINCT o.record_id) {ORDER_WITH_REC} WHERE {w}", a)
+    total = db.scalar(conn, f"SELECT COUNT(DISTINCT o.id) {ORDER_WITH_REC} WHERE {w}", a)
     size = max(1, min(size, 500))
     rows = db.query(conn, f"""
         SELECT o.id, o.record_id, o.source_id, o.order_no, o.raw_status, o.std_status,
@@ -270,12 +336,16 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
                r.alarm_times, r.escalation_lv, r.photo_tokens, r.record_id AS insp_rec_id,
                s.project, s.std_site, s.sub_site,
                ow.owner, ow.director, ow.proj_head, ow.func_head
-        {ORDER_WITH_REC}
-          LEFT JOIN dash_site s ON s.id = o.site_id
-          LEFT JOIN dash_site_owner ow ON ow.site_id = o.site_id AND ow.scene = r.std_scene
-         WHERE {w}
-         GROUP BY o.record_id, o.source_id
-         ORDER BY r.escalation_lv DESC, o.src_created_at DESC LIMIT %s OFFSET %s
+          FROM (SELECT o.id, MIN(r.id) AS rec_id
+                {ORDER_WITH_REC} WHERE {w} GROUP BY o.id) picked
+          JOIN dash_order o ON o.id=picked.id
+          LEFT JOIN dash_record r ON r.id=picked.rec_id
+          LEFT JOIN dash_site s ON s.id=o.site_id
+          LEFT JOIN dash_site_owner ow ON ow.id=(
+              SELECT MIN(ow2.id) FROM dash_site_owner ow2
+               WHERE ow2.site_id=o.site_id AND ow2.scene=r.std_scene)
+         ORDER BY r.escalation_lv DESC, o.src_created_at DESC, o.id DESC
+         LIMIT %s OFFSET %s
     """, a + [size, (page - 1) * size])
     for r in rows:
         r["escalation_label"] = escalation_label(r["escalation_lv"] or 0)
@@ -284,23 +354,45 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
 
 # ───────────────────── 运维信息 ─────────────────────
 
-def freshness(conn) -> dict[str, Any]:
-    job = db.one(conn, "SELECT * FROM dash_sync_job ORDER BY id DESC LIMIT 1")
-    stale = db.query(conn, """
-        SELECT s.app_token, s.table_kind, s.last_sync_at, s.last_error, s.consecutive_err,
-               (SELECT CONCAT(d.std_site,'/',d.sub_site) FROM dash_source_site ss
-                  JOIN dash_site d ON d.id=ss.site_id
-                 WHERE ss.source_id=s.id ORDER BY ss.is_primary DESC LIMIT 1) AS site
-          FROM dash_source s
-         WHERE s.is_active=1 AND s.table_kind IN ('record','order')
-           AND (s.consecutive_err > 0 OR s.last_sync_at IS NULL)
-         ORDER BY s.consecutive_err DESC LIMIT 20
-    """)
-    unknown = db.query(conn, """
-        SELECT field, raw_value, hit_count, last_seen FROM dash_unknown_value
-         WHERE resolved=0 ORDER BY hit_count DESC LIMIT 20
-    """)
-    return {"last_job": job, "problem_sources": stale, "unknown_values": unknown}
+def freshness(conn, user) -> dict[str, Any]:
+    """仅返回授权源的新鲜度，不向普通用户暴露全库日志及未知枚举原文。"""
+    perm, args = Filters().sites(user, "d")
+    sources = db.query(conn, f"""
+        SELECT DISTINCT s.id, s.table_kind, s.last_sync_at, s.last_checked_at,
+               s.last_full_sync_at, s.consecutive_err
+          FROM dash_source s JOIN dash_source_site ss ON ss.source_id=s.id
+          JOIN dash_site d ON d.id=ss.site_id
+         WHERE s.is_active=1 AND s.table_kind IN ('record','order') AND {perm}
+    """, args)
+    now = dt.datetime.now()
+    def oldest(key):
+        values = [s[key] for s in sources]
+        return min(values) if values and all(values) else None
+    def stale(value):
+        return value is None or now - value > dt.timedelta(hours=26)
+    checked, synced = oldest("last_checked_at"), oldest("last_sync_at")
+    problems = [{"source_id": s["id"], "table_kind": s["table_kind"],
+                 "reason": "同步失败" if s["consecutive_err"] else "检查已过期"}
+                for s in sources if s["consecutive_err"] or stale(s["last_checked_at"])]
+    # 只发布各任务的时间和状态，detail/error 中可能含未授权地块和业务原文。
+    phases = {}
+    if sources:
+        for kind in ("registry", "incr", "full", "reconcile"):
+            phases[kind] = db.one(conn, "SELECT job_type,started_at,finished_at,status "
+                                 "FROM dash_sync_job WHERE job_type=%s ORDER BY id DESC LIMIT 1", (kind,))
+    registry = phases.get("registry")
+    registry_stale = (not registry or registry["status"] != "success" or
+                      stale(registry["finished_at"]))
+    attempts = [p for k, p in phases.items() if k in ("incr", "full") and p]
+    latest = max(attempts, key=lambda p: p["started_at"], default=None)
+    reconcile = phases.get("reconcile")
+    job_bad = bool(latest and latest["status"] != "success")
+    if reconcile and (not latest or reconcile["started_at"] >= latest["started_at"]):
+        job_bad = job_bad or reconcile["status"] != "success"
+    return {"checked_at": checked, "synced_at": synced,
+            "full_sync_at": oldest("last_full_sync_at"), "phases": phases,
+            "problem_sources": problems, "source_count": len(sources),
+            "stale": stale(checked) or registry_stale or bool(problems) or job_bad}
 
 
 def filter_options(conn, user) -> dict[str, Any]:
@@ -308,14 +400,15 @@ def filter_options(conn, user) -> dict[str, Any]:
     # dash_site 的主键叫 id，也没有场景列，所以要显式指明
     perm, args = site_filter(user, "s", scene_col="", site_col="s.id")
     sites = db.query(conn, f"""
-        SELECT s.id, s.project, s.std_site, s.sub_site, s.point_count, s.onboard_date
+        SELECT s.id, s.project, s.std_site, s.sub_site, s.onboard_date
           FROM dash_site s
          WHERE s.id IN ({VISIBLE_SITES}) AND {perm}
          ORDER BY s.project, s.std_site, s.sub_site
     """, args)
+    rw, ra = Filters().where(user)
     scenes = [r["std_scene"] for r in db.query(
-        conn, "SELECT DISTINCT std_scene FROM dash_record WHERE std_scene<>'unknown' "
-              "ORDER BY std_scene")]
+        conn, f"SELECT DISTINCT std_scene FROM dash_record r WHERE {rw} "
+              "AND std_scene<>'unknown' ORDER BY std_scene", ra)]
     projects = sorted({s["project"] for s in sites if s["project"]})
     return {"sites": sites, "scenes": scenes, "projects": projects}
 
@@ -323,24 +416,14 @@ def filter_options(conn, user) -> dict[str, Any]:
 # ───────────────────── 点位点亮 ─────────────────────
 
 def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
-    """点位状态矩阵。
-
-    三态而不是两态：「有效但近期没动静」是最值得看的一类——点位配好了、
-    状态是有效，但没产生过任何巡检记录，说明摄像头不通或规则没配。
-    只分有效/无效的话这批会被算进「正常」，问题就藏住了。
-    """
+    """点位配置、最近报错与告警活动；没有告警不能推断设备健康。"""
     from .auth import site_filter
-    sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
+    sperm, sargs = f.sites(user)
+    pperm, pargs = site_filter(user, "p", scene_col="p.scene")
+    if f.scene:
+        pperm += " AND p.scene=%s"
+        pargs.append(f.scene)
     since = f"DATE_SUB(NOW(), INTERVAL {int(days)} DAY)"
-    # 地块筛选要单独拼：Filters.where 是给事实表用的，带日期和场景条件，
-    # 套在点位表上没有对应的列
-    narrow, nargs = "1=1", []
-    if f.sub_site:
-        narrow, nargs = "s.sub_site = %s", [f.sub_site]
-    elif f.std_site:
-        narrow, nargs = "s.std_site = %s", [f.std_site]
-    elif f.project:
-        narrow, nargs = "s.project = %s", [f.project]
     rows = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                p.id, p.point_code, p.point_name, p.scene, p.is_active,
@@ -348,12 +431,13 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                EXISTS (SELECT 1 FROM dash_record r
                         WHERE r.site_id = p.site_id
                           AND r.point_code = p.point_code
+                          AND r.std_scene = p.scene AND r.is_deleted=0
                           AND r.src_created_at >= {since}) AS recent
           FROM dash_point p
           JOIN dash_site s ON s.id = p.site_id
-         WHERE s.id IN ({VISIBLE_SITES}) AND {sperm} AND {narrow}
+         WHERE {sperm} AND {pperm}
          ORDER BY s.project, s.sub_site, p.point_code
-    """, sargs + nargs)
+    """, sargs + pargs)
 
     sites: dict[int, dict] = {}
     for r in rows:
@@ -385,57 +469,25 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
 
 
 def site_map(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
-    """地图数据：每个地块一个点，带坐标和点位健康构成。
-
-    没坐标的地块照样返回，前端列在地图旁边提示「待标注」——
-    直接过滤掉的话，谁都不知道还有多少没标，这个图就永远补不全。
-    """
-    from .auth import site_filter
-    sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
-    since = f"DATE_SUB(NOW(), INTERVAL {int(days)} DAY)"
-    rows = db.query(conn, f"""
-        SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
-               s.lng, s.lat, s.district, s.point_count,
-               SUM(p.is_active = 0)                                  AS dead,
-               SUM(p.is_active = 1)                                  AS active,
-               SUM(p.is_active = 1 AND EXISTS (
-                     SELECT 1 FROM dash_record r
-                      WHERE r.site_id = p.site_id AND r.point_code = p.point_code
-                        AND r.src_created_at >= {since}))            AS alerting,
-               SUM(p.is_active = 1 AND p.err_log IS NOT NULL
-                   AND p.err_log <> '')                              AS faulty
-          FROM dash_site s LEFT JOIN dash_point p ON p.site_id = s.id
-         WHERE s.id IN ({VISIBLE_SITES}) AND {sperm}
-         GROUP BY s.id ORDER BY s.point_count DESC
-    """, sargs)
-    for r in rows:
-        r["lng"] = float(r["lng"]) if r["lng"] is not None else None
-        r["lat"] = float(r["lat"]) if r["lat"] is not None else None
-    placed = [r for r in rows if r["lng"] and r["lat"]]
-    return {"sites": rows, "placed": len(placed), "total": len(rows), "days": days}
+    data = dashboard(conn, user, f, days)
+    rows = [{**r, "dead": r["p_dead"], "active": r["p_total"] - r["p_dead"],
+             "alerting": r["p_live"], "faulty": r["p_fault"]} for r in data["sites"]]
+    return {"sites": rows, "placed": data["placed"], "total": len(rows), "days": days}
 
 
 # ───────────────────── 单页总览 ─────────────────────
 
 def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
-    """一次性返回首页要的全部数据，前端只调这一个接口。
-
-    「完结」以 AI 判断为准而不是工单状态：工单表里 632 条全是「待整改」，
-    但其中 288 条对应的巡检记录已经被 AI 判为正常。飞书的自动化只负责
-    建工单，不负责在问题消失后回写工单状态，所以看工单状态会得出
-    闭环率为 0 的错误结论。
-    """
-    from .auth import site_filter
+    """首页聚合。巡检按创建日，工单按工单创建日；AI恢复与人工完成分开。"""
     w, a = f.where(user)
-    sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
-    since = f"DATE_SUB(NOW(), INTERVAL {int(days)} DAY)"
+    sperm, sargs = f.sites(user)
 
     kpi = db.one(conn, f"""
         SELECT COUNT(*)                                          AS records,
                SUM(std_status = 'auto_cleared')                  AS closed,
                SUM(std_status IN ('first_alarm','repeat_alarm'))  AS persisting,
-               SUM(std_review = 'escalated')                     AS orders,
-               SUM(std_review = 'escalated' AND std_status = 'auto_cleared') AS order_closed,
+               SUM(std_review = 'escalated')                     AS escalated,
+               SUM(std_review = 'escalated' AND std_status = 'auto_cleared') AS escalated_recovered,
                SUM(escalation_lv >= 4)                           AS high_escalation,
                COUNT(DISTINCT site_id)                           AS sites
           FROM dash_record r WHERE {w}
@@ -460,39 +512,33 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
     for r in by_level:
         r["label"] = escalation_label(r["lv"])
 
-    # 地块：坐标 + 点位四态 + 业务量，一次查完
+    # 地块业务量按所选条件聚合，点位与真实工单独立聚合，避免一对多放大。
     sites = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                s.lng, s.lat, s.district, s.point_count,
                s.cur_version, s.reported_at,
-               (SELECT COUNT(*) FROM dash_point p
-                 WHERE p.site_id=s.id AND p.is_active=0)                     AS p_dead,
-               (SELECT COUNT(*) FROM dash_point p
-                 WHERE p.site_id=s.id AND p.is_active=1
-                   AND p.err_log IS NOT NULL AND p.err_log<>'')              AS p_fault,
-               (SELECT COUNT(*) FROM dash_point p
-                 WHERE p.site_id=s.id AND p.is_active=1
-                   AND (p.err_log IS NULL OR p.err_log='')
-                   AND EXISTS (SELECT 1 FROM dash_record r2
-                                WHERE r2.site_id=p.site_id
-                                  AND r2.point_code=p.point_code
-                                  AND r2.src_created_at >= {since}))         AS p_live,
-               (SELECT COUNT(*) FROM dash_point p WHERE p.site_id=s.id)      AS p_total,
                COUNT(r.id)                                                   AS records,
-               SUM(r.std_review='escalated')                                 AS orders,
-               SUM(r.std_review='escalated' AND r.std_status='auto_cleared') AS order_closed,
+               SUM(r.std_review='escalated')                                 AS escalated,
+               SUM(r.std_review='escalated' AND r.std_status='auto_cleared') AS escalated_recovered,
                SUM(r.std_status='auto_cleared')                              AS closed,
                MAX(r.src_created_at)                                         AS last_at
           FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
-         WHERE s.id IN ({VISIBLE_SITES}) AND {sperm}
+         WHERE {sperm}
          GROUP BY s.id ORDER BY records DESC, s.point_count DESC
     """, a + sargs)
+    points = {r["site_id"]: r for r in point_grid(conn, user, f, days)["sites"]}
+    orders = {r["site_id"]: r for r in order_metrics(conn, user, f, by_site=True)}
+    order_keys = ("orders", "order_done", "order_rejected", "order_pending", "order_unknown")
+    kpi.update({key: sum(r.get(key) or 0 for r in orders.values()) for key in order_keys})
     for r in sites:
         r["lng"] = float(r["lng"]) if r["lng"] is not None else None
         r["lat"] = float(r["lat"]) if r["lat"] is not None else None
-        r["p_idle"] = max(0, (r["p_total"] or 0) - (r["p_dead"] or 0)
-                          - (r["p_fault"] or 0) - (r["p_live"] or 0))
+        p = points.get(r["site_id"], {})
+        r.update(p_total=len(p.get("points", [])), p_dead=p.get("dead", 0),
+                 p_fault=p.get("fault", 0), p_live=p.get("live", 0), p_idle=p.get("idle", 0))
+        r.update({key: orders.get(r["site_id"], {}).get(key, 0) for key in
+                  ("orders", "order_done", "order_rejected", "order_pending", "order_unknown")})
 
-    return {"kpi": kpi, "by_day": by_day, "by_scene": by_scene, "by_level": by_level,
+    return {"kpi": kpi, "by_day": fill_days(by_day, f), "by_scene": by_scene, "by_level": by_level,
             "sites": sites, "days": days,
             "placed": sum(1 for s in sites if s["lng"] and s["lat"])}

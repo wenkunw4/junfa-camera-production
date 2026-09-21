@@ -46,11 +46,20 @@ def conn_dep():
         yield c
 
 
-def _filters(date_from: str | None = Query(None, alias="from"),
-             date_to: str | None = Query(None, alias="to"),
+def _filters(date_from: dt.date | None = Query(None, alias="from"),
+             date_to: dt.date | None = Query(None, alias="to"),
              project: str | None = None, std_site: str | None = None,
-             sub_site: str | None = None, scene: str | None = None) -> q.Filters:
-    return q.Filters(date_from, date_to, project, std_site, sub_site, scene)
+             sub_site: str | None = None, scene: str | None = None,
+             filtered_site_id: int | None = Query(None, alias="site_id", ge=1)) -> q.Filters:
+    if date_to == dt.date.max:
+        raise HTTPException(422, "结束日期超出支持范围")
+    if date_from and date_to and date_from > date_to:
+        raise HTTPException(422, "开始日期不能晚于结束日期")
+    if date_from and date_to and (date_to - date_from).days > 3660:
+        raise HTTPException(422, "日期范围不能超过十年")
+    return q.Filters(date_from.isoformat() if date_from else None,
+                     date_to.isoformat() if date_to else None,
+                     project, std_site, sub_site, scene, filtered_site_id)
 
 
 # ───────────────────── 健康与登录 ─────────────────────
@@ -112,7 +121,7 @@ def overview(f: q.Filters = Depends(_filters),
 
 
 @app.get("/api/dashboard")
-def dashboard(f: q.Filters = Depends(_filters), days: int = 7,
+def dashboard(f: q.Filters = Depends(_filters), days: int = Query(7, ge=1, le=366),
               user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.dashboard(c, user, f, days=days)
 
@@ -132,28 +141,28 @@ def site_detail(site_id: int, f: q.Filters = Depends(_filters),
 @app.get("/api/records")
 def records(f: q.Filters = Depends(_filters), std_status: str | None = None,
             std_review: str | None = None, keyword: str | None = None,
-            page: int = 1, size: int = 50,
+            min_level: int | None = Query(None, ge=1, le=5), page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=500),
             user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.records_page(c, user, f, std_status=std_status, std_review=std_review,
-                          keyword=keyword, page=page, size=size)
+                          keyword=keyword, min_level=min_level, page=page, size=size)
 
 
 @app.get("/api/orders")
 def orders(f: q.Filters = Depends(_filters), std_status: str | None = None,
-           min_level: int | None = None, page: int = 1, size: int = 50,
+           min_level: int | None = Query(None, ge=1, le=5), page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=500),
            user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.orders_page(c, user, f, std_status=std_status, min_level=min_level,
                          page=page, size=size)
 
 
 @app.get("/api/points")
-def points(f: q.Filters = Depends(_filters), days: int = 7,
+def points(f: q.Filters = Depends(_filters), days: int = Query(7, ge=1, le=366),
            user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.point_grid(c, user, f, days=days)
 
 
 @app.get("/api/map")
-def site_map(f: q.Filters = Depends(_filters), days: int = 7,
+def site_map(f: q.Filters = Depends(_filters), days: int = Query(7, ge=1, le=366),
              user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.site_map(c, user, f, days=days)
 
@@ -177,21 +186,25 @@ async def set_site_geo(request: Request, admin: CurrentUser = Depends(require_ad
 
 @app.get("/api/freshness")
 def freshness(user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
-    return q.freshness(c)
+    return q.freshness(c, user)
 
 
 # ───────────────────── 截图代理 ─────────────────────
 
 @app.get("/api/photo/{record_id}/{index}")
-def photo(record_id: str, index: int, user: CurrentUser = Depends(load_user),
-          c=Depends(conn_dep)):
-    """只接受本库记录里的 file_token，不接受任意外部 URL。"""
-    row = db.one(c, "SELECT site_id, photo_tokens FROM dash_record "
-                    "WHERE record_id=%s LIMIT 1", (record_id,))
-    if not row or not row["photo_tokens"]:
-        raise HTTPException(404, "无截图")
-    if row["site_id"]:
-        assert_site_allowed(c, user, row["site_id"])
+def photo(record_id: str, index: int, source_id: int | None = Query(None, ge=1),
+          user: CurrentUser = Depends(load_user), c=Depends(conn_dep)):
+    """记录权限与列表完全一致；source_id 消除不同源记录 ID 的歧义。"""
+    w, args = q.Filters().where(user)
+    w += " AND r.record_id=%s"
+    args.append(record_id)
+    if source_id is not None:
+        w += " AND r.source_id=%s"
+        args.append(source_id)
+    rows = db.query(c, f"SELECT r.photo_tokens FROM dash_record r WHERE {w} LIMIT 2", args)
+    if len(rows) != 1 or not rows[0]["photo_tokens"]:
+        raise HTTPException(404, "无截图或无权访问")
+    row = rows[0]
     try:
         tokens = json.loads(row["photo_tokens"])
     except (ValueError, TypeError):
@@ -204,8 +217,14 @@ def photo(record_id: str, index: int, user: CurrentUser = Depends(load_user),
     import requests
     r = requests.get(url, timeout=30, stream=True)
     if r.status_code != 200:
+        r.close()
         raise HTTPException(502, "截图下载失败")
-    return StreamingResponse(r.iter_content(64 * 1024),
+    def chunks():
+        try:
+            yield from r.iter_content(64 * 1024)
+        finally:
+            r.close()
+    return StreamingResponse(chunks(),
                              media_type=r.headers.get("Content-Type", "image/jpeg"),
                              headers={"Cache-Control": "private, max-age=600"})
 
@@ -219,7 +238,13 @@ def _csv_stream(rows: list[dict], columns: list[tuple[str, str]]):
     yield "﻿" + buf.getvalue()          # BOM，Excel 打开不乱码
     buf.seek(0), buf.truncate(0)
     for r in rows:
-        w.writerow([r.get(key, "") if r.get(key) is not None else "" for key, _ in columns])
+        def cell(value):
+            if value is None:
+                return ""
+            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")):
+                return "'" + value
+            return value
+        w.writerow([cell(r.get(key)) for key, _ in columns])
         yield buf.getvalue()
         buf.seek(0), buf.truncate(0)
 
@@ -240,7 +265,8 @@ ORD_COLS = [("order_no", "工单编号"), ("src_created_at", "创建时间"),
 
 @app.get("/api/export/{kind}")
 def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None = None,
-           user: CurrentUser = Depends(load_user), c=Depends(conn_dep)):
+           std_review: str | None = None, keyword: str | None = None,
+           min_level: int | None = Query(None, ge=1, le=5), user: CurrentUser = Depends(load_user), c=Depends(conn_dep)):
     """导出受同一套权限约束，上限 20000 行。"""
     if kind not in ("records", "orders"):
         raise HTTPException(404, "未知导出类型")
@@ -248,7 +274,8 @@ def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None =
         rows, cols = [], REC_COLS
         page = 1
         while page <= 40:
-            d = q.records_page(c, user, f, std_status=std_status, page=page, size=500)
+            d = q.records_page(c, user, f, std_status=std_status, std_review=std_review,
+                               keyword=keyword, min_level=min_level, page=page, size=500)
             rows += d["rows"]
             if len(rows) >= d["total"]:
                 break
@@ -257,7 +284,8 @@ def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None =
         rows, cols = [], ORD_COLS
         page = 1
         while page <= 40:
-            d = q.orders_page(c, user, f, std_status=std_status, page=page, size=500)
+            d = q.orders_page(c, user, f, std_status=std_status, min_level=min_level,
+                              page=page, size=500)
             rows += d["rows"]
             if len(rows) >= d["total"]:
                 break
@@ -276,7 +304,7 @@ async def create_user(request: Request, admin: CurrentUser = Depends(require_adm
     password = body.get("password") or ""
     if len(username) < 2 or len(password) < 8:
         raise HTTPException(400, "用户名至少 2 位，密码至少 8 位")
-    with db.session(app.state.cfg.db, autocommit=True) as c:
+    with db.session(app.state.cfg.db) as c:
         if db.one(c, "SELECT id FROM dash_user WHERE username=%s", (username,)):
             raise HTTPException(409, "用户名已存在")
         db.execute(c, "INSERT INTO dash_user (username, display_name, pwd_hash, role, "
@@ -286,8 +314,8 @@ async def create_user(request: Request, admin: CurrentUser = Depends(require_adm
                     1 if body.get("all_sites") else 0))
         uid = db.scalar(c, "SELECT LAST_INSERT_ID()")
         for sid in body.get("site_ids") or []:
-            db.execute(c, "INSERT IGNORE INTO dash_user_site (user_id, site_id) "
-                          "VALUES (%s,%s)", (uid, int(sid)))
+            db.execute(c, "INSERT INTO dash_grant (user_id,site_id,scene,origin,role_label) "
+                          "VALUES (%s,%s,NULL,'manual','人工授权')", (uid, int(sid)))
     return {"id": uid, "username": username}
 
 

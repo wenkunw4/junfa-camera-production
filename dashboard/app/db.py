@@ -74,6 +74,18 @@ POOL = _Pool()
 
 
 @contextlib.contextmanager
+def transaction(conn):
+    """在同步器的 autocommit 连接上原子发布一批数据；不嵌套使用。"""
+    conn.begin()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+
+
+@contextlib.contextmanager
 def session(cfg: DBConfig, autocommit: bool = False):
     """写操作走独立连接并显式提交；只读走池。"""
     if not autocommit:

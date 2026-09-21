@@ -148,6 +148,8 @@ class Feishu:
                        page_size: int = 500) -> Iterator[dict]:
         """分页拉记录。filter_body 为空则全量。"""
         page = None
+        pages, seen = set(), set()
+        expected = None
         body: dict[str, Any] = dict(filter_body or {})
         while True:
             p = {"page_size": page_size}
@@ -156,11 +158,26 @@ class Feishu:
             d = self.call("POST",
                           f"/bitable/v1/apps/{app_token}/tables/{table_id}/records/search",
                           params=p, json_body=body)
-            for it in d.get("items", []):
+            items = d.get("items")
+            if items is None and d.get("total") == 0 and not d.get("has_more"):
+                items = []
+            if not isinstance(items, list):
+                raise RuntimeError("飞书分页响应缺少 items，拒绝发布不完整快照")
+            if expected is None and "total" in d:
+                expected = int(d["total"])
+            for it in items:
+                if not it.get("record_id") or not isinstance(it.get("fields"), dict):
+                    raise RuntimeError("飞书记录缺少 record_id/fields，拒绝发布快照")
+                seen.add(it["record_id"])
                 yield it
             if not d.get("has_more"):
+                if expected is not None and len(seen) != expected:
+                    raise RuntimeError("飞书完整分页数量与 total 不符，保留上次快照")
                 return
             page = d.get("page_token")
+            if not page or page in pages:
+                raise RuntimeError("飞书分页游标缺失或重复，保留上次快照")
+            pages.add(page)
 
     def count_records(self, app_token: str, table_id: str) -> int:
         """只取总数，1 次调用。用于每日总数对账。"""
