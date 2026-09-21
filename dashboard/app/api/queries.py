@@ -323,6 +323,15 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
     from .auth import site_filter
     sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
     since = f"DATE_SUB(NOW(), INTERVAL {int(days)} DAY)"
+    # 地块筛选要单独拼：Filters.where 是给事实表用的，带日期和场景条件，
+    # 套在点位表上没有对应的列
+    narrow, nargs = "1=1", []
+    if f.sub_site:
+        narrow, nargs = "s.sub_site = %s", [f.sub_site]
+    elif f.std_site:
+        narrow, nargs = "s.std_site = %s", [f.std_site]
+    elif f.project:
+        narrow, nargs = "s.project = %s", [f.project]
     rows = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                p.id, p.point_code, p.point_name, p.scene, p.is_active,
@@ -333,9 +342,9 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                           AND r.src_created_at >= {since}) AS recent
           FROM dash_point p
           JOIN dash_site s ON s.id = p.site_id
-         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm}
+         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm} AND {narrow}
          ORDER BY s.project, s.sub_site, p.point_code
-    """, sargs)
+    """, sargs + nargs)
 
     sites: dict[int, dict] = {}
     for r in rows:
@@ -395,3 +404,85 @@ def site_map(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
         r["lat"] = float(r["lat"]) if r["lat"] is not None else None
     placed = [r for r in rows if r["lng"] and r["lat"]]
     return {"sites": rows, "placed": len(placed), "total": len(rows), "days": days}
+
+
+# ───────────────────── 单页总览 ─────────────────────
+
+def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
+    """一次性返回首页要的全部数据，前端只调这一个接口。
+
+    「完结」以 AI 判断为准而不是工单状态：工单表里 632 条全是「待整改」，
+    但其中 288 条对应的巡检记录已经被 AI 判为正常。飞书的自动化只负责
+    建工单，不负责在问题消失后回写工单状态，所以看工单状态会得出
+    闭环率为 0 的错误结论。
+    """
+    from .auth import site_filter
+    w, a = f.where(user)
+    sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
+    since = f"DATE_SUB(NOW(), INTERVAL {int(days)} DAY)"
+
+    kpi = db.one(conn, f"""
+        SELECT COUNT(*)                                          AS records,
+               SUM(std_status = 'auto_cleared')                  AS closed,
+               SUM(std_status IN ('first_alarm','repeat_alarm'))  AS persisting,
+               SUM(std_review = 'escalated')                     AS orders,
+               SUM(std_review = 'escalated' AND std_status = 'auto_cleared') AS order_closed,
+               SUM(escalation_lv >= 4)                           AS high_escalation,
+               COUNT(DISTINCT site_id)                           AS sites
+          FROM dash_record r WHERE {w}
+    """, a) or {}
+
+    by_day = db.query(conn, f"""
+        SELECT DATE(src_created_at) AS d, COUNT(*) AS n,
+               SUM(std_review='escalated') AS escalated,
+               SUM(std_status='auto_cleared') AS closed
+          FROM dash_record r WHERE {w} AND src_created_at IS NOT NULL
+         GROUP BY DATE(src_created_at) ORDER BY d
+    """, a)
+    by_scene = db.query(conn, f"""
+        SELECT std_scene AS scene, COUNT(*) AS n,
+               SUM(std_review='escalated') AS escalated
+          FROM dash_record r WHERE {w} GROUP BY std_scene ORDER BY n DESC
+    """, a)
+    by_level = db.query(conn, f"""
+        SELECT escalation_lv AS lv, COUNT(*) AS n FROM dash_record r
+         WHERE {w} AND escalation_lv > 0 GROUP BY escalation_lv ORDER BY escalation_lv
+    """, a)
+    for r in by_level:
+        r["label"] = escalation_label(r["lv"])
+
+    # 地块：坐标 + 点位四态 + 业务量，一次查完
+    sites = db.query(conn, f"""
+        SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
+               s.lng, s.lat, s.district, s.point_count,
+               (SELECT COUNT(*) FROM dash_point p
+                 WHERE p.site_id=s.id AND p.is_active=0)                     AS p_dead,
+               (SELECT COUNT(*) FROM dash_point p
+                 WHERE p.site_id=s.id AND p.is_active=1
+                   AND p.err_log IS NOT NULL AND p.err_log<>'')              AS p_fault,
+               (SELECT COUNT(*) FROM dash_point p
+                 WHERE p.site_id=s.id AND p.is_active=1
+                   AND (p.err_log IS NULL OR p.err_log='')
+                   AND EXISTS (SELECT 1 FROM dash_record r2
+                                WHERE r2.site_id=p.site_id
+                                  AND r2.point_code=p.point_code
+                                  AND r2.src_created_at >= {since}))         AS p_live,
+               (SELECT COUNT(*) FROM dash_point p WHERE p.site_id=s.id)      AS p_total,
+               COUNT(r.id)                                                   AS records,
+               SUM(r.std_review='escalated')                                 AS orders,
+               SUM(r.std_review='escalated' AND r.std_status='auto_cleared') AS order_closed,
+               SUM(r.std_status='auto_cleared')                              AS closed,
+               MAX(r.src_created_at)                                         AS last_at
+          FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
+         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm}
+         GROUP BY s.id ORDER BY records DESC, s.point_count DESC
+    """, a + sargs)
+    for r in sites:
+        r["lng"] = float(r["lng"]) if r["lng"] is not None else None
+        r["lat"] = float(r["lat"]) if r["lat"] is not None else None
+        r["p_idle"] = max(0, (r["p_total"] or 0) - (r["p_dead"] or 0)
+                          - (r["p_fault"] or 0) - (r["p_live"] or 0))
+
+    return {"kpi": kpi, "by_day": by_day, "by_scene": by_scene, "by_level": by_level,
+            "sites": sites, "days": days,
+            "placed": sum(1 for s in sites if s["lng"] and s["lat"])}

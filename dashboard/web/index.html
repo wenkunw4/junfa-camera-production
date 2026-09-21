@@ -10,15 +10,12 @@
 <div id="login" class="login-wrap">
   <div class="login-card">
     <h1>AI 巡检业务看板</h1>
-    <p class="sub">巡检记录、工单进度与责任人配置</p>
-    <a class="feishu-btn primary" id="feishu-go" href="/api/auth/feishu/login">
-      用飞书账号登录
-    </a>
+    <p class="sub">巡检记录、工单进度与点位健康</p>
+    <a class="feishu-btn primary" id="feishu-go" href="/api/auth/feishu/login">用飞书账号登录</a>
     <p class="hint">登录后能看到哪些地块，由飞书业务表里的「责任人」配置决定。
       如果你是地块责任人、专业经理、地块主任、项目总或职能负责人，会自动获得对应权限。</p>
     <div class="err" id="login-err" hidden></div>
-
-    <!-- 应急入口：飞书不可用时，地址栏加 ?local=1 显示密码登录 -->
+    <!-- 应急入口：飞书不可用时，地址栏加 ?local=1 -->
     <form id="login-form" hidden>
       <div class="or">应急登录</div>
       <label>用户名<input id="u" autocomplete="username"></label>
@@ -29,43 +26,56 @@
 </div>
 
 <div id="app" hidden>
+  <!-- 地图铺满，面板浮在上面 -->
+  <div id="stage">
+    <svg id="map" role="img" aria-label="地块分布热力图"></svg>
+    <div id="tip" class="tip" hidden></div>
+    <div class="mapctl">
+      <button class="ghost" id="zin" title="放大">＋</button>
+      <button class="ghost" id="zout" title="缩小">－</button>
+      <button class="ghost" id="zreset" title="复位">⊙</button>
+      <button class="ghost" id="tilt" title="切换 3D 倾斜">3D</button>
+    </div>
+  </div>
+
   <header class="topbar">
     <div class="brand">AI 巡检业务看板</div>
-    <nav class="tabs" id="tabs">
-      <button data-view="overview" class="on">业务总览</button>
-      <button data-view="sites">地块对比</button>
-      <button data-view="records">违规明细</button>
-      <button data-view="orders">工单进度</button>
-      <button data-view="points">点位状态</button>
-      <button data-view="map">地块分布</button>
-    </nav>
+    <div class="filters" id="filters">
+      <label>起<input type="date" id="f-from"></label>
+      <label>止<input type="date" id="f-to"></label>
+      <label><select id="f-project"><option value="">全部项目</option></select></label>
+      <label><select id="f-sub"><option value="">全部地块</option></select></label>
+      <label><select id="f-scene"><option value="">全部场景</option></select></label>
+      <button id="apply">查询</button>
+      <button class="ghost" id="reset">重置</button>
+    </div>
     <div class="right">
       <span class="fresh" id="fresh"></span>
-      <button class="ghost" id="theme-btn" title="切换深色科技风">◐</button>
       <button class="ghost" id="screen-btn" title="大屏轮播">大屏</button>
       <span class="who" id="who"></span>
       <button class="ghost" id="logout">退出</button>
     </div>
   </header>
 
-  <section class="filters" id="filters">
-    <label>起<input type="date" id="f-from"></label>
-    <label>止<input type="date" id="f-to"></label>
-    <label>项目<select id="f-project"><option value="">全部</option></select></label>
-    <label>标准地块<select id="f-std"><option value="">全部</option></select></label>
-    <label>子地块<select id="f-sub"><option value="">全部</option></select></label>
-    <label>场景<select id="f-scene"><option value="">全部</option></select></label>
-    <button id="apply">查询</button>
-    <button class="ghost" id="reset">重置</button>
-    <span class="spacer"></span>
-    <button class="ghost" id="export-btn" hidden>导出 CSV</button>
-  </section>
+  <aside class="panel left" id="panel-left"></aside>
+  <aside class="panel right" id="panel-right"></aside>
 
-  <main id="main"></main>
+  <div class="drawer" id="drawer" hidden>
+    <div class="drawer-head">
+      <h2 id="drawer-title"></h2>
+      <div class="drawer-tabs" id="drawer-tabs">
+        <button data-dt="records" class="on">巡检明细</button>
+        <button data-dt="orders">工单</button>
+        <button data-dt="points">点位</button>
+      </div>
+      <button class="ghost" id="drawer-close">关闭</button>
+    </div>
+    <div class="drawer-body" id="drawer-body"></div>
+  </div>
+
   <div class="toast" id="toast" hidden></div>
   <div class="lightbox" id="lightbox" hidden><img id="lb-img" alt="巡检截图"><button id="lb-close">关闭</button></div>
 </div>
-
 <script src="app.js"></script>
 </body>
 </html>

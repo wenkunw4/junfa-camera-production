@@ -111,6 +111,12 @@ def overview(f: q.Filters = Depends(_filters),
     return q.overview(c, user, f)
 
 
+@app.get("/api/dashboard")
+def dashboard(f: q.Filters = Depends(_filters), days: int = 7,
+              user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.dashboard(c, user, f, days=days)
+
+
 @app.get("/api/sites")
 def sites(f: q.Filters = Depends(_filters),
           user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
