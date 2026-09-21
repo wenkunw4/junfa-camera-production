@@ -219,6 +219,7 @@ body.tech .login-card{background:linear-gradient(160deg,rgba(20,31,48,.95),rgba(
 .dot{width:10px;height:10px;border-radius:2px;display:inline-block}
 .dot.live{background:var(--green)}
 .dot.idle{background:var(--orange)}
+.dot.fault{background:var(--red)}
 .dot.dead{background:var(--ink-3)}
 body.tech .dot.live{box-shadow:0 0 8px var(--green)}
 body.tech .dot.idle{box-shadow:0 0 8px var(--orange)}
@@ -235,10 +236,47 @@ body.tech .dot.idle{box-shadow:0 0 8px var(--orange)}
   opacity:.35;cursor:default;transition:transform .12s}
 .cell.live{background:var(--green);opacity:1}
 .cell.idle{background:var(--orange);opacity:.85}
+.cell.fault{background:var(--red);opacity:1}
 .cell:hover{transform:scale(1.5);opacity:1;position:relative;z-index:2}
 body.tech .cell.live{box-shadow:0 0 6px var(--green)}
 body.tech .cell.idle{box-shadow:0 0 5px var(--orange)}
+body.tech .cell.fault{box-shadow:0 0 8px var(--red)}
+body.tech .dot.fault{box-shadow:0 0 8px var(--red)}
 
 @media (max-width:760px){
   .site-row{grid-template-columns:1fr;gap:6px}
 }
+
+
+/* ══════════════ 地图 ══════════════ */
+.mapwrap{display:flex;justify-content:center;overflow-x:auto}
+#kmmap{max-width:100%;height:auto;cursor:crosshair}
+.district{fill:var(--line-2);stroke:var(--ink-3);stroke-width:.8;
+  stroke-opacity:.55;transition:fill .15s}
+.district:hover{fill:var(--blue-soft)}
+body.tech .district{fill:#0f1a27;stroke:#2fd3e1;stroke-opacity:.3}
+body.tech .district:hover{fill:#14283c;stroke-opacity:.7}
+.dlabel{fill:var(--ink-3);font-size:11px;pointer-events:none;
+  font-family:"PingFang SC","Microsoft YaHei",sans-serif}
+
+body.tech .dlabel{fill:#5d7a96}
+.bubble{cursor:pointer}
+.bubble circle{fill:var(--orange);fill-opacity:.22;stroke:var(--orange);stroke-width:1.5}
+.bubble .core{fill:var(--orange);fill-opacity:1;stroke:none}
+.bubble.live circle{fill:var(--green);stroke:var(--green)}
+.bubble.live .core{fill:var(--green)}
+.bubble.fault circle{fill:var(--red);stroke:var(--red)}
+.bubble.fault .core{fill:var(--red)}
+.bubble:hover circle{fill-opacity:.45}
+body.tech .bubble .core{filter:drop-shadow(0 0 6px currentColor)}
+
+.chips{display:flex;flex-wrap:wrap;gap:7px}
+.chip-btn{background:transparent;border:1px solid var(--line);color:var(--ink-2);
+  padding:4px 10px;border-radius:14px;font-size:12.5px;box-shadow:none}
+.chip-btn em{font-style:normal;color:var(--ink-3);margin-left:5px;
+  font-family:"IBM Plex Mono",ui-monospace,monospace}
+.chip-btn:hover{border-color:var(--blue);color:var(--blue)}
+.chip-btn.on{border-color:var(--blue);background:var(--blue);color:#fff}
+.chip-btn.off{opacity:.5;cursor:default}
+.pickhint{margin-top:12px;padding:8px 12px;border-radius:var(--radius);
+  background:var(--blue-soft);color:var(--blue);font-size:13px}

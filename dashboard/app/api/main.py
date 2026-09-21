@@ -146,6 +146,29 @@ def points(f: q.Filters = Depends(_filters), days: int = 7,
     return q.point_grid(c, user, f, days=days)
 
 
+@app.get("/api/map")
+def site_map(f: q.Filters = Depends(_filters), days: int = 7,
+             user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.site_map(c, user, f, days=days)
+
+
+@app.post("/api/admin/site-geo")
+async def set_site_geo(request: Request, admin: CurrentUser = Depends(require_admin)) -> dict:
+    """标地块坐标。管理员在地图上点一下就调这个，47 个地块一次标完。"""
+    body = await request.json()
+    items = body if isinstance(body, list) else [body]
+    n = 0
+    with db.session(app.state.cfg.db, autocommit=True) as c:
+        for it in items:
+            sid = int(it["site_id"])
+            db.execute(c, "UPDATE dash_site SET lng=%s, lat=%s, district=%s, "
+                          "geo_source=%s WHERE id=%s",
+                       (it.get("lng"), it.get("lat"), it.get("district"),
+                        it.get("source") or "manual", sid))
+            n += 1
+    return {"updated": n}
+
+
 @app.get("/api/freshness")
 def freshness(user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.freshness(c)

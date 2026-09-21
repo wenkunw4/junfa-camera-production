@@ -326,6 +326,7 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
     rows = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                p.id, p.point_code, p.point_name, p.scene, p.is_active,
+               p.err_log, p.err_at,
                EXISTS (SELECT 1 FROM dash_record r
                         WHERE r.site_id = p.site_id
                           AND r.point_code = p.point_code
@@ -341,15 +342,56 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
         st = sites.setdefault(r["site_id"], {
             "site_id": r["site_id"], "project": r["project"],
             "std_site": r["std_site"], "sub_site": r["sub_site"],
-            "points": [], "live": 0, "idle": 0, "dead": 0})
-        state = "dead" if not r["is_active"] else ("live" if r["recent"] else "idle")
+            "points": [], "live": 0, "idle": 0, "fault": 0, "dead": 0})
+        # 四态，优先级：停用 > 有报错 > 有告警 > 无告警。
+        # 报错排在告警前面是因为它是确凿故障，而「有告警」只说明出过违规。
+        if not r["is_active"]:
+            state = "dead"
+        elif r["err_log"]:
+            state = "fault"
+        elif r["recent"]:
+            state = "live"
+        else:
+            state = "idle"
         st[state] += 1
         st["points"].append({
             "code": r["point_code"], "name": r["point_name"],
-            "scene": r["scene"], "state": state})
+            "scene": r["scene"], "state": state,
+            "err": (r["err_log"] or "")[:120] or None})
     out = sorted(sites.values(), key=lambda x: -(len(x["points"])))
     total = {"live": sum(s["live"] for s in out), "idle": sum(s["idle"] for s in out),
-             "dead": sum(s["dead"] for s in out)}
+             "faulty": sum(s["fault"] for s in out), "dead": sum(s["dead"] for s in out)}
     total["points"] = sum(total.values())
     total["sites"] = len(out)
     return {"sites": out, "total": total, "days": days}
+
+
+def site_map(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
+    """地图数据：每个地块一个点，带坐标和点位健康构成。
+
+    没坐标的地块照样返回，前端列在地图旁边提示「待标注」——
+    直接过滤掉的话，谁都不知道还有多少没标，这个图就永远补不全。
+    """
+    from .auth import site_filter
+    sperm, sargs = site_filter(user, "s", scene_col="", site_col="s.id")
+    since = f"DATE_SUB(NOW(), INTERVAL {int(days)} DAY)"
+    rows = db.query(conn, f"""
+        SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
+               s.lng, s.lat, s.district, s.point_count,
+               SUM(p.is_active = 0)                                  AS dead,
+               SUM(p.is_active = 1)                                  AS active,
+               SUM(p.is_active = 1 AND EXISTS (
+                     SELECT 1 FROM dash_record r
+                      WHERE r.site_id = p.site_id AND r.point_code = p.point_code
+                        AND r.src_created_at >= {since}))            AS alerting,
+               SUM(p.is_active = 1 AND p.err_log IS NOT NULL
+                   AND p.err_log <> '')                              AS faulty
+          FROM dash_site s LEFT JOIN dash_point p ON p.site_id = s.id
+         WHERE s.id IN (SELECT site_id FROM dash_source_site) AND {sperm}
+         GROUP BY s.id ORDER BY s.point_count DESC
+    """, sargs)
+    for r in rows:
+        r["lng"] = float(r["lng"]) if r["lng"] is not None else None
+        r["lat"] = float(r["lat"]) if r["lat"] is not None else None
+    placed = [r for r in rows if r["lng"] and r["lat"]]
+    return {"sites": rows, "placed": len(placed), "total": len(rows), "days": days}

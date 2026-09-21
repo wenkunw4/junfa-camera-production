@@ -12,7 +12,7 @@ from typing import Any
 
 from .. import db
 from ..feishu import Feishu
-from ..mapping import Mapper, as_number, as_text
+from ..mapping import Mapper, as_dt, as_number, as_text
 
 log = logging.getLogger(__name__)
 
@@ -146,12 +146,17 @@ def sync_points(conn, fs: Feishu, cfg) -> int:
             "std_site": std[:64], "sub_site": sub[:64],
             "scene": (as_text(f.get("摄像头场景分类")) or None),
             "rule_codes": None,
+            # 「报错日志」和「最后检测时间」只在巡检失败时写，是故障信号
+            # 不是健康信号——有值说明这个点位最近连不上，没值不代表它好。
+            "err_log": (as_text(f.get("报错日志")) or "")[:512] or None,
+            "err_at": as_dt(f.get("最后检测时间")),
             "is_active": 1 if as_text(f.get("状态")) == "有效" else 0,
             "synced_at": now,
         })
     n = db.upsert(conn, "dash_point", rows,
                   update_cols=["point_code", "point_name", "site_id", "std_site",
-                               "sub_site", "scene", "rule_codes", "is_active", "synced_at"])
+                               "sub_site", "scene", "rule_codes", "err_log", "err_at",
+                               "is_active", "synced_at"])
     db.execute(conn, """
         UPDATE dash_site s SET point_count = (
             SELECT COUNT(*) FROM dash_point p

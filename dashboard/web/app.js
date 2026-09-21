@@ -384,9 +384,9 @@ async function viewPoints() {
   const t = d.total;
   const kpis = [
     ["点位总数", num(t.points), "", `${t.sites} 个地块`],
-    ["近 7 天有记录", num(t.live), "ok", `占 ${pct(t.live, t.points)}%，确认在工作`],
-    ["配了没动静", num(t.idle), "alert", `状态有效但 7 天零记录，多半是摄像头不通或规则没配`],
-    ["已标为无效", num(t.dead), "", `点位表里主动停用的`],
+    ["近 7 天有告警", num(t.live), "", `占 ${pct(t.live, t.points)}%。规则是「仅记录违规」，没告警不等于没在跑`],
+    ["有报错日志", num(t.faulty), "bad", `截图失败或 RTSP 连不上，这批是确凿故障`],
+    ["已停用", num(t.dead), "", `点位表里状态标为无效的`],
   ];
   main.innerHTML = `
     <div class="kpis">${kpis.map(([k, v, c, n]) => `
@@ -395,25 +395,176 @@ async function viewPoints() {
 
     <div class="card">
       <h2>点位点亮</h2>
-      <p class="note">一格一个点位，鼠标悬停看名称。
-        「配了没动静」是最值得追的一类——点位配好了、状态是有效，但没产生过任何巡检记录。
-        只看有效/无效的话，这批会被算进正常，问题就藏住了。</p>
+      <p class="note">一格一个点位，鼠标悬停看名称和报错原文。
+        <b>红色是确凿故障</b>——点位表里留了截图失败或 RTSP 鉴权失败的日志。
+        橙色只代表这 7 天没出过告警，不代表没在工作：12 条规则全是「仅记录违规」，
+        画面干净的摄像头本来就不产生记录。</p>
       <div class="grid-legend">
-        <span><i class="dot live"></i>近 7 天有记录</span>
-        <span><i class="dot idle"></i>有效但无记录</span>
-        <span><i class="dot dead"></i>已标为无效</span>
+        <span><i class="dot live"></i>近 7 天有告警</span>
+        <span><i class="dot idle"></i>近 7 天无告警</span>
+        <span><i class="dot fault"></i>有报错日志</span>
+        <span><i class="dot dead"></i>已停用</span>
       </div>
       <div class="site-grid">${d.sites.map(s => `
         <div class="site-row">
           <div class="meta">
             <b title="${esc(s.sub_site)}">${esc(s.sub_site)}</b>
-            <em>${s.live}/${s.idle}/${s.dead}</em>
+            <em>${s.live}/${s.idle}/${s.fault}/${s.dead}</em>
           </div>
           <div class="cells">${s.points.map(p => `
             <i class="cell ${p.state}" title="${esc(p.name || p.code)}　${esc(p.scene || "未分类")}　${
-              { live: "近7天有记录", idle: "有效但无记录", dead: "已标为无效" }[p.state]}"></i>`).join("")}</div>
+              { live: "近7天有告警", idle: "近7天无告警", fault: "有报错", dead: "已停用" }[p.state]
+            }${p.err ? "\n" + esc(p.err) : ""}"></i>`).join("")}</div>
         </div>`).join("")}</div>
     </div>`;
+}
+
+
+/* ── 地图 ── */
+let GEO = null;
+
+async function loadGeo() {
+  if (GEO) return GEO;
+  GEO = await (await fetch("data/kunming.geojson")).json();
+  return GEO;
+}
+
+/* 经纬度 → SVG 坐标。等距圆柱投影，昆明这个跨度（约 1.5°×2.2°）
+   用墨卡托和等距的差别肉眼看不出来，不值得引一个投影库。 */
+function makeProjection(geo, W, H, pad = 12) {
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+  const walk = c => {
+    if (typeof c[0] === "number") {
+      x0 = Math.min(x0, c[0]); x1 = Math.max(x1, c[0]);
+      y0 = Math.min(y0, c[1]); y1 = Math.max(y1, c[1]);
+    } else c.forEach(walk);
+  };
+  geo.features.forEach(f => walk(f.geometry.coordinates));
+  const kx = (W - pad * 2) / (x1 - x0), ky = (H - pad * 2) / (y1 - y0);
+  const k = Math.min(kx, ky);
+  const ox = pad + ((W - pad * 2) - (x1 - x0) * k) / 2;
+  const oy = pad + ((H - pad * 2) - (y1 - y0) * k) / 2;
+  return {
+    to: (lng, lat) => [ox + (lng - x0) * k, oy + (y1 - lat) * k],
+    bounds: [x0, y0, x1, y1],
+  };
+}
+
+function geoPaths(geo, proj) {
+  const ring = r => r.map(([lng, lat]) => proj.to(lng, lat).map(v => v.toFixed(1)).join(",")).join(" ");
+  return geo.features.map(f => {
+    const polys = f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates;
+    const d = polys.map(poly => poly.map(r => "M" + ring(r) + "Z").join("")).join("");
+    return `<path d="${d}" class="district" data-name="${esc(f.properties.name)}">
+      <title>${esc(f.properties.name)}</title></path>`;
+  }).join("");
+}
+
+/* 区县名标在最大那块多边形的重心上。用重心而不是外接框中心，
+   是因为昆明有几个区形状很不规则，框心会落到区外去。 */
+function geoLabels(geo, proj) {
+  return geo.features.map(f => {
+    const polys = f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates;
+    let best = null, bestN = 0;
+    polys.forEach(poly => {
+      const r = poly[0];
+      if (r.length > bestN) { bestN = r.length; best = r; }
+    });
+    if (!best) return "";
+    let sx = 0, sy = 0;
+    best.forEach(([lng, lat]) => { sx += lng; sy += lat; });
+    const [x, y] = proj.to(sx / best.length, sy / best.length);
+    const name = f.properties.name.replace(/(彝族|苗族|回族|自治县|自治州)/g, "");
+    return `<text class="dlabel" x="${x.toFixed(1)}" y="${y.toFixed(1)}"
+      text-anchor="middle">${esc(name)}</text>`;
+  }).join("");
+}
+
+async function viewMap() {
+  const main = $("#main");
+  main.innerHTML = `<div class="loading">加载中…</div>`;
+  const [d, geo] = await Promise.all([api(`/api/map?${qs({ days: 7 })}`), loadGeo()]);
+  const W = 720, H = 560;
+  const proj = makeProjection(geo, W, H);
+  const placed = d.sites.filter(s => s.lng && s.lat);
+  const unplaced = d.sites.filter(s => !s.lng || !s.lat);
+  const maxPts = Math.max(1, ...placed.map(s => s.point_count || 0));
+
+  const bubbles = placed.map(s => {
+    const [x, y] = proj.to(s.lng, s.lat);
+    const r = 5 + Math.sqrt((s.point_count || 1) / maxPts) * 13;
+    const cls = s.faulty > 0 ? "fault" : (s.alerting > 0 ? "live" : "idle");
+    return `<g class="bubble ${cls}" data-site="${s.site_id}">
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}"/>
+      <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.5" class="core"/>
+      <title>${esc(s.sub_site)}　点位 ${s.point_count}　告警点 ${s.alerting}　故障点 ${s.faulty}</title>
+    </g>`;
+  }).join("");
+
+  const isAdmin = state.user?.role === "admin";
+  main.innerHTML = `
+    <div class="card">
+      <h2>地块分布</h2>
+      <p class="note">气泡大小是点位数，颜色是该地块的点位健康：
+        <b style="color:var(--red)">红</b>有报错、<b style="color:var(--green)">绿</b>近 7 天有告警、
+        <b style="color:var(--orange)">橙</b>无告警。已标注 ${d.placed}/${d.total} 个地块。</p>
+      <div class="mapwrap">
+        <svg id="kmmap" viewBox="0 0 ${W} ${H}" role="img" aria-label="昆明地块分布图">
+          <g class="districts">${geoPaths(geo, proj)}</g>
+          <g class="labels">${geoLabels(geo, proj)}</g>
+          <g class="bubbles">${bubbles}</g>
+        </svg>
+      </div>
+    </div>
+    ${unplaced.length ? `
+    <div class="card">
+      <h2>待标注 <span style="color:var(--ink-3);font-weight:400">${unplaced.length} 个地块</span></h2>
+      <p class="note">飞书里没有任何地块的经纬度或地址，免费地理编码实测不可用
+        （10 个楼盘名只有 1 个对，其余匹配到动车段、翠湖公园甚至大理）。
+        ${isAdmin ? "选一个地块，然后在地图上点它的位置。" : "需要管理员标注。"}</p>
+      <div class="chips">${unplaced.map(s => `
+        <button class="chip-btn${isAdmin ? "" : " off"}" data-pick="${s.site_id}"
+          ${isAdmin ? "" : "disabled"}>${esc(s.sub_site)}
+          <em>${s.point_count}</em></button>`).join("")}</div>
+      <div class="pickhint" id="pickhint" hidden></div>
+    </div>` : ""}`;
+
+  main.querySelectorAll(".bubble").forEach(g =>
+    g.addEventListener("click", () => openSite(+g.dataset.site)));
+
+  if (!isAdmin) return;
+  let picking = null;
+  main.querySelectorAll("[data-pick]").forEach(b => b.addEventListener("click", () => {
+    main.querySelectorAll("[data-pick]").forEach(x => x.classList.remove("on"));
+    b.classList.add("on");
+    // 用 firstChild 而不是 textContent：按钮里还有个显示点位数的 <em>，
+    // 整个取出来会带上数字和换行，提示语读起来像坏了
+    picking = { id: +b.dataset.pick, name: b.firstChild.textContent.trim() };
+    const h = $("#pickhint");
+    h.hidden = false;
+    h.textContent = `已选「${picking.name}」，在上面的地图里点一下它的大概位置。`;
+  }));
+  $("#kmmap").addEventListener("click", async e => {
+    if (!picking) return;
+    const svg = $("#kmmap"), rect = svg.getBoundingClientRect();
+    const sx = (e.clientX - rect.left) / rect.width * W;
+    const sy = (e.clientY - rect.top) / rect.height * H;
+    const [x0, y0, x1, y1] = proj.bounds;
+    const inv = proj.to(x0, y1);
+    const k = (proj.to(x1, y1)[0] - inv[0]) / (x1 - x0);
+    const lng = x0 + (sx - inv[0]) / k;
+    const lat = y1 - (sy - inv[1]) / k;
+    const district = e.target.closest(".district")?.dataset.name || null;
+    await fetch("/api/admin/site-geo", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ site_id: picking.id, lng: +lng.toFixed(6),
+                             lat: +lat.toFixed(6), district, source: "manual" }),
+    });
+    toast(`${picking.name} 已标注${district ? "（" + district + "）" : ""}`);
+    picking = null;
+    render();
+  });
 }
 
 /* ── 筛选与导航 ── */
@@ -536,6 +687,7 @@ async function render() {
     if (state.view === "records") return await viewRecords();
     if (state.view === "orders") return await viewOrders();
     if (state.view === "points") return await viewPoints();
+    if (state.view === "map") return await viewMap();
   } catch (e) {
     $("#main").innerHTML = `<div class="card"><div class="banner">${esc(e.message)}</div></div>`;
   }
