@@ -332,3 +332,37 @@ def grants_for_open_id(conn, open_id: str, user_id: int) -> int:
     if out:
         db.upsert(conn, "dash_grant", out, update_cols=["role_label"])
     return len(out)
+
+
+def apply_whitelist(conn) -> int:
+    """白名单展开成 manual 授权。
+
+    白名单按 open_id 记，人可能还没登录过看板（那时还没有 user_id），
+    所以这里只处理已经有账号的；没账号的等他首次登录时一并补上。
+    """
+    rows = db.query(conn, """
+        SELECT w.open_id, w.site_id, w.scene, w.role_label, u.id AS user_id
+          FROM dash_whitelist w
+          JOIN dash_user u ON u.open_id = w.open_id
+         WHERE w.is_active = 1
+    """)
+    db.execute(conn, "DELETE FROM dash_grant WHERE origin='manual' AND role_label<>'管理员'")
+    if rows:
+        db.upsert(conn, "dash_grant",
+                  [{"user_id": r["user_id"], "site_id": r["site_id"], "scene": r["scene"],
+                    "origin": "manual", "role_label": r["role_label"]} for r in rows],
+                  update_cols=["role_label"])
+    log.info("白名单授权 %s 条", len(rows))
+    return len(rows)
+
+
+def whitelist_for_open_id(conn, open_id: str, user_id: int) -> int:
+    """首次登录时把白名单里属于这个人的条目补成授权。"""
+    rows = db.query(conn, "SELECT site_id, scene, role_label FROM dash_whitelist "
+                          "WHERE open_id=%s AND is_active=1", (open_id,))
+    if rows:
+        db.upsert(conn, "dash_grant",
+                  [{"user_id": user_id, "site_id": r["site_id"], "scene": r["scene"],
+                    "origin": "manual", "role_label": r["role_label"]} for r in rows],
+                  update_cols=["role_label"])
+    return len(rows)

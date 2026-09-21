@@ -80,6 +80,8 @@ def main(argv: list[str] | None = None) -> int:
                     "points": registry.sync_points(conn, fs, cfg),
                     "onboarding": registry.sync_onboarding(conn, fs, cfg),
                     "owners": registry.sync_owners(conn, fs, cfg),
+                    "grants": registry.rebuild_owner_grants(conn),
+                    "whitelist": registry.apply_whitelist(conn),
                 }
             elif args.mode == "reconcile":
                 stats = rec_sync.reconcile(conn, fs, cfg)

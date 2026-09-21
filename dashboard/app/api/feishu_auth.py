@@ -23,8 +23,8 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .. import db
-from ..sync.registry import grants_for_open_id
-from .auth import COOKIE, make_session
+from ..sync.registry import grants_for_open_id, whitelist_for_open_id
+from .auth import COOKIE, _sign, _unsign, make_session
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth/feishu", tags=["feishu"])
@@ -33,9 +33,9 @@ AUTHORIZE = "https://open.feishu.cn/open-apis/authen/v1/authorize"
 TOKEN_URL = "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
 USERINFO = "https://open.feishu.cn/open-apis/authen/v1/user_info"
 
-# state 防 CSRF：授权发起时下发，回调时核对。进程内存够用——
-# 会话本身是签名 cookie，state 只需活过一次跳转。
-_states: dict[str, float] = {}
+# state 防 CSRF。不能存进程内存：服务跑多个 worker，发起登录和回调
+# 很可能落在不同进程上，存内存必然校验失败。改成用会话密钥签名的
+# 自校验令牌，任何 worker 都能验，也不用清理过期项。
 STATE_TTL = 600
 
 
@@ -52,12 +52,9 @@ def feishu_login(request: Request, next: str = "/"):
     cfg = request.app.state.cfg
     if not cfg.feishu.app_id:
         raise HTTPException(503, "未配置飞书应用")
-    now = dt.datetime.now().timestamp()
-    for k, v in list(_states.items()):
-        if now - v > STATE_TTL:
-            _states.pop(k, None)
-    state = secrets.token_urlsafe(16)
-    _states[state] = now
+    state = _sign({"n": secrets.token_urlsafe(8),
+                   "exp": int(dt.datetime.now().timestamp() + STATE_TTL)},
+                  cfg.api.secret_key)
     url = AUTHORIZE + "?" + urllib.parse.urlencode({
         "client_id": cfg.feishu.app_id,
         "redirect_uri": _redirect_uri(request),
@@ -84,11 +81,11 @@ def feishu_callback(request: Request, code: str = Query(None),
         return _page("授权未完成", f"<p>飞书返回：{error}</p><p><a href='/'>返回</a></p>", 400)
     if not code:
         return _page("缺少授权码", "<p>请从看板入口重新登录。</p>", 400)
-    if state and state in _states:
-        _states.pop(state, None)
-    elif state:
-        # state 对不上就拒绝，防止被诱导登录成别人的账号
-        return _page("授权状态校验失败", "<p>请重新发起登录。</p>", 400)
+    # state 对不上就拒绝，防止被诱导登录成别人的账号。
+    # _unsign 同时校验签名和过期时间，签名用的是会话密钥，多 worker 通用。
+    if not state or not _unsign(state, cfg.api.secret_key):
+        return _page("授权状态校验失败",
+                     "<p>可能是链接放太久过期了，请回到看板重新点一次登录。</p>", 400)
 
     r = requests.post(TOKEN_URL, json={
         "grant_type": "authorization_code",
@@ -124,7 +121,9 @@ def feishu_callback(request: Request, code: str = Query(None),
                        (uname, open_id, name[:64]))
             uid = db.scalar(conn, "SELECT LAST_INSERT_ID()")
             n = grants_for_open_id(conn, open_id, uid)
-            log.info("免登建号 %s（%s），按责任人配置补 %s 条授权", name, open_id[-8:], n)
+            w = whitelist_for_open_id(conn, open_id, uid)
+            log.info("免登建号 %s（%s），责任人授权 %s 条，白名单授权 %s 条",
+                     name, open_id[-8:], n, w)
             u = db.one(conn, "SELECT * FROM dash_user WHERE id=%s", (uid,))
         else:
             db.execute(conn, "UPDATE dash_user SET display_name=%s, last_login=%s "
