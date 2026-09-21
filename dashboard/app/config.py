@@ -34,6 +34,9 @@ class FeishuConfig:
     table_models: str = "tblsq0qKGr9gh2Iu"     # 模型配置，含业务表 token
     table_releases: str = "tblLoH8sXqiQCRsY"   # 版本发布，已上线机器
     table_points: str = "tblwHKS6ZNVRgtpo"     # 巡检点位
+    # 各项目、城市公司位置地图：130 行，经纬度 100% 覆盖，按「标准化名称」匹配
+    geo_app_token: str = "EfXXb5gjza8Jy3sVrg5cCkSnn4d"
+    table_geo: str = "tbl6EAhpIFvULrkR"
     # 限流：飞书多数接口 20 次/秒起，这里保守取 8 QPS
     qps: float = 8.0
     max_retry: int = 5

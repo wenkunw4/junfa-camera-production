@@ -251,6 +251,8 @@ body.tech .dot.fault{box-shadow:0 0 8px var(--red)}
 /* ══════════════ 地图 ══════════════ */
 .mapwrap{display:flex;justify-content:center;overflow-x:auto}
 #kmmap{max-width:100%;height:auto;cursor:crosshair}
+/* 地块密集时靠 SVG 自身的绘制顺序区分不出来，让小气泡画在上面 */
+.bubbles{isolation:isolate}
 .district{fill:var(--line-2);stroke:var(--ink-3);stroke-width:.8;
   stroke-opacity:.55;transition:fill .15s}
 .district:hover{fill:var(--blue-soft)}
@@ -261,7 +263,9 @@ body.tech .district:hover{fill:#14283c;stroke-opacity:.7}
 
 body.tech .dlabel{fill:#5d7a96}
 .bubble{cursor:pointer}
-.bubble circle{fill:var(--orange);fill-opacity:.22;stroke:var(--orange);stroke-width:1.5}
+.bubble circle{fill:var(--orange);fill-opacity:.14;stroke:var(--orange);stroke-width:1.2;
+  stroke-opacity:.75}
+.bubble:hover circle{stroke-opacity:1;stroke-width:2}
 .bubble .core{fill:var(--orange);fill-opacity:1;stroke:none}
 .bubble.live circle{fill:var(--green);stroke:var(--green)}
 .bubble.live .core{fill:var(--green)}

@@ -371,3 +371,47 @@ def whitelist_for_open_id(conn, open_id: str, user_id: int) -> int:
                     "origin": "manual", "role_label": r["role_label"]} for r in rows],
                   update_cols=["role_label"])
     return len(rows)
+
+
+def sync_geo(conn, fs: Feishu, cfg) -> dict[str, Any]:
+    """从「各项目、城市公司位置地图」表取地块坐标。
+
+    这张表的「位置」是飞书地理位置字段（type 22），带 location 经纬度、
+    行政区和地址，130 行 100% 覆盖。匹配键是「标准化名称」，实测和我们的
+    子地块/标准地块名 47/47 精确命中，不需要模糊匹配。
+
+    之前一度考虑地理编码，实测不可用：10 个楼盘名只有 1 个对，其余匹配到
+    动车段、翠湖公园甚至大理祥云县。有这张权威表就不该猜。
+    """
+    rows = list(fs.search_records(cfg.feishu.geo_app_token, cfg.feishu.table_geo,
+                                 page_size=cfg.sync.page_size))
+    geo: dict[str, dict] = {}
+    for it in rows:
+        f = it["fields"]
+        name = (as_text(f.get("标准化名称")) or "").strip()
+        loc = f.get("位置") or {}
+        if not name or not isinstance(loc, dict) or not loc.get("location"):
+            continue
+        try:
+            lng, lat = (float(x) for x in loc["location"].split(","))
+        except (ValueError, AttributeError):
+            continue
+        geo[name] = {"lng": lng, "lat": lat,
+                     "district": (as_text(f.get("所属行政区")) or "")[:32] or None}
+
+    sites = db.query(conn, "SELECT id, std_site, sub_site FROM dash_site")
+    hit, miss = 0, []
+    for s in sites:
+        g = geo.get(s["sub_site"]) or geo.get(s["std_site"])
+        if not g:
+            miss.append(s["sub_site"])
+            continue
+        db.execute(conn, "UPDATE dash_site SET lng=%s, lat=%s, district=%s, "
+                         "geo_source='feishu' WHERE id=%s "
+                         "AND (geo_source IS NULL OR geo_source='feishu')",
+                   (g["lng"], g["lat"], g["district"], s["id"]))
+        hit += 1
+    log.info("地块坐标：源表 %s 个名称，命中 %s 个地块，未命中 %s 个",
+             len(geo), hit, len(miss))
+    return {"source_names": len(geo), "matched": hit, "unmatched": len(miss),
+            "unmatched_names": miss[:20]}

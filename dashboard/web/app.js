@@ -431,7 +431,7 @@ async function loadGeo() {
 
 /* 经纬度 → SVG 坐标。等距圆柱投影，昆明这个跨度（约 1.5°×2.2°）
    用墨卡托和等距的差别肉眼看不出来，不值得引一个投影库。 */
-function makeProjection(geo, W, H, pad = 12) {
+function makeProjection(geo, W, H, pad = 12, focus = null) {
   let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
   const walk = c => {
     if (typeof c[0] === "number") {
@@ -439,7 +439,20 @@ function makeProjection(geo, W, H, pad = 12) {
       y0 = Math.min(y0, c[1]); y1 = Math.max(y1, c[1]);
     } else c.forEach(walk);
   };
-  geo.features.forEach(f => walk(f.geometry.coordinates));
+  if (focus && focus.length) {
+    // 地块几乎全挤在主城区，按整个昆明取景的话东川、禄劝、寻甸这些
+    // 大片郊县占掉大半画面却一个点都没有。改成按数据范围取景，
+    // 四周留一点余量让人还能认出区县轮廓。
+    focus.forEach(p => {
+      x0 = Math.min(x0, p.lng); x1 = Math.max(x1, p.lng);
+      y0 = Math.min(y0, p.lat); y1 = Math.max(y1, p.lat);
+    });
+    const mx = Math.max((x1 - x0) * 0.35, 0.05);
+    const my = Math.max((y1 - y0) * 0.35, 0.05);
+    x0 -= mx; x1 += mx; y0 -= my; y1 += my;
+  } else {
+    geo.features.forEach(f => walk(f.geometry.coordinates));
+  }
   const kx = (W - pad * 2) / (x1 - x0), ky = (H - pad * 2) / (y1 - y0);
   const k = Math.min(kx, ky);
   const ox = pad + ((W - pad * 2) - (x1 - x0) * k) / 2;
@@ -485,14 +498,15 @@ async function viewMap() {
   main.innerHTML = `<div class="loading">加载中…</div>`;
   const [d, geo] = await Promise.all([api(`/api/map?${qs({ days: 7 })}`), loadGeo()]);
   const W = 720, H = 560;
-  const proj = makeProjection(geo, W, H);
   const placed = d.sites.filter(s => s.lng && s.lat);
+  const proj = makeProjection(geo, W, H, 12, placed);
   const unplaced = d.sites.filter(s => !s.lng || !s.lat);
   const maxPts = Math.max(1, ...placed.map(s => s.point_count || 0));
 
-  const bubbles = placed.map(s => {
+  // 大的先画，小的后画，否则小地块会被大地块整个盖住点不到
+  const bubbles = [...placed].sort((a, b) => (b.point_count || 0) - (a.point_count || 0)).map(s => {
     const [x, y] = proj.to(s.lng, s.lat);
-    const r = 5 + Math.sqrt((s.point_count || 1) / maxPts) * 13;
+    const r = 4 + Math.sqrt((s.point_count || 1) / maxPts) * 15;
     const cls = s.faulty > 0 ? "fault" : (s.alerting > 0 ? "live" : "idle");
     return `<g class="bubble ${cls}" data-site="${s.site_id}">
       <circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r.toFixed(1)}"/>
