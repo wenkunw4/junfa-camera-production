@@ -50,9 +50,10 @@ a{color:var(--cyan)}
 /* 舞台：地图铺满 */
 #stage{position:fixed;inset:0;overflow:hidden;
   background:radial-gradient(1400px 900px at 50% 45%,#0a1526,#050810)}
-#map{position:absolute;inset:0;width:100%;height:100%;cursor:grab;
+#map{position:absolute;inset:0;width:100%;height:100%;cursor:pointer;
   transition:transform .45s cubic-bezier(.22,.7,.3,1)}
 #map.grabbing{cursor:grabbing;transition:none}
+#map:active{cursor:grabbing}
 #map.tilt{transform:perspective(1500px) rotateX(46deg) scale(.94)}
 .district{fill:rgba(20,38,58,.55);stroke:var(--cyan);stroke-width:.7;stroke-opacity:.28}
 .district.hot{fill:rgba(30,60,90,.7);stroke-opacity:.6}
@@ -61,10 +62,11 @@ a{color:var(--cyan)}
   font-family:"PingFang SC",sans-serif}
 /* 热力点：一个点位一个，按地块中心确定性散布 */
 .hp{pointer-events:none}
+.sitehit{fill:transparent;stroke:none;cursor:pointer}
+.sitehit:hover{fill:rgba(47,211,225,.05)}
 .glow{pointer-events:none}
-.sitehit{fill:transparent;cursor:pointer}
-.sitehit:hover{fill:rgba(47,211,225,.07)}
-.sitering{fill:none;stroke-opacity:.5;pointer-events:none}
+.sitering{fill:none;stroke-opacity:.45;pointer-events:none;transition:stroke-opacity .12s}
+.sitering.on{stroke-opacity:1;stroke-width:2.2;filter:drop-shadow(0 0 7px currentColor)}
 .sitelbl{fill:var(--ink-2);font-size:10.5px;pointer-events:none;
   font-family:"PingFang SC",sans-serif;paint-order:stroke;
   stroke:#060910;stroke-width:3px;stroke-linejoin:round}
@@ -129,6 +131,8 @@ a{color:var(--cyan)}
 .srow .st i{font-style:normal}
 .srow .st .a{color:var(--orange)} .srow .st .c{color:var(--green)}
 .srow .st .f{color:var(--red)}
+.srow .st .loc{color:var(--ink-3);cursor:pointer;padding:0 2px}
+.srow .st .loc:hover{color:var(--cyan)}
 
 /* 条形 */
 .bars{display:flex;flex-direction:column;gap:6px}
