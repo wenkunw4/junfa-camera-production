@@ -24,11 +24,13 @@ uvicorn app.api.main:app --port 13520
 本次新增 `009_sync_freshness.sql`：增加每个源的检查时间、完整同步时间、
 点位记录查询索引，并将白名单授权来源与本地人工授权分开。
 先迁移再启动新版程序；旧版本迁移文件没有修改。
+服务日志使用 journald，兼容现有 CentOS 7/systemd 219：
+`journalctl -u ai-dashboard-api -u ai-dashboard-sync --since today`。
 
 部署到现有 `/opt/ai-dashboard` 服务时：
 
 1. 更新代码，使用服务的环境变量运行 `python -m app.migrate`。
-2. 更新 `deploy/ai-dashboard-sync.service`，执行 `systemctl daemon-reload`。
+2. 更新 `deploy/ai-dashboard-api.service` 和 `deploy/ai-dashboard-sync.service`，执行 `systemctl daemon-reload`。
 3. 运行 `registry`、`full`、`reconcile`，检查同步结果与源异常数。
 4. 重启 `ai-dashboard-api.service`，确认定时器已启用。
 
