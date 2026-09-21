@@ -100,11 +100,27 @@ def sync_sites_and_sources(conn, fs: Feishu, cfg) -> dict[str, Any]:
     if link_rows:
         db.upsert(conn, "dash_source_site", link_rows, update_cols=["is_primary"])
 
+    # 模型配置里已经没有的 token，停用对应数据源。
+    # 飞书那边会重组业务表（删旧建新），不停用的话这些源每轮都失败，
+    # 作业永远是 partial，真正的故障会被噪声淹没。
+    # 只在模型配置表完整读成功时才执行——读失败会抛异常走不到这里，
+    # 不会误判「源表已清空」。
+    deactivated = 0
+    if token_map and not skipped:
+        live = set(token_map)
+        for r in db.query(conn, "SELECT id, app_token FROM dash_source WHERE is_active=1"):
+            if r["app_token"] not in live:
+                db.execute(conn, "UPDATE dash_source SET is_active=0, "
+                                 "last_error='模型配置表已移除该业务表' WHERE id=%s", (r["id"],))
+                deactivated += 1
+        if deactivated:
+            log.warning("停用 %s 个数据源：模型配置表里已无对应业务表", deactivated)
+
     shared = {t: k for t, k in token_map.items() if len(k) > 1}
-    log.info("地块 %s 个，数据源 %s 个，共享表 %s 个，无 token %s 个",
-             len(sites), len(src_rows), len(shared), len(no_token))
+    log.info("地块 %s 个，数据源 %s 个，共享表 %s 个，无 token %s 个，停用 %s 个",
+             len(sites), len(src_rows), len(shared), len(no_token), deactivated)
     return {
-        "sites": len(sites), "sources": len(src_rows),
+        "sites": len(sites), "sources": len(src_rows), "deactivated": deactivated,
         "shared": {t: [f"{a}/{b}" for a, b in v] for t, v in shared.items()},
         "no_token": no_token, "skipped": skipped,
     }
