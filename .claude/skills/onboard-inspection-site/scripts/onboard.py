@@ -25,6 +25,28 @@ OK, WARN, BAD = "✅", "⚠", "❌"
 
 # ── 查 ──────────────────────────────────────────────────
 
+def resolve_site(name: str) -> tuple[str, str | None]:
+    """把用户给的名字解析成 (标准地块, 子地块)。
+
+    日常叫法多半是子地块名（「金盾俊园一期A1-2A地块」），但系统各表都按
+    标准地块做主键（「金盾一期A1-2A地块」）。直接拿子地块名去查会全空，
+    看起来像「这个地块不存在」，实际只是名字层级不对。
+    """
+    rows = search(MAIN_APP, T_MODELS)
+    for it in rows:
+        if txt(it["fields"].get("标准地块")) == name:
+            return name, None
+    subs = [(txt(it["fields"].get("标准地块")), txt(it["fields"].get("子地块")))
+            for it in rows if txt(it["fields"].get("子地块")) == name]
+    if len(subs) == 1:
+        std, sub = subs[0]
+        print(f"   注：「{name}」是子地块，标准地块为「{std}」，按标准地块查\n")
+        return std, sub
+    if len(subs) > 1:
+        print(f"   {WARN}「{name}」对应多个标准地块：{[s for s, _ in subs]}，请指定")
+    return name, None
+
+
 def find_model_row(site: str):
     for it in search(MAIN_APP, T_MODELS):
         if txt(it["fields"].get("标准地块")) == site:
@@ -360,14 +382,15 @@ def main() -> int:
     ap.add_argument("--sub", help="子地块名，默认与标准地块同名")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
+    site, sub_hint = resolve_site(a.site)
     if a.cmd == "check":
-        cmd_check(a.site, a.chat)
+        cmd_check(site, a.chat)
         return 0
     if a.cmd == "verify":
-        return cmd_verify(a.site)
+        return cmd_verify(site)
     if not a.chat:
         return ap.error("create 需要 --chat 指定推送群")
-    return cmd_create(a.site, a.chat, a.sub, a.dry_run)
+    return cmd_create(site, a.chat, a.sub or sub_hint, a.dry_run)
 
 
 if __name__ == "__main__":
