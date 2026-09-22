@@ -223,3 +223,18 @@ test('handled timestamp, missing values and metric detail filters are consistent
   assert.match(h.run('detailTools("records",state.detail)'),/alarm_only=true/);
   assert.match(h.run('detailTools("records",state.detail)'),/std_review=resolved/);
 });
+
+test('chart hover targets contain exact dates and every series including zeros',()=>{
+  const h=setup();
+  const html=h.run(`lineChart([{d:'2026-09-20',n:3,closed:0},{d:'2026-09-21',n:0,closed:0}],[{key:'n',label:'巡检',color:'red'},{key:'closed',label:'当前AI正常',color:'green'}],132,500)`);
+  assert.match(html,/viewBox="0 0 500 132"/);
+  assert.equal((html.match(/data-chart-day=/g)||[]).length,2);
+  assert.match(html,/2026-09-21 巡检 0，当前AI正常 0/);
+});
+
+test('panel resizing retains a useful map area and enforces minimum and maximum widths',()=>{
+  const h=setup();
+  assert.equal(h.run('panelWidthLimit(100,308,1440)'),240);
+  assert.equal(h.run('panelWidthLimit(900,308,1440)'),600);
+  assert.equal(h.run('panelWidthLimit(600,300,900)'),328);
+});

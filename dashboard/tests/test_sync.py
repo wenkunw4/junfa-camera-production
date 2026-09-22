@@ -136,3 +136,29 @@ def test_unknown_values_batch_insert_and_increment(conn):
     mapper.map('status','unexpected')
     assert mapper.flush_unknowns(conn)==1
     assert db.scalar(conn,"SELECT hit_count FROM dash_unknown_value WHERE field='status'")==3
+
+
+@pytest.mark.parametrize('fields,expected', [
+    ({'工单反馈': {'type':3,'value':['已整改']},'AI误判反馈进度': {'type':1,'value':[{'text':'未反馈'}]}}, (1,0)),
+    ({'AI误判反馈进度': {'type':1,'value':[{'text':'已反馈'}]}}, (0,1)),
+    ({'工单反馈': {'type':3,'value':[]},'AI误判反馈进度':'未反馈'}, (0,0)),
+    ({'工单反馈':[''], 'AI误判反馈进度':'未知进度'}, (0,None)),
+    ({'AI误判反馈':['反馈内容']}, (0,1)),
+])
+def test_feedback_flags_distinguish_presence_from_unsubmitted_progress(fields,expected):
+    flags=sync.feedback_flags(fields)
+    assert (flags['has_order_feedback'],flags['has_ai_feedback'])==expected
+
+
+def test_feedback_lookup_changes_refresh_on_full_sync_even_without_entity_time_change(conn,source):
+    source.update(table_kind='order')
+    db.execute(conn,"UPDATE dash_source SET table_kind='order' WHERE id=1")
+    item={'record_id':'O','fields':{'AI误判反馈进度':{'value':[{'text':'未反馈'}]}}}
+    run(conn,source,Remote([item]))
+    assert db.scalar(conn,'SELECT has_ai_feedback FROM dash_order')==0
+    item['fields']['AI误判反馈进度']={'value':[{'text':'已反馈'}]}
+    run(conn,source,Remote([item]))
+    assert db.scalar(conn,'SELECT has_ai_feedback FROM dash_order')==1
+    item['fields']['AI误判反馈进度']={'value':[{'text':'未反馈'}]}
+    run(conn,source,Remote([item]))
+    assert db.scalar(conn,'SELECT has_ai_feedback FROM dash_order')==0

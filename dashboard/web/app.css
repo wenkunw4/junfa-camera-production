@@ -7,7 +7,7 @@
   --ink:#e2ebf6; --ink-2:#8fa5c0; --ink-3:#5a6e88;
   --cyan:#2fd3e1; --blue:#3b8ede;
   --green:#3ddc97; --orange:#f5a623; --red:#ff5f6d; --purple:#9d8cff;
-  --radius:8px;
+  --radius:8px; --panel-default-width:308px;
   color-scheme: dark;
 }
 *{box-sizing:border-box}
@@ -85,7 +85,7 @@ a{color:var(--cyan)}
 .map-hint-mobile{display:none}
 .points-kpi{grid-column:1/-1}
 
-.mapctl{position:absolute;right:calc(320px + 26px);bottom:22px;display:flex;
+.mapctl{position:absolute;right:calc(var(--right-panel-width,var(--panel-default-width)) + 38px);bottom:22px;display:flex;
   flex-direction:column;gap:6px;z-index:5}
 .mapctl button{width:34px;height:30px;padding:0;background:var(--surface);
   backdrop-filter:blur(10px)}
@@ -110,8 +110,8 @@ a{color:var(--cyan)}
   background:var(--surface);backdrop-filter:blur(16px);
   border:1px solid var(--line);border-radius:var(--radius);
   padding:14px;overflow-y:auto;overflow-x:hidden}
-.panel.left{left:16px}
-.panel.right{right:16px}
+.panel.left{left:16px;width:var(--left-panel-width,var(--panel-default-width))}
+.panel.right{right:16px;width:var(--right-panel-width,var(--panel-default-width))}
 .panel::-webkit-scrollbar{width:6px}
 .panel::-webkit-scrollbar-thumb{background:rgba(47,211,225,.22);border-radius:3px}
 .panel h3{margin:0 0 3px;font-size:13px;color:var(--cyan);letter-spacing:.4px;
@@ -122,7 +122,7 @@ a{color:var(--cyan)}
 .sec{margin-bottom:18px}
 
 /* KPI */
-.kpis{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
 .kpi{background:rgba(255,255,255,.028);border:1px solid var(--line-2);
   border-radius:6px;padding:9px 10px;position:relative;overflow:hidden}
 .kpi::before{content:"";position:absolute;left:0;top:0;width:18px;height:2px;
@@ -221,13 +221,12 @@ body.screen .topbar .filters,body.screen .who,body.screen #logout{display:none}
 body.screen .kpi .v{font-size:28px}
 
 @media (max-width:1100px){
-  .panel{width:270px}
-  .mapctl{right:calc(270px + 22px)}
+  :root{--panel-default-width:270px}
 }
 @media (max-width:880px){
   body{overflow:auto}
   #stage{position:relative;height:56vh}
-  /* 面板从 fixed 改成 relative 后，.panel.left{left:16px} 这类定位值会
+  /* 面板从 fixed 改成 relative 后，.panel.left{left:16px;width:var(--left-panel-width,var(--panel-default-width))} 这类定位值会
      变成相对偏移，把面板朝相反方向各推 16px（实测左面板右边超出 4px、
      右面板左边溢出 4px）。这里必须用同等或更高优先级的选择器归零——
      断点里写 .panel{inset:auto} 压不过 .panel.left 这个双类选择器。 */
@@ -295,3 +294,18 @@ body.screen .kpi .v{font-size:28px}
 .metric-notes{margin-top:10px;color:var(--ink-2);font-size:11.5px}
 .metric-notes summary{cursor:pointer;color:var(--cyan);padding:6px 0}
 .metric-notes p{margin:8px 0}
+
+.panel-resizer{position:fixed;top:64px;bottom:16px;width:12px;z-index:15;
+  cursor:ew-resize;touch-action:none;outline:none}
+.panel-resizer.left{left:calc(var(--left-panel-width,var(--panel-default-width)) + 10px)}
+.panel-resizer.right{right:calc(var(--right-panel-width,var(--panel-default-width)) + 10px)}
+.panel-resizer::after{content:"";position:absolute;left:4px;top:45%;height:44px;width:4px;
+  border-radius:4px;background:var(--cyan);opacity:.55}
+.panel-resizer:hover::after,.panel-resizer:focus-visible::after{opacity:1;box-shadow:0 0 8px var(--cyan)}
+body.resizing-panels,body.resizing-panels *{cursor:ew-resize!important;user-select:none!important}
+.chart-day{fill:transparent;stroke:none;outline:none}
+.chart-guide{stroke:var(--ink-2);stroke-dasharray:3 3;opacity:0;pointer-events:none}
+.chart-day-group.on .chart-guide{opacity:1}
+.chart-day:focus{fill:rgba(47,211,225,.08)}
+.chart-tip{z-index:35;min-width:180px}
+@media(max-width:880px){.panel-resizer{display:none}}

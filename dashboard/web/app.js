@@ -9,6 +9,7 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c =>
 const num = n => (n ?? 0).toLocaleString("zh-CN");
 const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
 const rate = n => n == null ? "—" : `${num(n)}%`;
+const feedbackLabel = value => value === 1 ? "有反馈" : value === 0 ? "未反馈" : "待同步";
 const duration = n => n == null ? "—" : n < 60 ? `${num(n)} 分钟` : `${num(Math.round(n / 60 * 10) / 10)} 小时`;
 const fmtT = s => s ? String(s).slice(0, 16).replace("T", " ") : "";
 
@@ -88,6 +89,66 @@ function visibleSites(sites) {
   return sites.filter(s => [s.project, s.std_site, s.sub_site].join(" ").toLocaleLowerCase().includes(q))
     .sort((a,b) => (b[state.siteSort] || 0) - (a[state.siteSort] || 0) || a.site_id - b.site_id);
 }
+function trendChart() {
+  return lineChart(state.data.by_day, [
+    { key:"n", label:"巡检", color:"#2fd3e1" },
+    { key:"escalated", label:"已派单记录", color:"#f5a623" },
+    { key:"closed", label:"当前AI正常", color:"#3ddc97" }],132,Math.max(180,($("#panel-right").clientWidth||308)-28));
+}
+function refreshPanelGeometry() {
+  $("#chart-tip").hidden=true;
+  if(!state.data)return;
+  $("#trend-content").innerHTML=trendChart();
+  bindChartTips($("#panel-right"));
+  applyView();
+}
+function panelWidthLimit(width,other,viewport) {
+  return Math.max(240,Math.min(width,600,viewport-other-272));
+}
+function initPanelControls() {
+  if(initPanelControls.ready)return;
+  initPanelControls.ready=true;
+  let drag=null,frame=null;
+  const update = () => {
+    if(frame!==null)cancelAnimationFrame(frame);
+    frame=requestAnimationFrame(()=>{frame=null;refreshPanelGeometry();});
+  };
+  const setWidth = (side,width) => {
+    const other=$(side==='left'?'#panel-right':'#panel-left').getBoundingClientRect().width;
+    const value=panelWidthLimit(width,other,innerWidth);
+    document.documentElement.style.setProperty(`--${side}-panel-width`,`${value}px`);
+    const handle=$(`#resize-${side}`);
+    handle.setAttribute('aria-valuenow',Math.round(value));
+    handle.setAttribute('aria-valuemin',240);
+    handle.setAttribute('aria-valuemax',Math.floor(Math.min(600,innerWidth-other-272)));
+    update();
+  };
+  for(const side of ['left','right']){
+    const handle=$(`#resize-${side}`);
+    handle.addEventListener('pointerdown',e=>{
+      if(e.button!==0||innerWidth<=880)return;
+      e.preventDefault();handle.setPointerCapture(e.pointerId);
+      drag={side,id:e.pointerId,x:e.clientX,width:$(`#panel-${side}`).getBoundingClientRect().width};
+      document.body.classList.add('resizing-panels');
+    });
+    handle.addEventListener('pointermove',e=>{
+      if(!drag||drag.side!==side||drag.id!==e.pointerId)return;
+      setWidth(side,drag.width+(e.clientX-drag.x)*(side==='left'?1:-1));
+    });
+    const end=()=>{drag=null;document.body.classList.remove('resizing-panels');};
+    for(const type of ['pointerup','pointercancel','lostpointercapture'])handle.addEventListener(type,end);
+    handle.addEventListener('keydown',e=>{
+      if(!['ArrowLeft','ArrowRight'].includes(e.key)||innerWidth<=880)return;
+      e.preventDefault();setWidth(side,$(`#panel-${side}`).getBoundingClientRect().width+(e.key==='ArrowRight'?1:-1)*(side==='left'?1:-1)*20);
+    });
+  }
+  addEventListener('blur',()=>{drag=null;document.body.classList.remove('resizing-panels');});
+  initPanelControls.fit=()=>{
+    if(innerWidth<=880)return;
+    const max=(innerWidth-272)/2;
+    for(const side of ['left','right'])setWidth(side,Math.min(max,$(`#panel-${side}`).getBoundingClientRect().width));
+  };
+}
 function renderPanels() {
   const d = state.data, k = d.kpi;
   const openOrders = (k.order_pending || 0);
@@ -133,6 +194,10 @@ function renderPanels() {
           <span class="n">有报警 ${num(k.alarming_points)} / 当前有效 ${num(k.points_valid)} 个</span></div>
         <div class="kpi ok" role="button" tabindex="0" data-kpi="handled"><span class="k">报警记录已处理率</span><span class="v">${rate(k.handled_rate)}</span>
           <span class="n">已处理 ${num(k.handled_records)} / 报警 ${num(k.alarm_records)} 条</span></div>
+        <div class="kpi" role="button" tabindex="0" data-kpi="misjudge"><span class="k">AI 误判率</span><span class="v">${rate(k.misjudge_rate)}</span>
+          <span class="n">误判 ${num(k.misjudge_records)} / 排除首次后 ${num(k.misjudge_base)} 条；未标记 ${num(k.misjudge_unmarked)}</span></div>
+        <div class="kpi" role="button" tabindex="0" data-kpi="feedback"><span class="k">工单反馈率</span><span class="v">${rate(k.feedback_rate)}</span>
+          <span class="n">有反馈 ${num(k.feedback_orders)} / 工单 ${num(k.orders)} 条${k.feedback_unknown ? `；${num(k.feedback_unknown)} 条待同步` : ""}</span></div>
         <div class="kpi points-kpi" role="button" tabindex="0" data-kpi="handled"><span class="k">平均报警处理耗时</span><span class="v">${duration(k.avg_handling_minutes)}</span>
           <span class="n">${num(k.handling_samples)} 条有效样本；缺时间 ${num(k.handling_missing)}，时间异常 ${num(k.handling_invalid)}</span></div>
       </div>
@@ -140,16 +205,15 @@ function renderPanels() {
         <p>报警记录：曾报警的巡检记录，每条计 1，已恢复、已处理仍计入；纯正常记录不计。列表与地图均优先展示报警量高的地块。</p>
         <p>报警点位占比：所选日期有报警的当前有效点位（同一点位只计 1 次）÷ 当前有效点位数。不是报警次数 ÷ 总巡检次数，点位配置不代表期间实际在线情况。</p>
         <p>已处理率：复核结果为“已处理”的报警记录 ÷ 报警记录。AI 恢复不算人工已处理，也不代表工单已完成。</p>
+        <p>AI 误判率：巡检记录先排除状态为“首次报警”的记录，再用“是否属于AI误判”为“是”的条数 ÷ 剩余巡检记录总数。未标记仍计入分母，不表示已确认正确。</p>
+        <p>工单反馈率：存在工单反馈或 AI 误判反馈的去重工单数 ÷ 工单总数；两种反馈都有也只计 1 条。“AI误判反馈进度=已反馈”才算有 AI 反馈，“未反馈”不计入。工单按创建日期筛选，有反馈不等于已完成。</p>
         <p>处理完成时间：巡检记录的完成状态更新时间减 15 分钟，为业务修正值。平均耗时从记录创建算起，仅计时间完整且耗时非负的已处理记录。</p>
         <p>日期按记录创建时间筛选，状态截至最近同步；未选日期则统计全部历史。分母为 0 显示“—”。工单时间只取关联的已处理巡检记录，缺失时不推测。</p>
       </details>
     </div>
     <div class="sec">
       <h3>按创建日期的巡检批次</h3><p class="note">展示各日创建记录的当前状态；不代表当天完成量。</p>
-      ${lineChart(d.by_day, [
-        { key: "n", label: "巡检", color: "#2fd3e1" },
-        { key: "escalated", label: "已派单记录", color: "#f5a623" },
-        { key: "closed", label: "当前AI正常", color: "#3ddc97" }])}
+      <div id="trend-content">${trendChart()}</div>
     </div>
     <div class="sec">
       <h3>场景分布</h3>
@@ -161,6 +225,7 @@ function renderPanels() {
       ${bars(d.by_level, "label", "n", "var(--orange)")}
     </div>`;
 
+  bindChartTips($("#panel-right"));
   $("#site-search").addEventListener("submit", e => {
     e.preventDefault(); const fields = new FormData(e.target);
     state.siteSearch = String(fields.get("q") || "").trim();
@@ -171,8 +236,8 @@ function renderPanels() {
       const kind = el.dataset.kpi;
       const site = d.sites.find(s => String(s.site_id) === String(state.filters.site_id)) ||
         { site_id: null, sub_site: "当前筛选范围", project: state.filters.project };
-      openDrawer(site, kind === "points" ? "points" : kind === "orders" ? "orders" : "records",
-        kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "recovered" ? { std_status: "auto_cleared" } : kind === "high" ? { min_level: "4" } : {});
+      openDrawer(site, kind === "points" ? "points" : ["orders","feedback"].includes(kind) ? "orders" : "records",
+        kind === "misjudge" ? { misjudge_only: true } : kind === "feedback" ? { feedback_only: true } : kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "recovered" ? { std_status: "auto_cleared" } : kind === "high" ? { min_level: "4" } : {});
     };
     el.addEventListener("click", open);
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
@@ -257,7 +322,7 @@ async function renderDrawer() {
 }
 function detailTools(tab, base) {
   const choices = tab === "records" ? REC_CN : STATUS_CN;
-  return `<p class="note">${state.detail.alarm_only ? "仅看报警记录。" : ""}${state.detail.std_review === "resolved" ? "仅看已处理记录。" : ""}处理完成时间为源时间减 15 分钟；无已处理时间显示“—”。${tab === "orders" ? "多条关联记录须均已处理，取最晚时间；不改变工单自身状态。" : ""}</p><form data-detail-form class="filters" style="padding:10px 0">
+  return `<p class="note">${state.detail.misjudge_only ? "仅看非首次报警记录中标记为AI误判的记录。" : ""}${state.detail.feedback_only ? "仅看有工单反馈或AI误判反馈的工单。" : ""}${state.detail.alarm_only ? "仅看报警记录。" : ""}${state.detail.std_review === "resolved" ? "仅看已处理记录。" : ""}处理完成时间为源时间减 15 分钟；无已处理时间显示“—”。${tab === "orders" ? "多条关联记录须均已处理，取最晚时间；不改变工单自身状态。" : ""}</p><form data-detail-form class="filters" style="padding:10px 0">
     <select name="std_status" aria-label="状态筛选"><option value="">全部状态</option>${
       Object.entries(choices).map(([k,v]) => `<option value="${k}"${state.detail.std_status === k ? " selected" : ""}>${esc(v)}</option>`).join("")}</select>
     ${tab === "records" ? `<input name="keyword" aria-label="搜索巡检记录" placeholder="位置、点位或 AI 结论" value="${esc(state.detail.keyword || "")}">` : ""}
@@ -278,14 +343,14 @@ function thumbs(r) {
 function tableRecords(d) {
   if (!d.rows.length) return `<div class="empty">该条件下没有巡检记录</div>`;
   return `<table class="detail-table"><thead><tr><th>时间</th><th>位置</th><th>场景</th><th>截图</th>
-    <th>AI 结论</th><th>状态</th><th>复核</th><th>处理完成（修正）</th><th>处理耗时</th><th class="n">次数</th><th>层级</th><th>工单</th>
+    <th>AI 结论</th><th>状态</th><th>复核</th><th>AI误判</th><th>处理完成（修正）</th><th>处理耗时</th><th class="n">次数</th><th>层级</th><th>工单</th>
     </tr></thead><tbody>${d.rows.map(r => `<tr>
       <td data-label="时间">${fmtT(r.src_created_at)}</td>
       <td data-label="位置"><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
       <td data-label="场景">${esc(r.scene || "—")}</td><td data-label="截图">${thumbs(r)}</td>
       <td data-label="AI 结论"><span class="trunc" title="${esc(r.ai_conclusion)}">${esc(r.ai_conclusion || "—")}</span></td>
       <td data-label="状态">${esc(REC_CN[r.std_status] || r.raw_status || "—")}</td>
-      <td data-label="复核">${esc(REVIEW_CN[r.std_review] || "—")}</td>
+      <td data-label="复核">${esc(REVIEW_CN[r.std_review] || "—")}</td><td data-label="AI误判">${esc(r.is_misjudge || "未标记")}</td>
       <td data-label="处理完成（修正）">${fmtT(r.handled_at) || "—"}</td><td data-label="处理耗时">${duration(r.handling_minutes)}</td>
       <td data-label="次数" class="n">${r.alarm_times ?? "—"}</td>
       <td data-label="层级"><span class="tag lv${r.escalation_lv}">${esc(r.escalation_label)}</span></td>
@@ -293,11 +358,12 @@ function tableRecords(d) {
 }
 function tableOrders(d) {
   if (!d.rows.length) return `<div class="empty">该条件下没有工单</div>`;
-  return `<table class="detail-table"><thead><tr><th>工单号</th><th>创建</th><th>处理完成（修正）</th><th>状态</th><th>位置</th>
+  return `<table class="detail-table"><thead><tr><th>工单号</th><th>创建</th><th>处理完成（修正）</th><th>工单反馈</th><th>AI误判反馈</th><th>状态</th><th>位置</th>
     <th>场景</th><th class="n">次数</th><th>层级</th><th>责任人</th><th>地块主任</th>
     </tr></thead><tbody>${d.rows.map(r => `<tr>
       <td data-label="工单号">${esc(r.order_no || "—")}</td><td data-label="创建">${fmtT(r.src_created_at)}</td>
       <td data-label="处理完成（修正）">${fmtT(r.handled_at) || "—"}</td>
+      <td data-label="工单反馈">${feedbackLabel(r.has_order_feedback)}</td><td data-label="AI误判反馈">${feedbackLabel(r.has_ai_feedback)}</td>
       <td data-label="状态"><span class="tag ${r.std_status}">${esc(STATUS_CN[r.std_status] || "—")}</span></td>
       <td data-label="位置"><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
       <td data-label="场景">${esc(r.scene || "—")}</td><td data-label="次数" class="n">${r.alarm_times ?? "—"}</td>
@@ -457,6 +523,7 @@ async function boot() {
   state.options = await api("/api/filters");
   fillOptions();
   showApp();
+  initPanelControls();
   await load();
   clearInterval(state.freshTimer);
   state.freshTimer = setInterval(loadFreshness, 300000);
@@ -465,7 +532,7 @@ async function boot() {
 let resizeFrame;
 addEventListener("resize", () => {
   cancelAnimationFrame(resizeFrame);
-  resizeFrame = requestAnimationFrame(() => { if (state.data) drawMap(); });
+  resizeFrame = requestAnimationFrame(() => { initPanelControls.fit?.(); if (state.data) { drawMap(); refreshPanelGeometry(); } });
 });
 addEventListener("keydown", e => {
   if (e.key === "Escape") {

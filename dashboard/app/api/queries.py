@@ -146,11 +146,29 @@ def order_metrics(conn, user, f: Filters, *, by_site=False):
                COUNT(DISTINCT CASE WHEN o.std_status='done' THEN o.id END) AS order_done,
                COUNT(DISTINCT CASE WHEN o.std_status='rejected' THEN o.id END) AS order_rejected,
                COUNT(DISTINCT CASE WHEN o.std_status IN ('open','reviewing') THEN o.id END) AS order_pending,
-               COUNT(DISTINCT CASE WHEN o.std_status='unknown' THEN o.id END) AS order_unknown
+               COUNT(DISTINCT CASE WHEN o.std_status='unknown' THEN o.id END) AS order_unknown,
+               COUNT(DISTINCT CASE WHEN o.has_order_feedback=1 OR o.has_ai_feedback=1 THEN o.id END) AS feedback_orders,
+               COUNT(DISTINCT CASE WHEN o.has_order_feedback=1 THEN o.id END) AS order_feedback_orders,
+               COUNT(DISTINCT CASE WHEN o.has_ai_feedback=1 THEN o.id END) AS ai_feedback_orders,
+               COUNT(DISTINCT CASE WHEN COALESCE(o.has_order_feedback,0)=0 AND COALESCE(o.has_ai_feedback,0)=0
+                 AND (o.has_order_feedback IS NULL OR o.has_ai_feedback IS NULL) THEN o.id END) AS feedback_unknown
         {ORDER_WITH_REC} WHERE {w}
         {"GROUP BY o.site_id" if by_site else ""}
     """, a)
     return rows if by_site else (rows[0] if rows else {})
+
+
+def misjudge_metrics(conn, user, f: Filters):
+    w, args = f.where(user)
+    eligible = "COALESCE(r.std_status,'')<>'first_alarm'"
+    values = db.one(conn, f"""
+        SELECT COUNT(*) AS misjudge_base,
+               COALESCE(SUM(CASE WHEN TRIM(r.is_misjudge)='是' THEN 1 ELSE 0 END),0) AS misjudge_records,
+               COALESCE(SUM(CASE WHEN r.is_misjudge IS NULL OR TRIM(r.is_misjudge)='' THEN 1 ELSE 0 END),0) AS misjudge_unmarked
+          FROM dash_record r WHERE {w} AND {eligible}
+    """, args)
+    values["misjudge_rate"] = round(100 * values["misjudge_records"] / values["misjudge_base"], 1) if values["misjudge_base"] else None
+    return values
 
 
 # 已恢复/已处理仍保留历史报警；纯正常巡检不计入报警量，连续次数不累加。
@@ -341,10 +359,12 @@ def site_detail(conn, user, site_id: int, f: Filters) -> dict[str, Any]:
 
 def records_page(conn, user, f: Filters, *, std_status: str | None = None,
                  std_review: str | None = None, keyword: str | None = None,
-                 min_level: int | None = None, alarm_only: bool = False, page: int = 1, size: int = 50) -> dict[str, Any]:
+                 min_level: int | None = None, alarm_only: bool = False, misjudge_only: bool = False, page: int = 1, size: int = 50) -> dict[str, Any]:
     w, a = f.where(user)
     if alarm_only:
         w += " AND " + alarm_condition()
+    if misjudge_only:
+        w += " AND COALESCE(r.std_status,'')<>'first_alarm' AND TRIM(r.is_misjudge)='是'"
     if std_status:
         w += " AND r.std_status = %s"
         a.append(std_status)
@@ -363,7 +383,7 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
         SELECT r.id, r.record_id, r.source_id, r.auto_no, r.location, r.point_code,
                r.rule_code, r.std_scene AS scene, r.ai_verdict, r.std_ai_verdict,
                r.ai_conclusion, r.review_verdict, r.std_review, r.raw_status,
-               r.std_status, r.alarm_times, r.escalation_lv, r.photo_tokens,
+               r.std_status, r.is_misjudge, r.alarm_times, r.escalation_lv, r.photo_tokens,
                r.src_created_at, r.src_updated_at,
                s.project, s.std_site, s.sub_site,
                (SELECT GROUP_CONCAT(o.order_no) FROM dash_order_record orr
@@ -379,9 +399,11 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
 
 
 def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
-                min_level: int | None = None, page: int = 1,
+                min_level: int | None = None, feedback_only: bool = False, page: int = 1,
                 size: int = 50) -> dict[str, Any]:
     w, a = f.where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    if feedback_only:
+        w += " AND (o.has_order_feedback=1 OR o.has_ai_feedback=1)"
     if std_status:
         w += " AND o.std_status = %s"
         a.append(std_status)
@@ -393,7 +415,7 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
     rows = db.query(conn, f"""
         SELECT o.id, o.record_id, o.source_id, o.order_no, o.raw_status, o.std_status,
                o.reason, o.reason_detail, o.src_created_at, o.src_updated_at,
-               o.src_finished_at, picked.handled_source_at,
+               o.src_finished_at, picked.handled_source_at, o.has_order_feedback, o.has_ai_feedback,
                r.location, r.point_code, r.std_scene AS scene, r.ai_conclusion,
                r.alarm_times, r.escalation_lv, r.photo_tokens, r.record_id AS insp_rec_id,
                s.project, s.std_site, s.sub_site,
@@ -606,7 +628,8 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
     """, a + sargs)
     points = {r["site_id"]: r for r in point_grid(conn, user, f, days)["sites"]}
     orders = {r["site_id"]: r for r in order_metrics(conn, user, f, by_site=True)}
-    order_keys = ("orders", "order_done", "order_rejected", "order_pending", "order_unknown")
+    order_keys = ("orders", "order_done", "order_rejected", "order_pending", "order_unknown",
+                  "feedback_orders", "order_feedback_orders", "ai_feedback_orders", "feedback_unknown")
     kpi.update({key: sum(r.get(key) or 0 for r in orders.values()) for key in order_keys})
     for r in sites:
         r["lng"] = float(r["lng"]) if r["lng"] is not None else None
@@ -622,6 +645,8 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
     kpi["points_invalid"] = sum(s["p_dead"] for s in sites)
     kpi["points_valid"] = kpi["points_total"] - kpi["points_invalid"]
 
+    kpi.update(misjudge_metrics(conn, user, f))
+    kpi["feedback_rate"] = round(100 * kpi["feedback_orders"] / kpi["orders"], 1) if kpi["orders"] and not kpi["feedback_unknown"] else None
     alarm_kpi, alarm_sites, alarm_points = alarm_metrics(conn, user, f)
     kpi.update(alarm_kpi)
     for site in sites:

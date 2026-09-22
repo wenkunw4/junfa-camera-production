@@ -141,18 +141,18 @@ def site_detail(site_id: int, f: q.Filters = Depends(_filters),
 
 @app.get("/api/records")
 def records(f: q.Filters = Depends(_filters), std_status: str | None = None,
-            std_review: str | None = None, keyword: str | None = None, alarm_only: bool = False,
+            std_review: str | None = None, keyword: str | None = None, alarm_only: bool = False, misjudge_only: bool = False,
             min_level: int | None = Query(None, ge=1, le=5), page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=500),
             user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.records_page(c, user, f, std_status=std_status, std_review=std_review,
-                          keyword=keyword, min_level=min_level, alarm_only=alarm_only, page=page, size=size)
+                          keyword=keyword, min_level=min_level, alarm_only=alarm_only, misjudge_only=misjudge_only, page=page, size=size)
 
 
 @app.get("/api/orders")
-def orders(f: q.Filters = Depends(_filters), std_status: str | None = None,
+def orders(f: q.Filters = Depends(_filters), std_status: str | None = None, feedback_only: bool = False,
            min_level: int | None = Query(None, ge=1, le=5), page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=500),
            user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
-    return q.orders_page(c, user, f, std_status=std_status, min_level=min_level,
+    return q.orders_page(c, user, f, std_status=std_status, min_level=min_level, feedback_only=feedback_only,
                          page=page, size=size)
 
 
@@ -254,11 +254,12 @@ REC_COLS = [("src_created_at", "时间"), ("project", "项目"), ("std_site", "�
             ("sub_site", "子地块"), ("location", "位置"), ("point_code", "点位"),
             ("rule_code", "规则"), ("scene", "场景"), ("ai_verdict", "AI判定"),
             ("ai_conclusion", "AI识别结论"), ("review_verdict", "复核结果"),
-            ("raw_status", "状态"), ("handled_at", "处理完成时间（源时间减15分钟）"), ("handling_minutes", "处理耗时（分钟）"),
+            ("raw_status", "状态"), ("is_misjudge", "是否属于AI误判"), ("handled_at", "处理完成时间（源时间减15分钟）"), ("handling_minutes", "处理耗时（分钟）"),
             ("alarm_times", "持续报警次数"),
             ("escalation_label", "升级层级"), ("order_nos", "关联工单")]
 ORD_COLS = [("order_no", "工单编号"), ("src_created_at", "创建时间"),
-            ("raw_status", "工单状态"), ("project", "项目"), ("std_site", "标准地块"),
+            ("raw_status", "工单状态"), ("has_order_feedback", "工单反馈（1有/0无）"),
+            ("has_ai_feedback", "AI误判反馈（1有/0无）"), ("project", "项目"), ("std_site", "标准地块"),
             ("sub_site", "子地块"), ("location", "位置"), ("scene", "场景"),
             ("handled_at", "处理完成时间（源时间减15分钟）"), ("handling_minutes", "处理耗时（分钟）"),
             ("alarm_times", "持续报警次数"), ("escalation_label", "升级层级"),
@@ -268,7 +269,8 @@ ORD_COLS = [("order_no", "工单编号"), ("src_created_at", "创建时间"),
 
 @app.get("/api/export/{kind}")
 def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None = None,
-           std_review: str | None = None, keyword: str | None = None, alarm_only: bool = False,
+           std_review: str | None = None, keyword: str | None = None, alarm_only: bool = False, misjudge_only: bool = False,
+           feedback_only: bool = False,
            min_level: int | None = Query(None, ge=1, le=5), user: CurrentUser = Depends(load_user), c=Depends(conn_dep)):
     """导出受同一套权限约束，上限 20000 行。"""
     if kind not in ("records", "orders"):
@@ -278,7 +280,7 @@ def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None =
         page = 1
         while page <= 40:
             d = q.records_page(c, user, f, std_status=std_status, std_review=std_review,
-                               keyword=keyword, min_level=min_level, alarm_only=alarm_only, page=page, size=500)
+                               keyword=keyword, min_level=min_level, alarm_only=alarm_only, misjudge_only=misjudge_only, page=page, size=500)
             rows += d["rows"]
             if len(rows) >= d["total"]:
                 break
@@ -287,7 +289,7 @@ def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None =
         rows, cols = [], ORD_COLS
         page = 1
         while page <= 40:
-            d = q.orders_page(c, user, f, std_status=std_status, min_level=min_level,
+            d = q.orders_page(c, user, f, std_status=std_status, min_level=min_level, feedback_only=feedback_only,
                               page=page, size=500)
             rows += d["rows"]
             if len(rows) >= d["total"]:

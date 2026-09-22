@@ -28,7 +28,7 @@ REC_UPDATE_COLS = [
 ]
 ORD_UPDATE_COLS = [
     "site_id", "order_no", "raw_status", "std_status", "reason", "reason_detail",
-    "is_misjudge", "misjudge_note", "src_created_at", "src_updated_at",
+    "is_misjudge", "misjudge_note", "has_order_feedback", "has_ai_feedback", "src_created_at", "src_updated_at",
     "synced_at", "content_hash", "is_deleted",
 ]
 
@@ -75,6 +75,15 @@ def build_record_row(source_id: int, site_id: int | None, it: dict,
     return row
 
 
+def feedback_flags(fields: dict) -> dict:
+    progress = as_text(fields.get("AI误判反馈进度"))
+    ai = {"已反馈": 1, "未反馈": 0}.get(progress)
+    if ai is None and "AI误判反馈" in fields:
+        ai = int(bool(as_text(fields["AI误判反馈"])))
+    return {"has_order_feedback": int(bool(as_text(fields.get("工单反馈")))),
+            "has_ai_feedback": ai}
+
+
 def build_order_row(source_id: int, site_id: int | None, it: dict,
                     mapper: Mapper, now: dt.datetime) -> dict:
     f = it["fields"]
@@ -86,6 +95,7 @@ def build_order_row(source_id: int, site_id: int | None, it: dict,
         "order_no": (as_text(f.get("工单编号")) or "")[:64] or None,
         "raw_status": (status_raw or "")[:64] or None,
         "std_status": mapper.map("order_status", status_raw),
+        **feedback_flags(f),
         "reason": (as_text(f.get("问题原因")) or "")[:128] or None,
         "reason_detail": as_text(f.get("原因详情")),
         "is_misjudge": (as_text(f.get("是否属于AI误判")) or "")[:16] or None,

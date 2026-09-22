@@ -206,3 +206,37 @@ def test_alarm_metrics_do_not_sum_streaks_or_count_normal_and_disabled_points(co
     assert none['alarm_records'] == 0 and none['handled_rate'] is None and none['avg_handling_minutes'] is None
     db.execute(conn, "UPDATE dash_record SET src_updated_at=src_created_at WHERE record_id='r1env'")
     assert q.dashboard(conn, limited, q.Filters())['kpi']['handling_invalid'] == 1
+
+
+def test_misjudge_rate_excludes_first_alarms_from_both_numerator_and_denominator(conn,dataset):
+    limited,admin=dataset
+    db.execute(conn,"UPDATE dash_record SET is_misjudge='是'")
+    db.execute(conn,"UPDATE dash_record SET std_status='first_alarm' WHERE record_id='r1env'")
+    db.execute(conn,"UPDATE dash_record SET is_misjudge=NULL WHERE record_id='r2env'")
+    db.execute(conn,"UPDATE dash_record SET is_misjudge='否' WHERE record_id='r2security'")
+    k=q.dashboard(conn,admin,q.Filters())['kpi']
+    assert (k['misjudge_records'],k['misjudge_base'],k['misjudge_unmarked'])==(1,3,1)
+    assert k['misjudge_rate']==33.3
+    rows=q.records_page(conn,admin,q.Filters(),misjudge_only=True)
+    assert rows['total']==1 and rows['rows'][0]['record_id']=='r1security'
+    assert q.dashboard(conn,limited,q.Filters())['kpi']['misjudge_rate'] is None
+    assert q.records_page(conn,limited,q.Filters(),misjudge_only=True)['total']==0
+    assert q.dashboard(conn,admin,q.Filters(scene='环境类'))['kpi']['misjudge_base']==1
+
+
+def test_feedback_rate_counts_orders_once_and_preserves_scope(conn,dataset,seed):
+    limited,admin=dataset
+    now=dt.datetime.now()
+    for rid,site,one,two in [('both',1,1,1),('none',1,0,0),('other',2,0,1)]:
+        seed('dash_order',source_id=site+10,record_id=rid,site_id=site,std_status='open',src_created_at=now,has_order_feedback=one,has_ai_feedback=two)
+        for suffix in ('env','security'):
+            seed('dash_order_record',source_id=site+10,order_rec_id=rid,rec_source_id=site,insp_rec_id=f'r{site}{suffix}')
+    k=q.dashboard(conn,admin,q.Filters())['kpi']
+    assert (k['orders'],k['feedback_orders'],k['feedback_rate'])==(3,2,66.7)
+    k=q.dashboard(conn,limited,q.Filters())['kpi']
+    assert (k['orders'],k['feedback_orders'],k['feedback_rate'])==(2,1,50)
+    assert q.orders_page(conn,limited,q.Filters(),feedback_only=True)['total']==1
+    db.execute(conn,"UPDATE dash_order SET has_ai_feedback=NULL WHERE record_id='none'")
+    k=q.dashboard(conn,limited,q.Filters())['kpi']
+    assert k['feedback_unknown']==1 and k['feedback_rate'] is None
+    assert q.dashboard(conn,admin,q.Filters(date_from='2099-01-01'))['kpi']['feedback_rate'] is None

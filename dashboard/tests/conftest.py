@@ -67,6 +67,7 @@ def conn():
         'dash_site': ['lng REAL','lat REAL','district TEXT','geo_source TEXT','cur_version TEXT','reported_at DATETIME'],
         'dash_point': ['err_log TEXT','err_at DATETIME'],
         'dash_order_record': ['rec_source_id INTEGER'],
+        'dash_order': ['has_order_feedback INTEGER','has_ai_feedback INTEGER'],
         'dash_user': ['open_id TEXT','source TEXT'],
         'dash_site_owner': [f'{x}_ids TEXT' for x in ('owner','reviewer','manager','director','proj_head','func_head')],
     }
