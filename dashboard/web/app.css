@@ -291,3 +291,7 @@ body.screen .kpi .v{font-size:28px}
 }
 /* 展开按钮在电脑端没有意义——那边面板是独立滚动的，列表多长都不挡事 */
 .foldbtn{display:none}
+
+.metric-notes{margin-top:10px;color:var(--ink-2);font-size:11.5px}
+.metric-notes summary{cursor:pointer;color:var(--cyan);padding:6px 0}
+.metric-notes p{margin:8px 0}

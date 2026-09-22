@@ -62,3 +62,17 @@ def test_scene_export_excludes_sites_without_configured_points(client, conn):
     assert client.get('/api/dashboard?scene=环境类').json()['sites'] == []
     result = client.get('/api/export/records?scene=环境类')
     assert result.status_code == 200 and len(result.text.splitlines()) == 1
+
+
+def test_alarm_drilldown_and_export_preserve_scope_and_corrected_time(client, conn, seed):
+    db.execute(conn, "UPDATE dash_record SET std_review='resolved',src_created_at=%s,src_updated_at=%s WHERE record_id='r1env'", (dt.datetime(2026,9,1,9), dt.datetime(2026,9,1,10)))
+    seed('dash_record', source_id=1, record_id='normal', site_id=1, std_scene='环境类', std_status='auto_cleared', std_review='none', alarm_times=0)
+    params = '?alarm_only=true&std_review=resolved'
+    result = client.get('/api/records'+params).json()
+    assert result['total'] == 1
+    assert result['rows'][0]['handled_at'] == '2026-09-01T09:45:00'
+    exported = client.get('/api/export/records'+params).text
+    assert len(exported.splitlines()) == 2
+    assert '处理完成时间（源时间减15分钟）' in exported
+    assert '2026-09-01 09:45:00' in exported
+    assert 'normal' not in exported

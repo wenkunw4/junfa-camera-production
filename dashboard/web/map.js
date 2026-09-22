@@ -65,7 +65,7 @@ function layoutSites(sites, positions, view, bounds, focusedId = null) {
   const boxes = [], visible = [];
   const ordered = [...sites].sort((a, b) =>
     Number(b.site_id === focusedId) - Number(a.site_id === focusedId) ||
-    (b.records || 0) - (a.records || 0) ||
+    (b.alarm_records ?? b.records ?? 0) - (a.alarm_records ?? a.records ?? 0) ||
     (b.p_total || 0) - (a.p_total || 0) || a.site_id - b.site_id);
   for (const site of ordered) {
     const p = positions.get(site.site_id);
@@ -165,7 +165,7 @@ function drawMap() {
     groups.forEach(g => {
       if (g.length < 2) return;
       // 大的放中间，小的绕一圈，半径按成员数长，保证彼此不重叠
-      g.sort((x, y) => (y.p_total || 0) - (x.p_total || 0) || x.site_id - y.site_id);
+      g.sort((x, y) => (y.alarm_records ?? y.records ?? 0) - (x.alarm_records ?? x.records ?? 0) || (y.p_total || 0) - (x.p_total || 0) || x.site_id - y.site_id);
       const [cx, cy] = pos.get(g[0].site_id);
       const ring = g.slice(1);
       const R = 22 + ring.length * 6.5;
@@ -302,7 +302,7 @@ function showTip(e, s) {
   t.innerHTML = `<b>${esc(s.sub_site)}</b>
     <div class="g">
       <span>点位</span><span>${num(s.p_total)}</span>
-      <span>巡检记录</span><span>${num(s.records)}</span>
+      <span>报警记录</span><span>${num(s.alarm_records ?? s.records)}</span>
       <span>工单</span><span>${num(s.orders)}</span>
       <span>工单已完成</span><span style="color:var(--green)">${num(s.order_done)}</span>
       <span>待整改/复核</span><span style="color:${openOrders ? "var(--orange)" : "var(--ink-3)"}">${num(openOrders)}</span>

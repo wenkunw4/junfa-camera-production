@@ -8,6 +8,8 @@ const esc = s => String(s ?? "").replace(/[&<>"]/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const num = n => (n ?? 0).toLocaleString("zh-CN");
 const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+const rate = n => n == null ? "—" : `${num(n)}%`;
+const duration = n => n == null ? "—" : n < 60 ? `${num(n)} 分钟` : `${num(Math.round(n / 60 * 10) / 10)} 小时`;
 const fmtT = s => s ? String(s).slice(0, 16).replace("T", " ") : "";
 
 const STATUS_CN = { open: "待整改", reviewing: "待复核", done: "已完成", rejected: "AI误判", unknown: "未知" };
@@ -26,7 +28,7 @@ const state = {
   view: { k: 1, x: 0, y: 0 }, tilt: false,
   drawer: null, dtab: "records", page: 1, timer: null, listOpen: false, freshTimer: null,
   loadSeq: 0, drawerSeq: 0, loadAbort: null, drawerAbort: null,
-  detail: {}, dataError: false, siteSearch: "", siteSort: "records",
+  detail: {}, dataError: false, siteSearch: "", siteSort: "alarm_records",
 };
 
 /* ── 请求 ── */
@@ -95,18 +97,18 @@ function renderPanels() {
     <div class="sec">
       <h3>地块总览</h3>
       <p class="note">${d.sites.length} 个已上线地块（版本发布表里有上报记录）。
-        右侧数字为 巡检/工单/工单完成，点一行看明细。
+        右侧数字为 报警记录/工单/工单完成，点一行看明细。
         地块随缩放逐步显示，放不下的暂时隐藏，点 ◎ 可定位。共用坐标的子地块已摊开，点位为位置示意；红色报错、橙色近 ${d.days} 天有告警、浅灰无告警、深灰停用；无告警不代表设备健康。</p>
       <form id="site-search" class="filters" style="margin-bottom:10px">
         <input name="q" aria-label="搜索地块" placeholder="搜索项目、地块" value="${esc(state.siteSearch)}" style="width:100%">
-        <select name="sort" aria-label="地块排序">${[["records","巡检量排序"],["p_fault","报错点位排序"],["order_pending","待处理工单排序"]]
+        <select name="sort" aria-label="地块排序">${[["alarm_records","报警量排序"],["p_fault","报错点位排序"],["order_pending","待处理工单排序"]]
           .map(([value,label]) => `<option value="${value}"${state.siteSort === value ? " selected" : ""}>${label}</option>`).join("")}</select>
         <button type="submit">查找</button>
       </form>
       <div class="slist${state.listOpen ? "" : " folded"}">${visibleSites(d.sites).map(s => `
         <div class="srow" data-site="${s.site_id}">
           <span class="nm">${esc(s.sub_site)}<small>${esc(s.district || s.project || "")}　点位 ${s.p_total}</small></span>
-          <span class="st"><i>${num(s.records)}</i><i class="a">${num(s.orders)}</i><i class="c">${num(s.order_done)}</i>${
+          <span class="st"><i>${num(s.alarm_records ?? s.records)}</i><i class="a">${num(s.orders)}</i><i class="c">${num(s.order_done)}</i>${
             s.p_fault ? `<i class="f">⚠${s.p_fault}</i>` : ""}<i class="loc" data-loc title="在地图上定位">◎</i></span>
         </div>`).join("")}</div>
       ${shown > FOLD_AT ? `<button class="ghost foldbtn" id="foldbtn">${
@@ -119,22 +121,35 @@ function renderPanels() {
       <div class="kpis">
         <div class="kpi points-kpi" role="button" tabindex="0" data-kpi="points"><span class="k">点位数量</span><span class="v">${num(k.points_total)}</span>
           <span class="n">有效 ${num(k.points_valid)} · 无效 ${num(k.points_invalid)}</span></div>
-        <div class="kpi" role="button" tabindex="0" data-kpi="records"><span class="k">巡检记录</span><span class="v">${num(k.records)}</span>
-          <span class="n">${k.sites || 0} 个地块产生</span></div>
-        <div class="kpi ok" role="button" tabindex="0" data-kpi="recovered"><span class="k">AI 判断恢复</span><span class="v">${num(k.closed)}</span>
-          <span class="n">占 ${pct(k.closed, k.records)}%</span></div>
+        <div class="kpi" role="button" tabindex="0" data-kpi="alarms"><span class="k">报警记录</span><span class="v">${num(k.alarm_records)}</span>
+          <span class="n">每条计 1，不累加连续次数</span></div>
+        <div class="kpi ok" role="button" tabindex="0" data-kpi="recovered"><span class="k">AI 判断正常</span><span class="v">${num(k.closed)}</span>
+          <span class="n">占巡检记录 ${pct(k.closed, k.records)}%</span></div>
         <div class="kpi alert" role="button" tabindex="0" data-kpi="orders"><span class="k">实际工单</span><span class="v">${num(k.orders)}</span>
           <span class="n">完成 ${num(k.order_done)}，待处理 ${num(openOrders)}；误判 ${num(k.order_rejected)}，未知 ${num(k.order_unknown)}</span></div>
         <div class="kpi bad" role="button" tabindex="0" data-kpi="high"><span class="k">升至项目总+</span><span class="v">${num(k.high_escalation)}</span>
           <span class="n">报警 5 次以上</span></div>
+        <div class="kpi"><span class="k">报警点位占比</span><span class="v">${rate(k.alarm_point_rate)}</span>
+          <span class="n">有报警 ${num(k.alarming_points)} / 当前有效 ${num(k.points_valid)} 个</span></div>
+        <div class="kpi ok" role="button" tabindex="0" data-kpi="handled"><span class="k">报警记录已处理率</span><span class="v">${rate(k.handled_rate)}</span>
+          <span class="n">已处理 ${num(k.handled_records)} / 报警 ${num(k.alarm_records)} 条</span></div>
+        <div class="kpi points-kpi" role="button" tabindex="0" data-kpi="handled"><span class="k">平均报警处理耗时</span><span class="v">${duration(k.avg_handling_minutes)}</span>
+          <span class="n">${num(k.handling_samples)} 条有效样本；缺时间 ${num(k.handling_missing)}，时间异常 ${num(k.handling_invalid)}</span></div>
       </div>
+      <details class="metric-notes"><summary>统计口径</summary>
+        <p>报警记录：曾报警的巡检记录，每条计 1，已恢复、已处理仍计入；纯正常记录不计。列表与地图均优先展示报警量高的地块。</p>
+        <p>报警点位占比：所选日期有报警的当前有效点位（同一点位只计 1 次）÷ 当前有效点位数。不是报警次数 ÷ 总巡检次数，点位配置不代表期间实际在线情况。</p>
+        <p>已处理率：复核结果为“已处理”的报警记录 ÷ 报警记录。AI 恢复不算人工已处理，也不代表工单已完成。</p>
+        <p>处理完成时间：巡检记录的完成状态更新时间减 15 分钟，为业务修正值。平均耗时从记录创建算起，仅计时间完整且耗时非负的已处理记录。</p>
+        <p>日期按记录创建时间筛选，状态截至最近同步；未选日期则统计全部历史。分母为 0 显示“—”。工单时间只取关联的已处理巡检记录，缺失时不推测。</p>
+      </details>
     </div>
     <div class="sec">
-      <h3>按创建日期的巡检批次</h3><p class="note">展示各日创建记录的当前状态；AI 恢复不代表当天完成量。</p>
+      <h3>按创建日期的巡检批次</h3><p class="note">展示各日创建记录的当前状态；不代表当天完成量。</p>
       ${lineChart(d.by_day, [
         { key: "n", label: "巡检", color: "#2fd3e1" },
         { key: "escalated", label: "已派单记录", color: "#f5a623" },
-        { key: "closed", label: "当前AI恢复", color: "#3ddc97" }])}
+        { key: "closed", label: "当前AI正常", color: "#3ddc97" }])}
     </div>
     <div class="sec">
       <h3>场景分布</h3>
@@ -149,7 +164,7 @@ function renderPanels() {
   $("#site-search").addEventListener("submit", e => {
     e.preventDefault(); const fields = new FormData(e.target);
     state.siteSearch = String(fields.get("q") || "").trim();
-    state.siteSort = String(fields.get("sort") || "records"); renderPanels();
+    state.siteSort = String(fields.get("sort") || "alarm_records"); renderPanels();
   });
   $("#panel-right").querySelectorAll("[data-kpi]").forEach(el => {
     const open = () => {
@@ -157,7 +172,7 @@ function renderPanels() {
       const site = d.sites.find(s => String(s.site_id) === String(state.filters.site_id)) ||
         { site_id: null, sub_site: "当前筛选范围", project: state.filters.project };
       openDrawer(site, kind === "points" ? "points" : kind === "orders" ? "orders" : "records",
-        kind === "recovered" ? { std_status: "auto_cleared" } : kind === "high" ? { min_level: "4" } : {});
+        kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "recovered" ? { std_status: "auto_cleared" } : kind === "high" ? { min_level: "4" } : {});
     };
     el.addEventListener("click", open);
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
@@ -236,13 +251,13 @@ async function renderDrawer() {
     $("#lb-img").src = img.src; $("#lightbox").hidden = false;
   }));
   body.querySelector("[data-detail-form]")?.addEventListener("submit", e => {
-    e.preventDefault(); state.detail = Object.fromEntries(new FormData(e.target));
+    e.preventDefault(); state.detail = { ...state.detail, ...Object.fromEntries(new FormData(e.target)) };
     state.page = 1; renderDrawer();
   });
 }
 function detailTools(tab, base) {
   const choices = tab === "records" ? REC_CN : STATUS_CN;
-  return `<form data-detail-form class="filters" style="padding:10px 0">
+  return `<p class="note">${state.detail.alarm_only ? "仅看报警记录。" : ""}${state.detail.std_review === "resolved" ? "仅看已处理记录。" : ""}处理完成时间为源时间减 15 分钟；无已处理时间显示“—”。${tab === "orders" ? "多条关联记录须均已处理，取最晚时间；不改变工单自身状态。" : ""}</p><form data-detail-form class="filters" style="padding:10px 0">
     <select name="std_status" aria-label="状态筛选"><option value="">全部状态</option>${
       Object.entries(choices).map(([k,v]) => `<option value="${k}"${state.detail.std_status === k ? " selected" : ""}>${esc(v)}</option>`).join("")}</select>
     ${tab === "records" ? `<input name="keyword" aria-label="搜索巡检记录" placeholder="位置、点位或 AI 结论" value="${esc(state.detail.keyword || "")}">` : ""}
@@ -263,7 +278,7 @@ function thumbs(r) {
 function tableRecords(d) {
   if (!d.rows.length) return `<div class="empty">该条件下没有巡检记录</div>`;
   return `<table class="detail-table"><thead><tr><th>时间</th><th>位置</th><th>场景</th><th>截图</th>
-    <th>AI 结论</th><th>状态</th><th>复核</th><th class="n">次数</th><th>层级</th><th>工单</th>
+    <th>AI 结论</th><th>状态</th><th>复核</th><th>处理完成（修正）</th><th>处理耗时</th><th class="n">次数</th><th>层级</th><th>工单</th>
     </tr></thead><tbody>${d.rows.map(r => `<tr>
       <td data-label="时间">${fmtT(r.src_created_at)}</td>
       <td data-label="位置"><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
@@ -271,16 +286,18 @@ function tableRecords(d) {
       <td data-label="AI 结论"><span class="trunc" title="${esc(r.ai_conclusion)}">${esc(r.ai_conclusion || "—")}</span></td>
       <td data-label="状态">${esc(REC_CN[r.std_status] || r.raw_status || "—")}</td>
       <td data-label="复核">${esc(REVIEW_CN[r.std_review] || "—")}</td>
+      <td data-label="处理完成（修正）">${fmtT(r.handled_at) || "—"}</td><td data-label="处理耗时">${duration(r.handling_minutes)}</td>
       <td data-label="次数" class="n">${r.alarm_times ?? "—"}</td>
       <td data-label="层级"><span class="tag lv${r.escalation_lv}">${esc(r.escalation_label)}</span></td>
       <td data-label="工单">${esc(r.order_nos || "—")}</td></tr>`).join("")}</tbody></table>`;
 }
 function tableOrders(d) {
   if (!d.rows.length) return `<div class="empty">该条件下没有工单</div>`;
-  return `<table class="detail-table"><thead><tr><th>工单号</th><th>创建</th><th>状态</th><th>位置</th>
+  return `<table class="detail-table"><thead><tr><th>工单号</th><th>创建</th><th>处理完成（修正）</th><th>状态</th><th>位置</th>
     <th>场景</th><th class="n">次数</th><th>层级</th><th>责任人</th><th>地块主任</th>
     </tr></thead><tbody>${d.rows.map(r => `<tr>
       <td data-label="工单号">${esc(r.order_no || "—")}</td><td data-label="创建">${fmtT(r.src_created_at)}</td>
+      <td data-label="处理完成（修正）">${fmtT(r.handled_at) || "—"}</td>
       <td data-label="状态"><span class="tag ${r.std_status}">${esc(STATUS_CN[r.std_status] || "—")}</span></td>
       <td data-label="位置"><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
       <td data-label="场景">${esc(r.scene || "—")}</td><td data-label="次数" class="n">${r.alarm_times ?? "—"}</td>

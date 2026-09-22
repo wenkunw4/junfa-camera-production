@@ -153,6 +153,53 @@ def order_metrics(conn, user, f: Filters, *, by_site=False):
     return rows if by_site else (rows[0] if rows else {})
 
 
+# 已恢复/已处理仍保留历史报警；纯正常巡检不计入报警量，连续次数不累加。
+def alarm_condition(alias="r"):
+    return (f"(COALESCE({alias}.alarm_times,0)>0 "
+            f"OR {alias}.std_status IN ('first_alarm','repeat_alarm') "
+            f"OR {alias}.std_review IN ('resolved','escalated','auto_cleared','confirmed') "
+            f"OR {alias}.std_ai_verdict='violation')")
+
+
+def handled_time(row, source_time, eligible=True):
+    """业务确认的估算完成时刻；负耗时不作 0 分钟处理。"""
+    if isinstance(source_time, str):
+        source_time = dt.datetime.fromisoformat(source_time)
+    value = source_time - dt.timedelta(minutes=15) if eligible and source_time else None
+    row["handled_at"] = value
+    start = row.get("src_created_at")
+    seconds = (value - start).total_seconds() if value and start else None
+    row["handling_minutes"] = round(seconds / 60, 1) if seconds is not None and seconds >= 0 else None
+
+
+def alarm_metrics(conn, user, f: Filters):
+    w, args = f.where(user)
+    rows = db.query(conn, f"SELECT r.site_id,r.point_code,r.std_scene,r.std_review,"
+                         f"r.src_created_at,r.src_updated_at FROM dash_record r "
+                         f"WHERE {w} AND {alarm_condition()}", args)
+    per_site, alarm_points, durations = {}, set(), []
+    handled = invalid = missing = 0
+    for row in rows:
+        sid = row["site_id"]
+        per_site[sid] = per_site.get(sid, 0) + 1
+        if row["point_code"]:
+            alarm_points.add((sid, row["point_code"], row["std_scene"]))
+        if row["std_review"] == "resolved":
+            handled += 1
+            handled_time(row, row["src_updated_at"])
+            if row["handling_minutes"] is not None:
+                durations.append(row["handling_minutes"])
+            elif row["handled_at"] and row["src_created_at"]:
+                invalid += 1
+            else:
+                missing += 1
+    return {"alarm_records": len(rows), "handled_records": handled,
+            "handled_rate": round(100 * handled / len(rows), 1) if rows else None,
+            "avg_handling_minutes": round(sum(durations) / len(durations), 1) if durations else None,
+            "handling_samples": len(durations), "handling_invalid": invalid,
+            "handling_missing": missing}, per_site, alarm_points
+
+
 # ───────────────────── 业务总览 ─────────────────────
 
 def overview(conn, user, f: Filters) -> dict[str, Any]:
@@ -294,8 +341,10 @@ def site_detail(conn, user, site_id: int, f: Filters) -> dict[str, Any]:
 
 def records_page(conn, user, f: Filters, *, std_status: str | None = None,
                  std_review: str | None = None, keyword: str | None = None,
-                 min_level: int | None = None, page: int = 1, size: int = 50) -> dict[str, Any]:
+                 min_level: int | None = None, alarm_only: bool = False, page: int = 1, size: int = 50) -> dict[str, Any]:
     w, a = f.where(user)
+    if alarm_only:
+        w += " AND " + alarm_condition()
     if std_status:
         w += " AND r.std_status = %s"
         a.append(std_status)
@@ -325,6 +374,7 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
     """, a + [size, (page - 1) * size])
     for r in rows:
         r["escalation_label"] = escalation_label(r["escalation_lv"])
+        handled_time(r, r["src_updated_at"], r["std_review"] == "resolved")
     return {"total": total, "page": page, "size": size, "rows": rows}
 
 
@@ -343,12 +393,15 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
     rows = db.query(conn, f"""
         SELECT o.id, o.record_id, o.source_id, o.order_no, o.raw_status, o.std_status,
                o.reason, o.reason_detail, o.src_created_at, o.src_updated_at,
-               o.src_finished_at,
+               o.src_finished_at, picked.handled_source_at,
                r.location, r.point_code, r.std_scene AS scene, r.ai_conclusion,
                r.alarm_times, r.escalation_lv, r.photo_tokens, r.record_id AS insp_rec_id,
                s.project, s.std_site, s.sub_site,
                ow.owner, ow.director, ow.proj_head, ow.func_head
-          FROM (SELECT o.id, MIN(r.id) AS rec_id
+          FROM (SELECT o.id, MIN(r.id) AS rec_id,
+                     CASE WHEN COUNT(r.id)>0 AND COUNT(r.id)=SUM(
+                       CASE WHEN r.std_review='resolved' AND r.src_updated_at IS NOT NULL THEN 1 ELSE 0 END)
+                     THEN MAX(r.src_updated_at) END AS handled_source_at
                 {ORDER_WITH_REC} WHERE {w} GROUP BY o.id) picked
           JOIN dash_order o ON o.id=picked.id
           LEFT JOIN dash_record r ON r.id=picked.rec_id
@@ -361,6 +414,7 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
     """, a + [size, (page - 1) * size])
     for r in rows:
         r["escalation_label"] = escalation_label(r["escalation_lv"] or 0)
+        handled_time(r, r.pop("handled_source_at"))
     return {"total": total, "page": page, "size": size, "rows": rows}
 
 
@@ -567,6 +621,16 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
     kpi["points_total"] = sum(s["p_total"] for s in sites)
     kpi["points_invalid"] = sum(s["p_dead"] for s in sites)
     kpi["points_valid"] = kpi["points_total"] - kpi["points_invalid"]
+
+    alarm_kpi, alarm_sites, alarm_points = alarm_metrics(conn, user, f)
+    kpi.update(alarm_kpi)
+    for site in sites:
+        site["alarm_records"] = alarm_sites.get(site["site_id"], 0)
+    sites.sort(key=lambda site: (-site["alarm_records"], -site["p_total"], site["site_id"]))
+    kpi["alarming_points"] = sum(
+        p["state"] != "dead" and (sid, p["code"], p["scene"]) in alarm_points
+        for sid, site in points.items() for p in site["points"])
+    kpi["alarm_point_rate"] = round(100 * kpi["alarming_points"] / kpi["points_valid"], 1) if kpi["points_valid"] else None
 
     return {"kpi": kpi, "by_day": fill_days(by_day, f), "by_scene": by_scene, "by_level": by_level,
             "sites": sites, "days": days,

@@ -204,3 +204,22 @@ test('pinch limits and cancellation keep the next gesture usable', () => {
   pointer('pointerdown',3,30,30);pointer('pointermove',3,60,30);
   assert.equal(h.run('state.view.x'),x+30);
 });
+
+test('site list and map both prioritize alarm records instead of total records or streak sum', () => {
+  const h=setup();
+  h.run(`testSites=[{site_id:1,sub_site:'A',records:100,alarm_records:1},{site_id:2,sub_site:'B',records:5,alarm_records:5}];
+    testPositions=new Map([[1,[200,150]],[2,[210,150]]]);
+    testBounds={left:0,top:0,right:500,bottom:400};`);
+  assert.deepEqual(Array.from(h.run('visibleSites(testSites)'),r=>r.site_id),[2,1]);
+  assert.deepEqual(Array.from(h.run('layoutSites(testSites,testPositions,{k:1,x:0,y:0},testBounds)'),r=>r.site.site_id),[2]);
+});
+
+test('handled timestamp, missing values and metric detail filters are consistent', () => {
+  const h=setup();
+  const html=h.run(`tableRecords({rows:[{handled_at:'2026-09-22T12:45:00',handling_minutes:30}]})`);
+  assert.match(html,/2026-09-22 12:45/);assert.match(html,/30 分钟/);
+  assert.equal(h.run('rate(null)'),'—');assert.equal(h.run('duration(null)'),'—');
+  h.run('state.detail={alarm_only:true,std_review:"resolved"}');
+  assert.match(h.run('detailTools("records",state.detail)'),/alarm_only=true/);
+  assert.match(h.run('detailTools("records",state.detail)'),/std_review=resolved/);
+});
