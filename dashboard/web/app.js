@@ -35,11 +35,11 @@ const state = {
 /* ── 请求 ── */
 async function api(path, signal) {
   const r = await fetch(path, { credentials: "same-origin", signal });
-  if (r.status === 401) { showLogin(); throw new Error("未登录"); }
+  if (r.status === 401) { showLogin(); throw Object.assign(new Error("未登录"), {status:401}); }
   if (!r.ok) {
     let m = `请求失败 ${r.status}`;
     try { m = (await r.json()).detail || m; } catch { /* 非 JSON */ }
-    throw new Error(m);
+    throw Object.assign(new Error(m), {status:r.status});
   }
   return r.json();
 }
@@ -59,6 +59,7 @@ function showLogin() {
   state.loadAbort?.abort(); state.drawerAbort?.abort();
   state.loadSeq++; state.drawerSeq++;
   $("#login").hidden = false; $("#app").hidden = true;
+  $("#boot-screen").hidden = true;
 }
 function showApp() { $("#login").hidden = true; $("#app").hidden = false; }
 
@@ -73,7 +74,7 @@ $("#login-form").addEventListener("submit", async e => {
       body: JSON.stringify({ username: $("#u").value, password: $("#p").value }),
     });
     if (!r.ok) throw new Error((await r.json()).detail || "登录失败");
-    await boot();
+    await boot().catch(handleBootError);
   } catch (ex) { err.textContent = ex.message; err.hidden = false; }
 });
 $("#logout").addEventListener("click", async () => {
@@ -517,14 +518,24 @@ async function load() {
 }
 
 async function boot() {
+  $("#login").hidden = true; $("#app").hidden = true;
+  $("#boot-screen").hidden = false; $("#boot-retry").hidden = true;
+  $("#boot-message").textContent = "正在确认登录状态…";
   const me = await api("/api/me");
   state.user = me;
-  $("#who").textContent = `${me.username}（${me.all_sites ? "全部地块" : me.site_count + " 个地块"}）`;
+  $("#who").textContent = me.display_name?.trim() || (me.source === "feishu" ? "飞书用户" : me.username);
+  $("#boot-message").textContent = "正在进入巡检看板…";
   state.options = await api("/api/filters");
   fillOptions();
   showApp();
   initPanelControls();
   await load();
+  $("#boot-screen").hidden = true;
+  if ($("#app").hidden) return;
+  const url = new URL(location.href);
+  if (url.searchParams.get("auth") === "complete") {
+    url.searchParams.delete("auth"); history.replaceState(null, "", url.pathname + url.search + url.hash);
+  }
   clearInterval(state.freshTimer);
   state.freshTimer = setInterval(loadFreshness, 300000);
 }
@@ -541,7 +552,13 @@ addEventListener("keydown", e => {
   }
 });
 
-boot().catch(async () => {
+async function handleBootError(error) {
+  if (error.status !== 401) {
+    $("#login").hidden = true; $("#app").hidden = true;
+    $("#boot-screen").hidden = false; $("#boot-retry").hidden = false;
+    $("#boot-message").textContent = "看板暂时加载失败，请重试。";
+    return;
+  }
   showLogin();
   const local = new URLSearchParams(location.search).has("local");
   $("#login-form").hidden = !local;
@@ -550,4 +567,6 @@ boot().catch(async () => {
     $("#feishu-go").hidden = !o.feishu;
     if (!o.feishu) $("#login-form").hidden = false;
   } catch { $("#login-form").hidden = false; }
-});
+}
+$("#boot-retry").addEventListener("click", () => boot().catch(handleBootError));
+boot().catch(handleBootError);

@@ -140,7 +140,8 @@ def feishu_callback(request: Request, code: str = Query(None),
 如果你不在这些角色里，需要管理员单独授权。</p>""", 200)
 
     token = make_session(u, cfg.api.secret_key, cfg.api.session_hours)
-    resp = RedirectResponse("/", status_code=302)
+    # 使用独立回跳 URL，避开客户端此前保存的旧版首页。
+    resp = RedirectResponse("/?auth=complete", status_code=302)
     resp.set_cookie(COOKIE, token, httponly=True, samesite="lax",
                     max_age=cfg.api.session_hours * 3600, path="/")
     return resp

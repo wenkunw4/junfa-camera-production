@@ -27,6 +27,20 @@ log = logging.getLogger("api")
 app = FastAPI(title="AI 巡检业务看板", docs_url=None, redoc_url=None)
 
 
+@app.middleware("http")
+async def browser_cache_policy(request: Request, call_next):
+    path = request.url.path
+    shell = path in {"/", "/index.html", "/app.js", "/map.js", "/charts.js", "/app.css", "/login.css"}
+    if shell:
+        # 旧发布包的静态文件 mtime 相同；不能让旧条件请求误命中 304。
+        request.scope["headers"] = [(k, v) for k, v in request.scope["headers"]
+                                    if k.lower() not in (b"if-none-match", b"if-modified-since")]
+    response = await call_next(request)
+    if shell or path in {"/api/me", "/api/login", "/api/logout"} or path.startswith("/api/auth/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.on_event("startup")
 def _startup() -> None:
     cfg = load()
@@ -103,7 +117,8 @@ def logout(response: Response) -> dict:
 
 @app.get("/api/me")
 def me(user: CurrentUser = Depends(load_user)) -> dict:
-    return {"username": user.username, "role": user.role, "source": user.source,
+    return {"username": user.username, "display_name": user.display_name,
+            "role": user.role, "source": user.source,
             "all_sites": user.all_sites, "site_count": len(user.site_ids),
             "grant_count": user.grant_count}
 

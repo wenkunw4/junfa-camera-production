@@ -4,12 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI 巡检业务看板</title>
-<link rel="stylesheet" href="app.css?v=20260922-login3">
-<link rel="stylesheet" href="login.css?v=20260922-login3">
+<style>[hidden]{display:none!important}.boot-screen{position:fixed;inset:0;z-index:100;display:grid;place-content:center;gap:14px;text-align:center;background:#060d18;color:#b5cadc;font:15px/1.6 system-ui,sans-serif}.boot-screen p{margin:0}.boot-screen button{padding:9px 22px;margin:auto;border:1px solid #2fd3e1;border-radius:6px;background:#092c3a;color:#8ae9f2;cursor:pointer}</style>
+<link rel="stylesheet" href="app.css?v=20260922-session4">
+<link rel="stylesheet" href="login.css?v=20260922-session4">
 <link rel="preload" as="image" href="assets/login/community.webp">
 </head>
 <body>
-<div id="login" class="login-wrap">
+<div id="boot-screen" class="boot-screen" role="status" aria-live="polite">
+  <p id="boot-message">正在确认登录状态…</p>
+  <button id="boot-retry" type="button" hidden>重新加载</button>
+  <noscript>请启用 JavaScript 后重新加载看板。</noscript>
+</div>
+<div id="login" class="login-wrap" hidden>
   <!-- 原图仅作网页颜色映射：分别提取红色与深色字形覆盖率，保留抗锯齿和原版轮廓。 -->
   <svg class="login-logo-filters" width="0" height="0" aria-hidden="true" focusable="false">
     <defs><filter id="junfa-on-dark" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
@@ -106,8 +112,8 @@
   <div class="toast" id="toast" hidden></div>
   <div class="lightbox" id="lightbox" hidden><img id="lb-img" alt="巡检截图"><button id="lb-close">关闭</button></div>
 </div>
-<script src="map.js"></script>
-<script src="charts.js"></script>
-<script src="app.js"></script>
+<script src="map.js?v=20260922-session4"></script>
+<script src="charts.js?v=20260922-session4"></script>
+<script src="app.js?v=20260922-session4"></script>
 </body>
 </html>

@@ -80,6 +80,7 @@ class CurrentUser:
     open_id: str | None = None
     source: str = "local"
     grant_count: int = 0
+    display_name: str | None = None
 
     @property
     def is_admin(self) -> bool:
@@ -119,7 +120,7 @@ def load_user(request: Request) -> CurrentUser:
                   "WHERE user_id=%s AND site_id IS NOT NULL", (u["id"],))]
     return CurrentUser(u["id"], u["username"], u["role"], bool(u["all_sites"]), sites,
                        open_id=u.get("open_id"), source=u.get("source") or "local",
-                       grant_count=n or 0)
+                       grant_count=n or 0, display_name=u.get("display_name"))
 
 
 def require_admin(user: CurrentUser = Depends(load_user)) -> CurrentUser:

@@ -127,6 +127,8 @@ def test_group_member_first_feishu_login_without_business_grants(auth_client, co
     state = _sign({'exp': int(time.time()) + 60}, main.app.state.cfg.api.secret_key)
     response = auth_client.get('/api/auth/feishu/callback', params={'code': 'test', 'state': state}, follow_redirects=False)
     assert response.status_code == 302
+    assert response.headers['location'] == '/?auth=complete'
+    assert response.headers['cache-control'] == 'no-store'
     assert 'dash_session' in response.cookies
     assert db.scalar(conn, 'SELECT role FROM dash_user') == 'viewer'
     assert auth_client.get('/api/dashboard').status_code == 200
@@ -155,3 +157,15 @@ def test_group_members_rejects_incomplete_or_ambiguous_pages(pages):
     fs.call = Mock(side_effect=pages)
     with pytest.raises(RuntimeError):
         fs.chat_members('oc_test')
+
+
+def test_me_returns_current_feishu_name_for_existing_session(auth_client, conn, seed):
+    uid = seed('dash_user', username='fs_internal', display_name='测试姓名', open_id='ou_name', source='feishu')
+    user = db.one(conn, 'SELECT * FROM dash_user WHERE id=%s', (uid,))
+    headers = {'Authorization': 'Bearer ' + make_session(user, main.app.state.cfg.api.secret_key, 1)}
+    response = auth_client.get('/api/me', headers=headers)
+    assert response.json()['display_name'] == '测试姓名'
+    assert response.json()['username'] == 'fs_internal'
+    assert response.headers['cache-control'] == 'no-store'
+    db.execute(conn, 'UPDATE dash_user SET display_name=%s WHERE id=%s', ('更新姓名', uid))
+    assert auth_client.get('/api/me', headers=headers).json()['display_name'] == '更新姓名'

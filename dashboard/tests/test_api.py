@@ -76,3 +76,14 @@ def test_alarm_drilldown_and_export_preserve_scope_and_corrected_time(client, co
     assert '处理完成时间（源时间减15分钟）' in exported
     assert '2026-09-01 09:45:00' in exported
     assert 'normal' not in exported
+
+
+@pytest.mark.parametrize('path', ['/', '/index.html', '/app.js', '/map.js', '/charts.js', '/app.css', '/login.css'])
+def test_entry_and_scripts_do_not_reuse_stale_conditional_cache(client, path):
+    first = client.get(path)
+    assert first.status_code == 200
+    assert first.headers['cache-control'] == 'no-store'
+    response = client.get(path, headers={'If-None-Match': first.headers['etag'],
+                                         'If-Modified-Since': first.headers['last-modified']})
+    assert response.status_code == 200
+    assert response.content == first.content
