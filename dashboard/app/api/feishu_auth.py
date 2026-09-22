@@ -24,7 +24,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from .. import db
 from ..sync.registry import grants_for_open_id, whitelist_for_open_id
-from .auth import COOKIE, _sign, _unsign, make_session
+from .auth import COOKIE, _sign, _unsign, make_session, effective_user
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth/feishu", tags=["feishu"])
@@ -130,8 +130,9 @@ def feishu_callback(request: Request, code: str = Query(None),
                              "WHERE id=%s", (name[:64], dt.datetime.now(), u["id"]))
         grants = db.scalar(conn, "SELECT COUNT(*) FROM dash_grant WHERE user_id=%s",
                            (u["id"],))
+        u = effective_user(conn, u)
 
-    if not grants and not u["all_sites"]:
+    if not grants and not u["all_sites"] and u["role"] != "admin":
         return _page("尚未被授权", f"""
 <p>{name}，你已经登录成功，但还没有任何地块的查看权限。</p>
 <p style="color:#5a6169">权限来自飞书业务表里的「责任人」配置。如果你是某个地块的

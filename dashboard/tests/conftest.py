@@ -86,6 +86,8 @@ def conn():
         CREATE UNIQUE INDEX grant_key ON dash_grant(user_id,site_id,scene,origin);
         CREATE TABLE dash_whitelist (id INTEGER PRIMARY KEY, open_id TEXT, site_id INTEGER,
             scene TEXT, role_label TEXT, is_active INTEGER);
+        CREATE TABLE dash_admin_group_member (chat_id TEXT, open_id TEXT, name TEXT,
+            synced_at DATETIME, PRIMARY KEY(chat_id,open_id));
     ''')
     yield c
     c.raw.close()

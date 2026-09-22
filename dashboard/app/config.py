@@ -28,6 +28,7 @@ class DBConfig:
 class FeishuConfig:
     app_id: str = ""
     app_secret: str = ""
+    admin_chat_id: str = ""  # DASH_ADMIN_CHAT_ID：项目组管理员群，按固定 chat_id 同步
     base_url: str = "https://open.feishu.cn/open-apis"
     # 主 base：地块与点位主数据
     main_app_token: str = "U7BCbPxHeaA9ZLsnXU9cPVSanag"
@@ -100,6 +101,8 @@ def load(path: str | Path | None = None) -> Config:
         cfg.feishu.app_id = env["FEISHU_APP_ID"]
     if env.get("FEISHU_APP_SECRET"):
         cfg.feishu.app_secret = env["FEISHU_APP_SECRET"]
+    if "DASH_ADMIN_CHAT_ID" in env:
+        cfg.feishu.admin_chat_id = env["DASH_ADMIN_CHAT_ID"].strip()
     if env.get("DASH_SECRET_KEY"):
         cfg.api.secret_key = env["DASH_SECRET_KEY"]
     if env.get("DASH_FEISHU_REDIRECT"):

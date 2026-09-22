@@ -125,6 +125,37 @@ class Feishu:
             raise last
         raise RuntimeError(f"{path} 重试耗尽")
 
+    def chat_members(self, chat_id: str) -> list[dict]:
+        """完整读取群内人员。分页异常时不发布管理员快照。"""
+        members, seen, tokens = [], set(), set()
+        page, expected = None, None
+        while True:
+            params = {"member_id_type": "open_id", "page_size": 100}
+            if page:
+                params["page_token"] = page
+            data = self.call("GET", f"/im/v1/chats/{chat_id}/members", params=params)
+            if not isinstance(data.get("items"), list) or not isinstance(data.get("has_more"), bool):
+                raise RuntimeError("群成员分页响应不完整，保留原管理员快照")
+            if "member_total" in data:
+                total = int(data["member_total"])
+                if expected is not None and expected != total:
+                    raise RuntimeError("读取过程中群人数变化，保留原管理员快照")
+                expected = total
+            for member in data["items"]:
+                oid = member.get("member_id", "")
+                if member.get("member_id_type") != "open_id" or not oid.startswith("ou_") or oid in seen:
+                    raise RuntimeError("群成员身份缺失、重复或类型不符，保留原管理员快照")
+                seen.add(oid)
+                members.append(member)
+            if not data["has_more"]:
+                if expected is not None and len(members) != expected:
+                    raise RuntimeError("群成员分页数量不完整，保留原管理员快照")
+                return members
+            page = data.get("page_token")
+            if not page or page in tokens:
+                raise RuntimeError("群成员分页游标缺失或重复，保留原管理员快照")
+            tokens.add(page)
+
     # ── 多维表格 ──
     def list_tables(self, app_token: str) -> list[dict]:
         """返回每张表的 name / table_id / revision。一次调用覆盖整个 base。"""

@@ -90,6 +90,14 @@ class CurrentUser:
         return self.all_sites or self.is_admin or self.grant_count > 0
 
 
+def effective_user(conn, user: dict) -> dict:
+    """群授权实时读本地快照，不固化到账号，撤销后已有会话也跟随生效。"""
+    if user.get("open_id") and db.scalar(conn,
+            "SELECT COUNT(*) FROM dash_admin_group_member WHERE open_id=%s", (user["open_id"],)):
+        return {**user, "role": "admin", "all_sites": 1}
+    return user
+
+
 def load_user(request: Request) -> CurrentUser:
     app = request.app
     token = request.cookies.get(COOKIE) or ""
@@ -104,6 +112,7 @@ def load_user(request: Request) -> CurrentUser:
                    (data["uid"],))
         if not u:
             raise HTTPException(401, "账号不存在或已停用")
+        u = effective_user(conn, u)
         n = db.scalar(conn, "SELECT COUNT(*) FROM dash_grant WHERE user_id=%s", (u["id"],))
         sites = [r["site_id"] for r in db.query(
             conn, "SELECT DISTINCT site_id FROM dash_grant "

@@ -20,7 +20,7 @@ from ..feishu import Feishu
 from . import queries as q
 from .feishu_auth import router as feishu_router
 from .auth import (COOKIE, CurrentUser, load_user, make_session, require_admin,
-                   hash_password, verify_password, assert_site_allowed)
+                   hash_password, verify_password, assert_site_allowed, effective_user)
 
 log = logging.getLogger("api")
 
@@ -87,6 +87,7 @@ async def login(request: Request, response: Response) -> dict:
             raise HTTPException(401, "用户名或密码错误")
         db.execute(c, "UPDATE dash_user SET last_login=%s WHERE id=%s",
                    (dt.datetime.now(), u["id"]))
+        u = effective_user(c, u)
     token = make_session(u, cfg.api.secret_key, cfg.api.session_hours)
     response.set_cookie(COOKIE, token, httponly=True, samesite="lax",
                         max_age=cfg.api.session_hours * 3600, path="/")

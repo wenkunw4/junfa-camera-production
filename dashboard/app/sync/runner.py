@@ -86,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
                         "owners": registry.sync_owners(conn, fs, cfg),
                         "grants": registry.rebuild_owner_grants(conn),
                         "whitelist": registry.apply_whitelist(conn),
+                        "admin_group": registry.sync_admin_group(conn, fs, cfg),
                         # 映射规则可能变了（场景自增），把历史行的归类追平
                         "reclassify": registry.reclassify(conn),
                     }

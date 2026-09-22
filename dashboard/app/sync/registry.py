@@ -308,66 +308,84 @@ GRANT_ROLES = [("owner_ids", "地块责任人"), ("manager_ids", "专业经理")
                ("func_head_ids", "职能负责人")]
 
 
+# 责任人、地块主任和项目总按地块全场景授权。
+# 专业经理、职能负责人暂保留原场景范围，待业务明确后调整。
+SITE_WIDE_ROLES = {"owner_ids", "director_ids", "proj_head_ids"}
+
+
+def owner_grant_specs(conn) -> dict[str, list[dict]]:
+    """按 open_id 汇总责任范围；共享责任人表展开到其关联的全部有效地块。"""
+    rows = db.query(conn, """
+        SELECT DISTINCT ss.site_id, ow.scene, ow.owner_ids, ow.manager_ids,
+               ow.director_ids, ow.proj_head_ids, ow.func_head_ids
+          FROM dash_site_owner ow
+          JOIN dash_source src ON src.id=ow.source_id AND src.is_active=1
+          JOIN dash_source_site ss ON ss.source_id=src.id
+          JOIN dash_site s ON s.id=ss.site_id AND s.is_active=1
+    """)
+    people: dict[str, dict[tuple, set[str]]] = {}
+    for row in rows:
+        for col, label in GRANT_ROLES:
+            scene = None if col in SITE_WIDE_ROLES else (row["scene"] or "未分类")
+            for oid in (row[col] or "").split(","):
+                oid = oid.strip()
+                if oid:
+                    people.setdefault(oid, {}).setdefault((row["site_id"], scene), set()).add(label)
+    result = {}
+    for oid, scopes in people.items():
+        # 同一人兼任多个角色时，地块全场景授权覆盖其较窄的场景授权。
+        for sid, scene in list(scopes):
+            if scene is not None and (sid, None) in scopes:
+                scopes[(sid, None)].update(scopes.pop((sid, scene)))
+        result[oid] = [{"site_id": sid, "scene": scene, "origin": "owner",
+                        "role_label": "/".join(sorted(labels))}
+                       for (sid, scene), labels in sorted(scopes.items(), key=lambda item: (item[0][0], item[0][1] or ""))]
+    return result
+
+
 def rebuild_owner_grants(conn) -> dict[str, Any]:
-    """按责任人配置重建授权。
-
-    只重建 origin='owner' 的行，人工授予的 origin='manual' 原样保留。
-    这是整套设计的核心：在飞书里改责任人，次日同步后权限自动跟上，
-    不需要第二个地方维护。
-
-    人还没在看板登录过时，dash_user 里没有他的行，这里先不建账号——
-    首次免登时自动建号并立刻补授权，见 api/main.py 的回调。
-    """
+    """在 registry 事务内重建 owner 授权，保留人工与白名单授权。"""
     known = {r["open_id"]: r["id"] for r in db.query(
         conn, "SELECT id, open_id FROM dash_user WHERE open_id IS NOT NULL")}
-    rows = db.query(conn, """
-        SELECT site_id, scene, owner_ids, manager_ids, director_ids,
-               proj_head_ids, func_head_ids
-          FROM dash_site_owner WHERE site_id IS NOT NULL
-    """)
-    wanted: set[tuple[int, int, str, str]] = set()
-    unknown: set[str] = set()
-    for r in rows:
-        for col, label in GRANT_ROLES:
-            for oid in (r[col] or "").split(","):
-                oid = oid.strip()
-                if not oid:
-                    continue
-                uid = known.get(oid)
-                if uid:
-                    wanted.add((uid, r["site_id"], r["scene"], label))
-                else:
-                    unknown.add(oid)
-
+    specs = owner_grant_specs(conn)
+    wanted = [{"user_id": known[oid], **grant}
+              for oid, grants in specs.items() if oid in known for grant in grants]
     db.execute(conn, "DELETE FROM dash_grant WHERE origin='owner'")
     if wanted:
-        db.upsert(conn, "dash_grant",
-                  [{"user_id": u, "site_id": s, "scene": sc, "origin": "owner",
-                    "role_label": lb} for u, s, sc, lb in wanted],
-                  update_cols=["role_label"])
-    log.info("授权重建：%s 条（覆盖 %s 个已登录用户），另有 %s 个责任人尚未登录过",
-             len(wanted), len({w[0] for w in wanted}), len(unknown))
-    return {"grants": len(wanted), "users": len({w[0] for w in wanted}),
-            "not_yet_logged_in": len(unknown)}
+        db.upsert(conn, "dash_grant", wanted, update_cols=["role_label"])
+    result = {"grants": len(wanted), "users": len({r["user_id"] for r in wanted}),
+              "not_yet_logged_in": len(set(specs) - set(known))}
+    log.info("责任人授权重建：%s", result)
+    return result
 
 
 def grants_for_open_id(conn, open_id: str, user_id: int) -> int:
-    """首次登录时立刻给这个人补上 owner 授权，不用等次日同步。"""
-    rows = db.query(conn, """
-        SELECT site_id, scene, owner_ids, manager_ids, director_ids,
-               proj_head_ids, func_head_ids
-          FROM dash_site_owner WHERE site_id IS NOT NULL
-    """)
-    out = []
-    for r in rows:
-        for col, label in GRANT_ROLES:
-            if open_id in [x.strip() for x in (r[col] or "").split(",")]:
-                out.append({"user_id": user_id, "site_id": r["site_id"],
-                            "scene": r["scene"], "origin": "owner",
-                            "role_label": label})
-    if out:
-        db.upsert(conn, "dash_grant", out, update_cols=["role_label"])
-    return len(out)
+    """首次登录即时授权，和每日同步使用同一规则；重复调用也不产生 NULL 重复行。"""
+    rows = [{"user_id": user_id, **grant} for grant in owner_grant_specs(conn).get(open_id, [])]
+    with db.transaction(conn):
+        db.execute(conn, "DELETE FROM dash_grant WHERE user_id=%s AND origin='owner'", (user_id,))
+        if rows:
+            db.upsert(conn, "dash_grant", rows, update_cols=["role_label"])
+    return len(rows)
+
+
+def sync_admin_group(conn, fs: Feishu, cfg) -> dict[str, Any]:
+    """在 registry 事务内替换完整群成员快照。人工管理员角色不在这里修改。"""
+    chat_id = cfg.feishu.admin_chat_id
+    members = fs.chat_members(chat_id) if chat_id else []
+    now = dt.datetime.now()
+    rows = [{"chat_id": chat_id, "open_id": m["member_id"],
+             "name": (m.get("name") or "")[:64], "synced_at": now} for m in members]
+    # 先完整读取成功再替换，接口失败不能当作全员退群。
+    db.execute(conn, "DELETE FROM dash_admin_group_member")
+    if rows:
+        db.upsert(conn, "dash_admin_group_member", rows, update_cols=["name", "synced_at"])
+    existing = db.scalar(conn, "SELECT COUNT(*) FROM dash_user u "
+                        "WHERE u.is_active=1 AND EXISTS (SELECT 1 FROM dash_admin_group_member g "
+                        "WHERE g.open_id=u.open_id)")
+    result = {"enabled": bool(chat_id), "members": len(rows), "existing_accounts": existing}
+    log.info("管理员群同步：%s", result)
+    return result
 
 
 def apply_whitelist(conn) -> int:
