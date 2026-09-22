@@ -132,3 +132,21 @@ def test_scene_keeps_sites_without_alarms_and_with_only_inactive_points(conn, da
     options = q.filter_options(conn, limited)
     assert options['scenes'] == options['sites'][0]['scenes'] == ['环境类']
     assert q.dashboard(conn, limited, q.Filters(scene='秩序类'))['sites'] == []
+
+
+def test_point_kpi_counts_current_config_with_permission_and_scene_filters(conn, dataset, seed):
+    limited, admin = dataset
+    db.execute(conn, "UPDATE dash_point SET err_log='timeout' WHERE record_id='p1env'")
+    seed('dash_point', record_id='disabled', site_id=1, scene='环境类', is_active=0)
+    def counts(user, filters):
+        out = q.dashboard(conn, user, filters)
+        k = out['kpi']
+        assert k['points_total'] == sum(s['p_total'] for s in out['sites'])
+        assert k['points_invalid'] == sum(s['p_dead'] for s in out['sites'])
+        return k['points_total'], k['points_valid'], k['points_invalid']
+    assert counts(admin, q.Filters()) == (5, 4, 1)
+    assert counts(limited, q.Filters()) == (2, 1, 1)  # 故障仍为有效配置。
+    assert counts(admin, q.Filters(project='B')) == (2, 2, 0)
+    assert counts(admin, q.Filters(scene='环境类')) == (3, 2, 1)
+    assert counts(limited, q.Filters(scene='秩序类')) == (0, 0, 0)
+    assert counts(admin, q.Filters(date_from='2000-01-01', date_to='2000-01-02')) == (5, 4, 1)

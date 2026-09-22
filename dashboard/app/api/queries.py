@@ -563,6 +563,11 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
         r.update({key: orders.get(r["site_id"], {}).get(key, 0) for key in
                   ("orders", "order_done", "order_rejected", "order_pending", "order_unknown")})
 
+    # 当前配置点位随权限、地块和场景筛选，不受历史记录日期范围影响。
+    kpi["points_total"] = sum(s["p_total"] for s in sites)
+    kpi["points_invalid"] = sum(s["p_dead"] for s in sites)
+    kpi["points_valid"] = kpi["points_total"] - kpi["points_invalid"]
+
     return {"kpi": kpi, "by_day": fill_days(by_day, f), "by_scene": by_scene, "by_level": by_level,
             "sites": sites, "days": days,
             "placed": sum(1 for s in sites if s["lng"] and s["lat"])}

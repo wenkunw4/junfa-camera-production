@@ -168,3 +168,39 @@ test('locating a crowded low-volume site gives it priority without mutating data
   assert.deepEqual(Array.from(h.run('layoutSites(testSites,testPositions,{k:1,x:0,y:0},testBounds,2)'),r=>r.site.site_id),[2]);
   assert.deepEqual(Array.from(h.run('testSites'),r=>r.site_id),[1,2]);
 });
+
+test('pinch zoom anchors the midpoint, continues as one-finger pan and suppresses accidental clicks', () => {
+  const h=setup();
+  h.run('mapPoint=(x,y)=>[x,y]; applyView=()=>{};');
+  const svg=h.el('#map');
+  const pointer=(type,id,x,y)=>svg.listeners[type]({type,pointerId:id,pointerType:'touch',clientX:x,clientY:y,target:{setPointerCapture(){}}});
+  pointer('pointerdown',1,100,100);pointer('pointerdown',2,200,100);
+  pointer('pointermove',1,50,100);pointer('pointermove',2,250,100);
+  assert.equal(h.run('state.view.k'),2);
+  assert.equal(h.run('state.view.x'),-150);
+  assert.equal(h.run('state.view.y'),-100);
+  pointer('pointerup',2,250,100);
+  pointer('pointermove',1,70,130);
+  assert.equal(h.run('state.view.x'),-130);
+  assert.equal(h.run('state.view.y'),-70);
+  pointer('pointerup',1,70,130);
+  let blocked=false;
+  svg.listeners.click({preventDefault(){blocked=true},stopPropagation(){}});
+  assert.equal(blocked,true);
+  pointer('pointerdown',3,100,100);pointer('pointerup',3,100,100);
+  blocked=false;svg.listeners.click({preventDefault(){blocked=true},stopPropagation(){}});
+  assert.equal(blocked,false);
+});
+
+test('pinch limits and cancellation keep the next gesture usable', () => {
+  const h=setup();h.run('mapPoint=(x,y)=>[x,y]; applyView=()=>{};');
+  const svg=h.el('#map');
+  const pointer=(type,id,x,y)=>svg.listeners[type]({type,pointerId:id,pointerType:'touch',clientX:x,clientY:y,target:{setPointerCapture(){}}});
+  pointer('pointerdown',1,0,0);pointer('pointerdown',2,100,0);
+  pointer('pointermove',2,10000,0);assert.equal(h.run('state.view.k'),16);
+  pointer('pointermove',2,1,0);assert.equal(h.run('state.view.k'),.5);
+  pointer('pointercancel',1,0,0);pointer('pointercancel',2,1,0);
+  const x=h.run('state.view.x');
+  pointer('pointerdown',3,30,30);pointer('pointermove',3,60,30);
+  assert.equal(h.run('state.view.x'),x+30);
+});

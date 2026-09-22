@@ -51,6 +51,7 @@ function toast(m) {
   clearTimeout(toast._t); toast._t = setTimeout(() => t.hidden = true, 3000);
 }
 function showLogin() {
+  document.body.classList.remove("drawer-open");
   clearInterval(state.timer); clearInterval(state.freshTimer);
   state.loadAbort?.abort(); state.drawerAbort?.abort();
   state.loadSeq++; state.drawerSeq++;
@@ -116,6 +117,8 @@ function renderPanels() {
     <div class="sec">
       <h3>总览</h3>
       <div class="kpis">
+        <div class="kpi points-kpi" role="button" tabindex="0" data-kpi="points"><span class="k">点位数量</span><span class="v">${num(k.points_total)}</span>
+          <span class="n">有效 ${num(k.points_valid)} · 无效 ${num(k.points_invalid)}</span></div>
         <div class="kpi" role="button" tabindex="0" data-kpi="records"><span class="k">巡检记录</span><span class="v">${num(k.records)}</span>
           <span class="n">${k.sites || 0} 个地块产生</span></div>
         <div class="kpi ok" role="button" tabindex="0" data-kpi="recovered"><span class="k">AI 判断恢复</span><span class="v">${num(k.closed)}</span>
@@ -153,7 +156,7 @@ function renderPanels() {
       const kind = el.dataset.kpi;
       const site = d.sites.find(s => String(s.site_id) === String(state.filters.site_id)) ||
         { site_id: null, sub_site: "当前筛选范围", project: state.filters.project };
-      openDrawer(site, kind === "orders" ? "orders" : "records",
+      openDrawer(site, kind === "points" ? "points" : kind === "orders" ? "orders" : "records",
         kind === "recovered" ? { std_status: "auto_cleared" } : kind === "high" ? { min_level: "4" } : {});
     };
     el.addEventListener("click", open);
@@ -183,12 +186,14 @@ async function openDrawer(site, tab = state.dtab, detail = {}) {
   state.drawer = site; state.page = 1; state.detail = detail; state.dtab = tab;
   $("#drawer-tabs").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.dt === tab));
   $("#drawer").hidden = false;
+  document.body.classList.add("drawer-open");
   $("#drawer-title").textContent = `${site.sub_site}　${site.district || site.project || ""}`;
   await renderDrawer();
 }
 function closeDrawer() {
   state.drawerAbort?.abort(); state.drawerSeq++;
   $("#drawer").hidden = true; state.drawer = null;
+  document.body.classList.remove("drawer-open");
   $("#lightbox").hidden = true;
 }
 $("#drawer-close").addEventListener("click", () => {
@@ -244,7 +249,7 @@ function detailTools(tab, base) {
     <select name="min_level" aria-label="最低升级层级"><option value="">全部层级</option>${
       LV_CN.slice(1).map((v,i) => `<option value="${i+1}"${String(state.detail.min_level) === String(i+1) ? " selected" : ""}>${esc(v)}及以上</option>`).join("")}</select>
     <button type="submit">筛选</button>
-    <a href="/api/export/${tab}?${esc(qs(base))}" title="最多导出 20,000 条">导出当前条件（最多2万条）</a>
+    <a class="detail-export" href="/api/export/${tab}?${esc(qs(base))}" title="最多导出 20,000 条">导出当前条件（最多2万条）</a>
   </form>`;
 }
 
@@ -257,30 +262,30 @@ function thumbs(r) {
 }
 function tableRecords(d) {
   if (!d.rows.length) return `<div class="empty">该条件下没有巡检记录</div>`;
-  return `<table><thead><tr><th>时间</th><th>位置</th><th>场景</th><th>截图</th>
+  return `<table class="detail-table"><thead><tr><th>时间</th><th>位置</th><th>场景</th><th>截图</th>
     <th>AI 结论</th><th>状态</th><th>复核</th><th class="n">次数</th><th>层级</th><th>工单</th>
     </tr></thead><tbody>${d.rows.map(r => `<tr>
-      <td>${fmtT(r.src_created_at)}</td>
-      <td><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
-      <td>${esc(r.scene || "—")}</td><td>${thumbs(r)}</td>
-      <td><span class="trunc" title="${esc(r.ai_conclusion)}">${esc(r.ai_conclusion || "—")}</span></td>
-      <td>${esc(REC_CN[r.std_status] || r.raw_status || "—")}</td>
-      <td>${esc(REVIEW_CN[r.std_review] || "—")}</td>
-      <td class="n">${r.alarm_times ?? "—"}</td>
-      <td><span class="tag lv${r.escalation_lv}">${esc(r.escalation_label)}</span></td>
-      <td>${esc(r.order_nos || "—")}</td></tr>`).join("")}</tbody></table>`;
+      <td data-label="时间">${fmtT(r.src_created_at)}</td>
+      <td data-label="位置"><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
+      <td data-label="场景">${esc(r.scene || "—")}</td><td data-label="截图">${thumbs(r)}</td>
+      <td data-label="AI 结论"><span class="trunc" title="${esc(r.ai_conclusion)}">${esc(r.ai_conclusion || "—")}</span></td>
+      <td data-label="状态">${esc(REC_CN[r.std_status] || r.raw_status || "—")}</td>
+      <td data-label="复核">${esc(REVIEW_CN[r.std_review] || "—")}</td>
+      <td data-label="次数" class="n">${r.alarm_times ?? "—"}</td>
+      <td data-label="层级"><span class="tag lv${r.escalation_lv}">${esc(r.escalation_label)}</span></td>
+      <td data-label="工单">${esc(r.order_nos || "—")}</td></tr>`).join("")}</tbody></table>`;
 }
 function tableOrders(d) {
   if (!d.rows.length) return `<div class="empty">该条件下没有工单</div>`;
-  return `<table><thead><tr><th>工单号</th><th>创建</th><th>状态</th><th>位置</th>
+  return `<table class="detail-table"><thead><tr><th>工单号</th><th>创建</th><th>状态</th><th>位置</th>
     <th>场景</th><th class="n">次数</th><th>层级</th><th>责任人</th><th>地块主任</th>
     </tr></thead><tbody>${d.rows.map(r => `<tr>
-      <td>${esc(r.order_no || "—")}</td><td>${fmtT(r.src_created_at)}</td>
-      <td><span class="tag ${r.std_status}">${esc(STATUS_CN[r.std_status] || "—")}</span></td>
-      <td><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
-      <td>${esc(r.scene || "—")}</td><td class="n">${r.alarm_times ?? "—"}</td>
-      <td><span class="tag lv${r.escalation_lv || 0}">${esc(r.escalation_label)}</span></td>
-      <td>${esc(r.owner || "—")}</td><td>${esc(r.director || "—")}</td></tr>`).join("")}</tbody></table>`;
+      <td data-label="工单号">${esc(r.order_no || "—")}</td><td data-label="创建">${fmtT(r.src_created_at)}</td>
+      <td data-label="状态"><span class="tag ${r.std_status}">${esc(STATUS_CN[r.std_status] || "—")}</span></td>
+      <td data-label="位置"><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
+      <td data-label="场景">${esc(r.scene || "—")}</td><td data-label="次数" class="n">${r.alarm_times ?? "—"}</td>
+      <td data-label="层级"><span class="tag lv${r.escalation_lv || 0}">${esc(r.escalation_label)}</span></td>
+      <td data-label="责任人">${esc(r.owner || "—")}</td><td data-label="地块主任">${esc(r.director || "—")}</td></tr>`).join("")}</tbody></table>`;
 }
 function tablePoints(d, site) {
   const s = site.site_id ? d.sites.find(x => x.site_id === site.site_id) :
@@ -294,13 +299,13 @@ function tablePoints(d, site) {
       共 ${s.points.length} 个点位${faulty ? `，其中 <b style="color:var(--red)">${faulty} 个取流失败</b>，
       照「修复建议」那列处理即可` : ""}。
       「无告警」只表示这 ${d.days} 天没出违规，规则是「仅记录违规」，画面干净本来就不产生记录。</p>
-    <table><thead><tr><th>点位</th><th>场景</th><th>状态</th><th>类型</th><th>修复建议</th></tr></thead>
+    <table class="detail-table"><thead><tr><th>点位</th><th>场景</th><th>状态</th><th>类型</th><th>修复建议</th></tr></thead>
     <tbody>${s.points.map(p => `<tr>
-      <td>${esc(p.name || p.code)}</td><td>${esc(p.scene || "—")}</td>
-      <td><span class="tag ${p.state === "fault" ? "lv5" : (p.state === "live" ? "open" : "unknown")}"
+      <td data-label="点位">${esc(p.name || p.code)}</td><td data-label="场景">${esc(p.scene || "—")}</td>
+      <td data-label="状态"><span class="tag ${p.state === "fault" ? "lv5" : (p.state === "live" ? "open" : "unknown")}"
         >${CN[p.state]}</span></td>
-      <td>${p.err_kind ? `<span class="tag unknown">${esc(KIND[p.err_kind] || p.err_kind)}</span>` : "—"}</td>
-      <td>${p.err ? `<span title="${esc(p.err)}">${esc(p.err)}</span>` : "—"}</td>
+      <td data-label="类型">${p.err_kind ? `<span class="tag unknown">${esc(KIND[p.err_kind] || p.err_kind)}</span>` : "—"}</td>
+      <td data-label="修复建议">${p.err ? `<span title="${esc(p.err)}">${esc(p.err)}</span>` : "—"}</td>
       </tr>`).join("")}</tbody></table>`;
 }
 function pager(d) {

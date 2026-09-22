@@ -270,7 +270,9 @@ function bindMapEvents() {
   svg.querySelectorAll(".sitehit").forEach(el => {
     const id = +el.dataset.site;
     const s = state.data.sites.find(x => x.site_id === id);
-    el.addEventListener("mousemove", e => { showTip(e, s); highlight(id); });
+    el.addEventListener("pointermove", e => {
+      if (e.pointerType === "mouse" && !e.buttons) { showTip(e, s); highlight(id); }
+    });
     el.addEventListener("mouseleave", () => { $("#tip").hidden = true; highlight(0); });
     el.addEventListener("click", () => {
       // 拖动地图时不要误开抽屉
@@ -332,24 +334,54 @@ function mapPoint(clientX, clientY) {
 
 function initMapControls() {
   const svg = $("#map");
-  let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
-  svg.addEventListener("mousedown", e => {
-    if (e.button !== 0) return;
-    dragging = true;
-    [sx, sy] = mapPoint(e.clientX, e.clientY);
-    svg.dataset.dragged = "0";
-    ox = state.view.x; oy = state.view.y;
-    svg.classList.add("grabbing");
+  const pointers = new Map();
+  let gesture = null, frame = null;
+  const sample = () => {
+    const points = [...pointers.values()].slice(0, 2);
+    const a = points[0], b = points[1] || a;
+    const center = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+    return { center, point: mapPoint(...center),
+      distance: points.length === 2 ? Math.hypot(a.x - b.x, a.y - b.y) : 0 };
+  };
+  const rebase = () => {
+    gesture = pointers.size ? { ...sample(), view: { ...state.view } } : null;
+    svg.classList.toggle("grabbing", pointers.size > 0);
+  };
+  svg.addEventListener("pointerdown", e => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (!pointers.size) svg.dataset.dragged = "0";
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    // 在原命中元素上捕获，单击仍能打开地块；拖出元素后继续接收移动/抬手。
+    e.target.setPointerCapture(e.pointerId);
+    if (pointers.size > 1) svg.dataset.dragged = "1";
+    rebase();
+    $("#tip").hidden = true;
   });
-  addEventListener("mousemove", e => {
-    if (!dragging) return;
-    const [px, py] = mapPoint(e.clientX, e.clientY);
-    if (Math.hypot(px - sx, py - sy) > 4) svg.dataset.dragged = "1";
-    state.view.x = ox + (px - sx);
-    state.view.y = oy + (py - sy);
-    applyView();
+  svg.addEventListener("pointermove", e => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const now = sample(), start = gesture;
+    if (pointers.size === 1 && svg.dataset.dragged !== "1" &&
+        Math.hypot(now.center[0] - start.center[0], now.center[1] - start.center[1]) < 5) return;
+    svg.dataset.dragged = "1";
+    const ratio = start.distance > 0 ? now.distance / start.distance : 1;
+    const k = Math.min(16, Math.max(.5, start.view.k * ratio));
+    state.view = { k,
+      x: now.point[0] - (start.point[0] - start.view.x) * k / start.view.k,
+      y: now.point[1] - (start.point[1] - start.view.y) * k / start.view.k };
+    if (frame === null) frame = requestAnimationFrame(() => { frame = null; applyView(); });
   });
-  addEventListener("mouseup", () => { dragging = false; svg.classList.remove("grabbing"); });
+  const end = e => {
+    if (!pointers.delete(e.pointerId)) return;
+    if (e.type !== "pointerup") svg.dataset.dragged = "1";
+    rebase(); // 双指变单指时重新取锚点，避免地图跳动。
+    if (frame !== null) { cancelAnimationFrame(frame); frame = null; applyView(); }
+  };
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) svg.addEventListener(type, end);
+  addEventListener("blur", () => { pointers.clear(); rebase(); });
+  svg.addEventListener("click", e => {
+    if (svg.dataset.dragged === "1") { e.preventDefault(); e.stopPropagation(); }
+  }, true);
   svg.addEventListener("wheel", e => {
     e.preventDefault();
     zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.16 : 1 / 1.16);
