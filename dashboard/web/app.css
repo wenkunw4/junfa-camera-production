@@ -213,8 +213,13 @@ body.screen .kpi .v{font-size:28px}
 @media (max-width:880px){
   body{overflow:auto}
   #stage{position:relative;height:56vh}
-  .panel{position:relative;inset:auto;width:auto;margin:10px 12px;
-    top:auto;bottom:auto;max-height:none}
+  /* 面板从 fixed 改成 relative 后，.panel.left{left:16px} 这类定位值会
+     变成相对偏移，把面板朝相反方向各推 16px（实测左面板右边超出 4px、
+     右面板左边溢出 4px）。这里必须用同等或更高优先级的选择器归零——
+     断点里写 .panel{inset:auto} 压不过 .panel.left 这个双类选择器。 */
+  .panel,.panel.left,.panel.right{
+    position:relative;left:auto;right:auto;top:auto;bottom:auto;
+    width:auto;margin:10px 12px;max-height:none}
   .topbar{position:relative;height:auto;padding:10px 12px;flex-wrap:wrap}
   .mapctl{right:14px}
   .drawer{top:auto;height:70vh}
