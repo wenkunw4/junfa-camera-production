@@ -10,7 +10,7 @@ import datetime as dt
 from typing import Any
 
 from .. import db
-from ..mapping import escalation_label
+from ..mapping import escalation_label, err_advice, err_kind
 
 # 看板只展示已上线的地块：既建了业务表，又在版本发布表里有上报记录。
 # 建了表不等于上线——机器没装、没联网的地块会显示成一个没有任何数据的
@@ -459,7 +459,10 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
         st["points"].append({
             "code": r["point_code"], "name": r["point_name"],
             "scene": r["scene"], "state": state,
-            "err": (r["err_log"] or "")[:120] or None})
+            # 只给修复建议，不给原文——原文里有 RTSP 明文密码
+            "err": err_advice(r["err_log"]),
+            "err_kind": err_kind(r["err_log"]),
+            "err_at": r["err_at"]})
     out = sorted(sites.values(), key=lambda x: -(len(x["points"])))
     total = {"live": sum(s["live"] for s in out), "idle": sum(s["idle"] for s in out),
              "faulty": sum(s["fault"] for s in out), "dead": sum(s["dead"] for s in out)}

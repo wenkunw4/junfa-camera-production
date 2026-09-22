@@ -208,3 +208,66 @@ def content_hash(payload: dict) -> str:
     data = {k: v for k, v in sorted(payload.items()) if k not in skip}
     blob = json.dumps(data, ensure_ascii=False, sort_keys=True, default=str)
     return hashlib.md5(blob.encode("utf-8")).hexdigest()
+
+
+# ───────────────────── 点位报错 → 修复建议 ─────────────────────
+
+# 巡检程序写的报错是给开发看的（ffmpeg rc 码、RTSP URL），一线拿到没法行动。
+# 这里翻译成能照着做的一句话。
+#
+# 顺带解决一个泄漏：报错原文里带着 RTSP 明文密码
+# （rtsp://admin:jf123@10.x.x.x:554/...），594 条里 227 条含密码。
+# 原来整段传给前端，等于把摄像头口令发到浏览器。现在只出建议，不出原文。
+#
+# rc 码是实测统计出来的（2026-09-22，594 条样本）：
+#   3469724424  233 条  HTTP 401 等鉴权类
+#   3221225785   98 条  ffmpeg 无输出，多为连不上
+#   4294967291   19 条  I/O error
+ERR_RULES = [
+    ("鉴权失败",     "请确认摄像头账号密码，密码改过就要在点位表同步更新"),
+    ("401",          "请确认摄像头账号密码，密码改过就要在点位表同步更新"),
+    ("Unauthorized", "请确认摄像头账号密码，密码改过就要在点位表同步更新"),
+    ("截图超时",     "摄像头取流超时。先确认这台在监控室能不能调出画面，"
+                     "再查监控室电脑到摄像头的网络是否通"),
+    ("I/O error",    "连不上摄像头。请确认 IP 没变、摄像头已通电、网线和交换机正常"),
+    ("Invalid data", "取到的码流无法解析。请确认通道号和码流类型（主/子码流）填对了"),
+    ("Connection refused", "摄像头拒绝连接。请确认 RTSP 端口（一般 554）已开、"
+                           "并发路数没超上限"),
+    ("timed out",    "网络超时。请确认监控室电脑到摄像头的网络是否通"),
+    ("404",          "RTSP 地址不对。请确认通道号和地址格式与该品牌相符"),
+]
+ERR_RC = {
+    "3469724424": "请确认摄像头账号密码，密码改过就要在点位表同步更新",
+    "3221225785": "摄像头无响应。请确认这台在监控室能不能调出画面、IP 是否变过",
+    "4294967291": "连不上摄像头。请确认 IP 没变、摄像头已通电、网线和交换机正常",
+}
+
+
+def err_advice(raw: str | None) -> str | None:
+    """报错原文 → 修复建议。认不出来也不返回原文，原文里有密码。"""
+    if not raw:
+        return None
+    for kw, advice in ERR_RULES:
+        if kw.lower() in raw.lower():
+            return advice
+    import re as _re
+    m = _re.search(r"rc=(-?\d+)", raw)
+    if m and m.group(1) in ERR_RC:
+        return ERR_RC[m.group(1)]
+    return "取流失败，原因待确认。请把该点位反馈给智能化同事排查"
+
+
+def err_kind(raw: str | None) -> str | None:
+    """粗分类，用于统计和筛选。"""
+    if not raw:
+        return None
+    low = raw.lower()
+    if "鉴权" in raw or "401" in raw or "unauthorized" in low:
+        return "auth"
+    if "超时" in raw or "timed out" in low:
+        return "timeout"
+    if "i/o error" in low or "connection refused" in low:
+        return "unreachable"
+    if "invalid data" in low:
+        return "stream"
+    return "other"

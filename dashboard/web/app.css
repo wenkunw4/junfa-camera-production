@@ -223,4 +223,20 @@ body.screen .kpi .v{font-size:28px}
   .topbar{position:relative;height:auto;padding:10px 12px;flex-wrap:wrap}
   .mapctl{right:14px}
   .drawer{top:auto;height:70vh}
+
+  /* 手机上先看汇总再看明细。DOM 顺序是 地图 → 顶栏 → 地块列表 → 总览，
+     手机上要把总览提到列表前面，所以给 #app 开 flex 并指定 order。
+     只在这个断点里改，电脑端还是左右分栏。 */
+  #app{display:flex;flex-direction:column}
+  .topbar{order:1}
+  #stage{order:2}
+  .panel.right{order:3}
+  .panel.left{order:4}
+  .drawer{order:5}
+
+  /* 37 行地块列表在手机上要划很久才到底，默认只给前 8 条 */
+  .slist.folded .srow:nth-child(n+9){display:none}
+  .foldbtn{display:block;width:100%;margin-top:8px}
 }
+/* 展开按钮在电脑端没有意义——那边面板是独立滚动的，列表多长都不挡事 */
+.foldbtn{display:none}

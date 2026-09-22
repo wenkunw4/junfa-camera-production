@@ -16,11 +16,15 @@ const REVIEW_CN = { confirmed: "确认违规", false_positive: "复核正常", a
   escalated: "已派单", resolved: "已处理", none: "未复核", unknown: "未知" };
 const LV_CN = ["未升级", "地块责任人", "项目责任人", "地块主任", "项目总", "职能负责人"];
 
+// 手机上默认只展示前 8 条：37 行列表要划很久才到底。
+// 这个数字和 CSS 里 .slist.folded .srow:nth-child(n+9) 对应，改要一起改。
+const FOLD_AT = 8;
+
 const state = {
   user: null, options: null, data: null, geo: null, proj: null,
   filters: { from: "", to: "", project: "", site_id: "", scene: "" },
   view: { k: 1, x: 0, y: 0 }, tilt: true,
-  drawer: null, dtab: "records", page: 1, timer: null, freshTimer: null,
+  drawer: null, dtab: "records", page: 1, timer: null, listOpen: false, freshTimer: null,
   loadSeq: 0, drawerSeq: 0, loadAbort: null, drawerAbort: null,
   detail: {}, dataError: false, siteSearch: "", siteSort: "records",
 };
@@ -84,6 +88,7 @@ function visibleSites(sites) {
 function renderPanels() {
   const d = state.data, k = d.kpi;
   const openOrders = (k.order_pending || 0);
+  const shown = visibleSites(d.sites).length;
 
   $("#panel-left").innerHTML = `
     <div class="sec">
@@ -97,12 +102,14 @@ function renderPanels() {
           .map(([value,label]) => `<option value="${value}"${state.siteSort === value ? " selected" : ""}>${label}</option>`).join("")}</select>
         <button type="submit">查找</button>
       </form>
-      <div class="slist">${visibleSites(d.sites).map(s => `
+      <div class="slist${state.listOpen ? "" : " folded"}">${visibleSites(d.sites).map(s => `
         <div class="srow" data-site="${s.site_id}">
           <span class="nm">${esc(s.sub_site)}<small>${esc(s.district || s.project || "")}　点位 ${s.p_total}</small></span>
           <span class="st"><i>${num(s.records)}</i><i class="a">${num(s.orders)}</i><i class="c">${num(s.order_done)}</i>${
             s.p_fault ? `<i class="f">⚠${s.p_fault}</i>` : ""}<i class="loc" data-loc title="在地图上定位">◎</i></span>
         </div>`).join("")}</div>
+      ${shown > FOLD_AT ? `<button class="ghost foldbtn" id="foldbtn">${
+        state.listOpen ? "收起" : `展开全部 ${shown} 个地块`}</button>` : ""}
     </div>`;
 
   $("#panel-right").innerHTML = `
@@ -152,6 +159,12 @@ function renderPanels() {
     el.addEventListener("click", open);
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
   });
+  const fb = $("#foldbtn");
+  if (fb) fb.addEventListener("click", () => {
+    state.listOpen = !state.listOpen;
+    renderPanels();
+  });
+
   $("#panel-left").querySelectorAll(".srow").forEach(el => {
     const id = +el.dataset.site;
     el.addEventListener("mouseenter", () => highlight(id));
@@ -273,16 +286,21 @@ function tablePoints(d, site) {
   const s = site.site_id ? d.sites.find(x => x.site_id === site.site_id) :
     { points: d.sites.flatMap(x => x.points.map(p => ({ ...p, name: `${x.sub_site} / ${p.name || p.code}` }))) };
   if (!s || !s.points.length) return `<div class="empty">该地块没有点位</div>`;
-  const CN = { live: `近${d.days}天有告警`, idle: `近${d.days}天无告警`, fault: "有报错", dead: "已停用" };
+  const CN = { live: `近${d.days}天有告警`, idle: `近${d.days}天无告警`, fault: "取流失败", dead: "已停用" };
+  const KIND = { auth: "账号密码", timeout: "取流超时", unreachable: "连不上",
+    stream: "码流异常", other: "待确认" };
+  const faulty = s.points.filter(p => p.state === "fault").length;
   return `<p class="note" style="padding:10px 0;color:var(--ink-3);font-size:12px">
-      共 ${s.points.length} 个点位。<b style="color:var(--red)">有报错</b>是确凿故障；
+      共 ${s.points.length} 个点位${faulty ? `，其中 <b style="color:var(--red)">${faulty} 个取流失败</b>，
+      照「修复建议」那列处理即可` : ""}。
       「无告警」只表示这 ${d.days} 天没出违规，规则是「仅记录违规」，画面干净本来就不产生记录。</p>
-    <table><thead><tr><th>点位</th><th>场景</th><th>状态</th><th>报错</th></tr></thead>
+    <table><thead><tr><th>点位</th><th>场景</th><th>状态</th><th>类型</th><th>修复建议</th></tr></thead>
     <tbody>${s.points.map(p => `<tr>
       <td>${esc(p.name || p.code)}</td><td>${esc(p.scene || "—")}</td>
       <td><span class="tag ${p.state === "fault" ? "lv5" : (p.state === "live" ? "open" : "unknown")}"
         >${CN[p.state]}</span></td>
-      <td><span class="trunc" title="${esc(p.err || "")}">${esc(p.err || "—")}</span></td>
+      <td>${p.err_kind ? `<span class="tag unknown">${esc(KIND[p.err_kind] || p.err_kind)}</span>` : "—"}</td>
+      <td>${p.err ? `<span title="${esc(p.err)}">${esc(p.err)}</span>` : "—"}</td>
       </tr>`).join("")}</tbody></table>`;
 }
 function pager(d) {
