@@ -308,9 +308,8 @@ GRANT_ROLES = [("owner_ids", "地块责任人"), ("manager_ids", "专业经理")
                ("func_head_ids", "职能负责人")]
 
 
-# 责任人、地块主任和项目总按地块全场景授权。
-# 专业经理、职能负责人暂保留原场景范围，待业务明确后调整。
-SITE_WIDE_ROLES = {"owner_ids", "director_ids", "proj_head_ids"}
+# 五个业务责任角色均按管辖地块全场景授权。
+SITE_WIDE_ROLES = {"owner_ids", "manager_ids", "director_ids", "proj_head_ids", "func_head_ids"}
 
 
 def owner_grant_specs(conn) -> dict[str, list[dict]]:

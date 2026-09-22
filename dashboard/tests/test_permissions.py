@@ -33,7 +33,7 @@ def auth_client(conn, monkeypatch):
         client.close()
 
 
-@pytest.mark.parametrize('column', ['owner_ids', 'director_ids', 'proj_head_ids'])
+@pytest.mark.parametrize('column', ['owner_ids', 'manager_ids', 'director_ids', 'proj_head_ids', 'func_head_ids'])
 def test_business_roles_merge_sites_and_exclude_other_sites(conn, seed, dataset, column):
     seed('dash_user', id=7, username='role', open_id='ou_role', role='viewer')
     for sid in (1, 2):
@@ -43,7 +43,8 @@ def test_business_roles_merge_sites_and_exclude_other_sites(conn, seed, dataset,
         for scene in ('环境类', '秩序类'):
             seed('dash_site_owner', source_id=source, site_id=sid, scene=scene,
                  **{column: 'ou_role'})
-    seed('dash_site', id=3, project='C', std_site='C', sub_site='C')
+    # 同项目名称不代表有授权，范围必须来自业务表关联。
+    seed('dash_site', id=3, project='A', std_site='C', sub_site='C')
     seed('dash_record', source_id=3, record_id='private', site_id=3, std_scene='环境类')
     seed('dash_grant', user_id=7, site_id=99, scene='manual', origin='manual')
     with db.transaction(conn):
@@ -76,7 +77,7 @@ def test_shared_owner_source_expands_to_active_sites_only(conn, seed):
     assert {r['site_id'] for r in specs['ou_owner']} == {1, 2}
     assert all(r['scene'] is None for r in specs['ou_owner'])
     for oid in ('ou_manager', 'ou_function'):
-        assert {(r['site_id'], r['scene']) for r in specs[oid]} == {(1, '环境类'), (2, '环境类')}
+        assert {(r['site_id'], r['scene']) for r in specs[oid]} == {(1, None), (2, None)}
     assert 'ou_reviewer' not in specs
     db.execute(conn, 'UPDATE dash_source SET is_active=0')
     assert registry.owner_grant_specs(conn) == {}
