@@ -55,10 +55,11 @@ a{color:var(--cyan)}
 #map.grabbing{cursor:grabbing;transition:none}
 #map:active{cursor:grabbing}
 #map.tilt{transform:perspective(1500px) rotateX(46deg) scale(.94)}
-.district{fill:rgba(20,38,58,.55);stroke:var(--cyan);stroke-width:.7;stroke-opacity:.28}
+.district{fill:rgba(20,38,58,.55);stroke:var(--cyan);stroke-width:.7;stroke-opacity:.28;
+  vector-effect:non-scaling-stroke}
 .district.hot{fill:rgba(30,60,90,.7);stroke-opacity:.6}
 
-.dlabel{fill:#48627e;font-size:11px;pointer-events:none;
+.dlabel{fill:#48627e;font-size:var(--district-font-size,11px);pointer-events:none;
   font-family:"PingFang SC",sans-serif}
 /* 热力点：一个点位一个，按地块中心确定性散布 */
 .hp{pointer-events:none}
@@ -67,9 +68,17 @@ a{color:var(--cyan)}
 .glow{pointer-events:none}
 .sitering{fill:none;stroke-opacity:.45;pointer-events:none;transition:stroke-opacity .12s}
 .sitering.on{stroke-opacity:1;stroke-width:2.2;filter:drop-shadow(0 0 7px currentColor)}
-.sitelbl{fill:var(--ink-2);font-size:10.5px;pointer-events:none;
+.sitelbl{fill:var(--ink-2);font-size:12px;pointer-events:none;
   font-family:"PingFang SC",sans-serif;paint-order:stroke;
   stroke:#060910;stroke-width:3px;stroke-linejoin:round}
+.site-summary text,.site-detail{fill:var(--ink-3);font-size:11px;pointer-events:none}
+.site-heat,.site-detail{display:none}
+.show-heat .site-heat,.show-detail .site-detail{display:block}
+.show-heat .site-summary{display:none}
+.map-status{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);
+  display:flex;flex-direction:column;gap:4px;align-items:center;pointer-events:none;
+  color:var(--ink-3);font-size:11px;white-space:nowrap}
+#map-scale{color:var(--ink-2);font-variant-numeric:tabular-nums}
 
 .mapctl{position:absolute;right:calc(320px + 26px);bottom:22px;display:flex;
   flex-direction:column;gap:6px;z-index:5}

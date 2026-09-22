@@ -34,8 +34,63 @@ function makeProj(geo, W, H, focus) {
 function hash01(str, salt) {
   let h = 2166136261 ^ salt;
   for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+  // 打散相邻编号的相关性，避免点位叠成几条短线。
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  h ^= h >>> 16;
   h = (h >>> 0) / 4294967295;
   return h;
+}
+
+// 按屏幕尺寸避让，缩放只拉开地块之间的距离，不放大文字和点位。
+// 为详情预留同一块空间，跨过详情层级时不会突然挤掉已显示的地块。
+function siteFootprint(s) {
+  const radius = Math.min(38, 12 + Math.sqrt(s.p_total || 0) * 2);
+  const name = Array.from(String(s.sub_site || ""));
+  const label = name.length > 18 ? name.slice(0, 17).join("") + "…" : name.join("");
+  const detail = `报错 ${s.p_fault || 0} · 待处理 ${s.order_pending || 0}`;
+  const width = Math.max(radius * 2 + 12, Array.from(label).length * 12 + 16,
+    detail.length * 8 + 16);
+  return { radius, width, top: radius + 8, bottom: radius + 40, detail, label };
+}
+
+function layoutSites(sites, positions, view, bounds, focusedId = null) {
+  const boxes = [], visible = [];
+  const ordered = [...sites].sort((a, b) =>
+    Number(b.site_id === focusedId) - Number(a.site_id === focusedId) ||
+    (b.records || 0) - (a.records || 0) ||
+    (b.p_total || 0) - (a.p_total || 0) || a.site_id - b.site_id);
+  for (const site of ordered) {
+    const p = positions.get(site.site_id);
+    if (!p) continue;
+    const x = p[0] * view.k + view.x, y = p[1] * view.k + view.y;
+    const f = siteFootprint(site);
+    const box = [x - f.width / 2, y - f.top, x + f.width / 2, y + f.bottom];
+    if (box[0] < bounds.left || box[1] < bounds.top ||
+        box[2] > bounds.right || box[3] > bounds.bottom) continue;
+    if (boxes.some(b => !(box[2] + 8 < b[0] || box[0] - 8 > b[2] ||
+        box[3] + 8 < b[1] || box[1] - 8 > b[3]))) continue;
+    boxes.push(box);
+    visible.push({ site, x, y, box });
+  }
+  return visible;
+}
+
+function mapBounds() {
+  const st = $("#stage"), W = st.clientWidth, H = st.clientHeight;
+  const stage = st.getBoundingClientRect();
+  const header = $(".topbar").getBoundingClientRect();
+  const bounds = { left: 12, top: Math.max(12, header.bottom - stage.top + 12),
+    right: W - 12, bottom: H - 64 };
+  // 桌面地图信息只放在两侧面板之间，手机面板在下方时避开其顶部。
+  for (const selector of ["#panel-left", "#panel-right"]) {
+    const el = $(selector), r = el.getBoundingClientRect();
+    if (!r.width || !r.height || r.top >= stage.bottom || r.bottom <= stage.top) continue;
+    if (r.width > W * .6) bounds.bottom = Math.min(bounds.bottom, r.top - stage.top - 12);
+    else if (selector === "#panel-left") bounds.left = Math.max(bounds.left, r.right - stage.left + 12);
+    else bounds.right = Math.min(bounds.right, r.left - stage.left - 12);
+  }
+  return bounds;
 }
 
 function drawMap() {
@@ -51,7 +106,6 @@ function drawMap() {
   // 聚成 7 簇，最大一簇 11 个，俊发城紫薇苑 N5A/N4B 坐标完全相同。
   // 不散开的话命中圈互相覆盖，33/37 个地块点不到。
   // 这里把重叠的按圆周摊开，位置不再是真实坐标，但本来也只精确到楼盘。
-  const spreadOf = s => 9 + Math.sqrt(s.p_total || 0) * 3.4;
   const pos = new Map();
   placed.forEach(s => pos.set(s.site_id, proj.to(s.lng, s.lat)));
   (function separate() {
@@ -70,7 +124,7 @@ function drawMap() {
     groups.forEach(g => {
       if (g.length < 2) return;
       // 大的放中间，小的绕一圈，半径按成员数长，保证彼此不重叠
-      g.sort((x, y) => (y.p_total || 0) - (x.p_total || 0));
+      g.sort((x, y) => (y.p_total || 0) - (x.p_total || 0) || x.site_id - y.site_id);
       const [cx, cy] = pos.get(g[0].site_id);
       const ring = g.slice(1);
       const R = 22 + ring.length * 6.5;
@@ -101,77 +155,38 @@ function drawMap() {
       >${esc(f.properties.name.replace(/(彝族|苗族|回族|自治县|自治州)/g, ""))}</text>`;
   }).join("");
 
-  // 热力点：一个点位一格。颜色按四态，散布半径随点位数增长。
   const COLOR = { live: "#f5a623", idle: "#8fa5c0", fault: "#ff5f6d", dead: "#44586f" };
-  let heat = "", rings = "", names = "";
-  // 标签避让：主城区十几个地块挤在一起，全标出来会叠成一团谁也看不清。
-  // 按业务量从高到低放，撞上已放的就跳过——重要的地块优先拿到名字，
-  // 被跳过的悬停仍能看到。
-  const boxes = [];
-  const placeLabel = (x, y, text) => {
-    const w = text.length * 10.5, h = 13;
-    const box = [x - w / 2, y - h, x + w / 2, y];
-    if (boxes.some(b => !(box[2] < b[0] || box[0] > b[2] || box[3] < b[1] || box[1] > b[3])))
-      return false;
-    boxes.push(box);
-    return true;
-  };
-  const ordered = [...placed].sort((a, b) =>
-    (b.records || 0) - (a.records || 0) || (b.p_total || 0) - (a.p_total || 0));
-  placed.forEach(s => {
-    const [cx, cy] = pos.get(s.site_id);
-    const total = s.p_total || 0;
-    const spread = spreadOf(s);
+  const markers = placed.map(s => {
+    const f = siteFootprint(s), spread = f.radius - 6;
     const buckets = [["fault", s.p_fault], ["live", s.p_live], ["idle", s.p_idle], ["dead", s.p_dead]];
-    let i = 0;
+    let heat = "", i = 0;
     buckets.forEach(([kind, cnt]) => {
       for (let j = 0; j < (cnt || 0); j++, i++) {
-        const a = hash01(s.sub_site + i, 7) * Math.PI * 2;
-        const rr = Math.sqrt(hash01(s.sub_site + i, 13)) * spread;
-        const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr * .72;
-        heat += `<circle class="hp" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.9"
+        const a = hash01(String(s.site_id) + ":" + i, 7) * Math.PI * 2;
+        const rr = Math.sqrt(hash01(String(s.site_id) + ":" + i, 13)) * spread;
+        heat += `<circle class="hp" cx="${(Math.cos(a) * rr).toFixed(1)}"
+          cy="${(Math.sin(a) * rr * .72).toFixed(1)}" r="1.7"
           fill="${COLOR[kind]}" fill-opacity="${kind === "dead" ? .45 : .9}"/>`;
       }
     });
-    const bad = (s.p_fault || 0) > 0;
-    const hot = (s.order_pending || 0);
-    const col = bad ? COLOR.fault : (hot > 0 ? COLOR.live : COLOR.idle);
-    rings += `<circle class="sitering" data-ring="${s.site_id}" cx="${cx.toFixed(1)}"
-      cy="${cy.toFixed(1)}" r="${(spread + 6).toFixed(1)}" stroke="${col}" stroke-width="1.1"/>`;
-  });
-
-  // 标签单独一轮，按重要性排序后做避让
-  ordered.forEach(s => {
-    const [cx, cy] = pos.get(s.site_id);
-    const spread = spreadOf(s);
-    const ly = cy + spread + 15;
-    if (!placeLabel(cx, ly, s.sub_site)) return;
-    names += `<text class="sitelbl" x="${cx.toFixed(0)}" y="${ly.toFixed(0)}"
-      text-anchor="middle">${esc(s.sub_site)}</text>`;
-  });
-
-  const cells = voronoiCells([...pos].map(([id, p]) => [id, p[0], p[1]]), W, H);
-  let hits = "";
-  cells.forEach((poly, id) => {
-    hits += `<polygon class="sitehit" data-site="${id}" points="${
-      poly.map(p => p.map(v => v.toFixed(1)).join(",")).join(" ")}"/>`;
-  });
-
-  svg.innerHTML = `
-    <defs>
-      <filter id="g" x="-60%" y="-60%" width="220%" height="220%">
-        <feGaussianBlur stdDeviation="3.4" result="b"/>
-        <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
-      </filter>
-    </defs>
-    <g id="cam">
-      <g class="districts">${districts}</g>
-      <g class="labels">${labels}</g>
-      <g class="rings">${rings}</g>
-      <g class="heat" filter="url(#g)">${heat}</g>
-      <g class="names">${names}</g>
-      <g class="hits">${hits}</g>
+    const col = s.p_fault ? COLOR.fault : (s.order_pending ? COLOR.live : COLOR.idle);
+    return `<g class="site-marker" data-marker="${s.site_id}" style="display:none">
+      <circle class="sitering" data-ring="${s.site_id}" r="${f.radius}" stroke="${col}"/>
+      <g class="site-summary"><circle r="5" fill="${col}" cy="-7"/>
+        <text y="13" text-anchor="middle">${num(s.p_total)} 点</text></g>
+      <g class="site-heat">${heat}</g>
+      <text class="sitelbl" y="${f.radius + 17}" text-anchor="middle">${esc(f.label)}</text>
+      <text class="site-detail" y="${f.radius + 33}" text-anchor="middle">${esc(f.detail)}</text>
+      <rect class="sitehit" data-site="${s.site_id}" x="${-f.width / 2}" y="${-f.top}"
+        width="${f.width}" height="${f.top + f.bottom}" rx="8"/>
     </g>`;
+  }).join("");
+
+  svg.innerHTML = `<g id="cam">
+      <g class="districts">${districts}</g><g class="labels">${labels}</g>
+    </g><g id="site-markers">${markers}</g>`;
+  state.mapNodes = new Map([...svg.querySelectorAll("[data-marker]")]
+    .map(el => [+el.dataset.marker, el]));
   applyView();
   bindMapEvents();
 }
@@ -179,9 +194,24 @@ function drawMap() {
 function applyView() {
   const g = $("#cam");
   if (!g) return;
-  const v = state.view;
+  const v = state.view, svg = $("#map");
   g.setAttribute("transform", `translate(${v.x},${v.y}) scale(${v.k})`);
-  $("#map").classList.toggle("tilt", state.tilt);
+  svg.style.setProperty("--district-font-size", `${11 / v.k}px`);
+  svg.classList.toggle("tilt", state.tilt);
+  svg.classList.toggle("show-heat", v.k >= 1.6);
+  svg.classList.toggle("show-detail", v.k >= 2.4);
+  const sites = state.data.sites.filter(s => state.pos.has(s.site_id));
+  const visible = layoutSites(sites, state.pos, v, mapBounds(), state.focusedSite);
+  const shown = new Map(visible.map(item => [item.site.site_id, item]));
+  state.mapNodes.forEach((node, id) => {
+    const item = shown.get(id);
+    node.style.display = item ? "" : "none";
+    if (item) node.setAttribute("transform", `translate(${item.x},${item.y})`);
+  });
+  $("#map-scale").textContent = `${Math.round(v.k * 100)}% · 当前显示 ${visible.length} 个地块`;
+  $("#zin").disabled = v.k >= 16;
+  $("#zout").disabled = v.k <= .5;
+  $("#tip").hidden = true;
 }
 
 function highlight(id) {
@@ -189,47 +219,6 @@ function highlight(id) {
     r.classList.toggle("on", +r.dataset.ring === id));
   document.querySelectorAll(".srow").forEach(r =>
     r.classList.toggle("on", +r.dataset.site === id));
-}
-
-/* 命中区域用 Voronoi 划分。
-
-   画圆做命中区在密集簇里必然互相覆盖——实测 37 个地块有 33 个的圆
-   盖住了邻居中心，点上去永远是同一个；把圆缩到不重叠又只剩 11px，
-   小得点不中。
-
-   反过来按光标找最近中心也不行：地图带 CSS perspective 3D 变换，
-   getScreenCTM() 拿不到这层变换，屏幕坐标反算回去是错的（实测 13/37）。
-
-   Voronoi 同时解决两个问题：图上每一点都归属唯一地块，区域尽可能大，
-   而且是真实 DOM 元素，3D 变换下的命中判定交给浏览器，不用自己算。 */
-function voronoiCells(pts, W, H) {
-  const cells = new Map();
-  pts.forEach(([id, px, py]) => {
-    // 从整张图开始，被每个邻居的中垂线切一刀，剩下的就是这个点的领域
-    let poly = [[0, 0], [W, 0], [W, H], [0, H]];
-    pts.forEach(([oid, ox, oy]) => {
-      if (oid === id || !poly.length) return;
-      const mx = (px + ox) / 2, my = (py + oy) / 2;
-      const nx = ox - px, ny = oy - py;          // 指向邻居的法向
-      const keep = p => (p[0] - mx) * nx + (p[1] - my) * ny <= 0;
-      const cut = (a, b) => {
-        const da = (a[0] - mx) * nx + (a[1] - my) * ny;
-        const db = (b[0] - mx) * nx + (b[1] - my) * ny;
-        const t = da / (da - db);
-        return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-      };
-      const out = [];
-      for (let i = 0; i < poly.length; i++) {
-        const a = poly[i], b = poly[(i + 1) % poly.length];
-        const ka = keep(a), kb = keep(b);
-        if (ka) out.push(a);
-        if (ka !== kb) out.push(cut(a, b));
-      }
-      poly = out;
-    });
-    if (poly.length > 2) cells.set(id, poly);
-  });
-  return cells;
 }
 
 function bindMapEvents() {
@@ -252,10 +241,11 @@ function bindMapEvents() {
 function focusSite(id, k = 3) {
   const p = state.pos && state.pos.get(id);
   if (!p) return;
-  const st = $("#stage");
+  const b = mapBounds();
+  state.focusedSite = id;
   state.view.k = k;
-  state.view.x = st.clientWidth / 2 - p[0] * k;
-  state.view.y = st.clientHeight / 2 - p[1] * k;
+  state.view.x = (b.left + b.right) / 2 - p[0] * k;
+  state.view.y = (b.top + b.bottom) / 2 - p[1] * k;
   applyView();
   highlight(id);
 }
@@ -282,20 +272,37 @@ function showTip(e, s) {
 }
 
 /* 拖拽与缩放 */
+function mapPoint(clientX, clientY) {
+  const rect = $("#stage").getBoundingClientRect();
+  const style = getComputedStyle($("#map"));
+  const [ox, oy] = style.transformOrigin.split(" ").map(parseFloat);
+  const m = new DOMMatrix(style.transform === "none" ? undefined : style.transform);
+  const sx = clientX - rect.left - ox, sy = clientY - rect.top - oy;
+  // 将 CSS 透视后的屏幕点还原到 SVG 平面，避免倾斜模式滚轮缩放偏移。
+  const a = m.m11 - sx * m.m14, b = m.m21 - sx * m.m24;
+  const c = sx * m.m44 - m.m41, d = m.m12 - sy * m.m14;
+  const e = m.m22 - sy * m.m24, f = sy * m.m44 - m.m42;
+  const det = a * e - b * d;
+  return [(c * e - b * f) / det + ox, (a * f - c * d) / det + oy];
+}
+
 function initMapControls() {
   const svg = $("#map");
   let dragging = false, sx = 0, sy = 0, ox = 0, oy = 0;
   svg.addEventListener("mousedown", e => {
-    dragging = true; sx = e.clientX; sy = e.clientY;
+    if (e.button !== 0) return;
+    dragging = true;
+    [sx, sy] = mapPoint(e.clientX, e.clientY);
     svg.dataset.dragged = "0";
     ox = state.view.x; oy = state.view.y;
     svg.classList.add("grabbing");
   });
   addEventListener("mousemove", e => {
     if (!dragging) return;
-    if (Math.hypot(e.clientX - sx, e.clientY - sy) > 4) svg.dataset.dragged = "1";
-    state.view.x = ox + (e.clientX - sx);
-    state.view.y = oy + (e.clientY - sy);
+    const [px, py] = mapPoint(e.clientX, e.clientY);
+    if (Math.hypot(px - sx, py - sy) > 4) svg.dataset.dragged = "1";
+    state.view.x = ox + (px - sx);
+    state.view.y = oy + (py - sy);
     applyView();
   });
   addEventListener("mouseup", () => { dragging = false; svg.classList.remove("grabbing"); });
@@ -303,9 +310,14 @@ function initMapControls() {
     e.preventDefault();
     zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.16 : 1 / 1.16);
   }, { passive: false });
-  $("#zin").addEventListener("click", () => zoomAt(innerWidth / 2, innerHeight / 2, 1.25));
-  $("#zout").addEventListener("click", () => zoomAt(innerWidth / 2, innerHeight / 2, .8));
+  const zoomCenter = factor => {
+    const b = mapBounds(), r = $("#stage").getBoundingClientRect();
+    zoomAt(r.left + (b.left + b.right) / 2, r.top + (b.top + b.bottom) / 2, factor);
+  };
+  $("#zin").addEventListener("click", () => zoomCenter(1.25));
+  $("#zout").addEventListener("click", () => zoomCenter(.8));
   $("#zreset").addEventListener("click", () => {
+    state.focusedSite = null;
     state.view = { k: 1, x: 0, y: 0 }; applyView();
   });
   $("#tilt").addEventListener("click", () => {
@@ -316,9 +328,8 @@ function initMapControls() {
 }
 
 function zoomAt(px, py, f) {
-  const v = state.view, nk = Math.min(8, Math.max(.5, v.k * f));
-  const r = $("#map").getBoundingClientRect();
-  const mx = px - r.left, my = py - r.top;
+  const v = state.view, nk = Math.min(16, Math.max(.5, v.k * f));
+  const [mx, my] = mapPoint(px, py);
   v.x = mx - (mx - v.x) * (nk / v.k);
   v.y = my - (my - v.y) * (nk / v.k);
   v.k = nk;

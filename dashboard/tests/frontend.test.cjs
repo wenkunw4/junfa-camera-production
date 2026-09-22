@@ -122,3 +122,34 @@ test('single-day trend has visible markers', () => {
   const h=setup();
   assert.match(h.run('lineChart([{d:"2026-09-21",n:3}],[{key:"n",label:"巡检",color:"red"}])'),/<circle/);
 });
+
+test('map progressively reveals crowded sites when zooming and hides them again when zooming out', () => {
+  const h=setup();
+  h.run(`testSites=Array.from({length:5},(_,i)=>({site_id:i+1,sub_site:'地块'+i,p_total:16,records:10-i}));
+    testPositions=new Map(testSites.map((s,i)=>[s.site_id,[300+i*35,300]]));
+    testBounds={left:0,top:0,right:2400,bottom:900};`);
+  const visibleAt = k => Array.from(h.run(`layoutSites(testSites,testPositions,{k:${k},x:0,y:${300-300*k}},testBounds)`),r=>r.site.site_id);
+  const small=visibleAt(.5), medium=visibleAt(1), large=visibleAt(4);
+  assert.ok(small.length<medium.length);
+  assert.ok(medium.length<large.length);
+  assert.equal(large.length,5);
+  assert.deepEqual(visibleAt(.5),small);
+});
+
+test('map omits offscreen sites and re-evaluates collisions after panning', () => {
+  const h=setup();
+  h.run(`testSites=[{site_id:1,sub_site:'A',records:20},{site_id:2,sub_site:'B',records:10}];
+    testPositions=new Map([[1,[100,150]],[2,[180,150]]]);
+    testBounds={left:0,top:0,right:400,bottom:300};`);
+  assert.deepEqual(Array.from(h.run('layoutSites(testSites,testPositions,{k:1,x:0,y:0},testBounds)'),r=>r.site.site_id),[1]);
+  assert.deepEqual(Array.from(h.run('layoutSites(testSites,testPositions,{k:1,x:-100,y:0},testBounds)'),r=>r.site.site_id),[2]);
+});
+
+test('locating a crowded low-volume site gives it priority without mutating data', () => {
+  const h=setup();
+  h.run(`testSites=[{site_id:1,sub_site:'A',records:100},{site_id:2,sub_site:'B',records:1}];
+    testPositions=new Map([[1,[200,150]],[2,[220,150]]]);
+    testBounds={left:0,top:0,right:500,bottom:400};`);
+  assert.deepEqual(Array.from(h.run('layoutSites(testSites,testPositions,{k:1,x:0,y:0},testBounds,2)'),r=>r.site.site_id),[2]);
+  assert.deepEqual(Array.from(h.run('testSites'),r=>r.site_id),[1,2]);
+});

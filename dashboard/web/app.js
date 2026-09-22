@@ -23,7 +23,7 @@ const FOLD_AT = 8;
 const state = {
   user: null, options: null, data: null, geo: null, proj: null,
   filters: { from: "", to: "", project: "", site_id: "", scene: "" },
-  view: { k: 1, x: 0, y: 0 }, tilt: true,
+  view: { k: 1, x: 0, y: 0 }, tilt: false,
   drawer: null, dtab: "records", page: 1, timer: null, listOpen: false, freshTimer: null,
   loadSeq: 0, drawerSeq: 0, loadAbort: null, drawerAbort: null,
   detail: {}, dataError: false, siteSearch: "", siteSort: "records",
@@ -95,7 +95,7 @@ function renderPanels() {
       <h3>地块总览</h3>
       <p class="note">${d.sites.length} 个已上线地块（版本发布表里有上报记录）。
         右侧数字为 巡检/工单/工单完成，点一行看明细。
-        同一楼盘的子地块共用一个坐标，图上已自动摊开，点 ◎ 可定位。点位为位置示意；红色报错、橙色近 ${d.days} 天有告警、浅灰无告警、深灰停用；无告警不代表设备健康。</p>
+        地块随缩放逐步显示，放不下的暂时隐藏，点 ◎ 可定位。共用坐标的子地块已摊开，点位为位置示意；红色报错、橙色近 ${d.days} 天有告警、浅灰无告警、深灰停用；无告警不代表设备健康。</p>
       <form id="site-search" class="filters" style="margin-bottom:10px">
         <input name="q" aria-label="搜索地块" placeholder="搜索项目、地块" value="${esc(state.siteSearch)}" style="width:100%">
         <select name="sort" aria-label="地块排序">${[["records","巡检量排序"],["p_fault","报错点位排序"],["order_pending","待处理工单排序"]]
