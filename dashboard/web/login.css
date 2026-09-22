@@ -7,8 +7,9 @@
 .login-wrap::after{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;
   background:linear-gradient(90deg,rgba(2,10,18,.05) 20%,rgba(1,10,19,.12) 55%,rgba(1,9,16,.3)),linear-gradient(0deg,rgba(2,10,18,.58),transparent 24%)}
 .login-header{display:flex;justify-content:space-between;align-items:center;gap:30px;flex-shrink:0}
-.login-brand{width:min(560px,58vw);max-width:100%;flex-shrink:0;background:#fff;line-height:0}
-.login-brand img{display:block;width:100%;height:auto;object-fit:contain}
+.login-brand{width:min(560px,58vw);max-width:100%;flex-shrink:0;line-height:0}
+.login-logo-filters{position:absolute;pointer-events:none;overflow:hidden}
+.login-brand img{display:block;width:100%;height:auto;object-fit:contain;filter:url("#junfa-on-dark")}
 .login-motto{display:flex;align-items:center;gap:22px;margin:0;color:#b5c6d4;font-size:14px;letter-spacing:7px;white-space:nowrap}
 .login-motto i{width:32px;height:1px;background:#a6b9ca}
 .login-main{flex:1;display:flex;justify-content:center;align-items:center;padding:42px 0 32px;min-height:min-content}

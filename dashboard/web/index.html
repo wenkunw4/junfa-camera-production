@@ -4,12 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AI 巡检业务看板</title>
-<link rel="stylesheet" href="app.css?v=20260922-login2">
-<link rel="stylesheet" href="login.css?v=20260922-login2">
+<link rel="stylesheet" href="app.css?v=20260922-login3">
+<link rel="stylesheet" href="login.css?v=20260922-login3">
 <link rel="preload" as="image" href="assets/login/community.webp">
 </head>
 <body>
 <div id="login" class="login-wrap">
+  <!-- 原图仅作网页颜色映射：分别提取红色与深色字形覆盖率，保留抗锯齿和原版轮廓。 -->
+  <svg class="login-logo-filters" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs><filter id="junfa-on-dark" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  1.527817404 -1.455064194 0 0 -0.072753210" result="red-mask"/>
+      <feFlood flood-color="#c8161d"/><feComposite in2="red-mask" operator="in" result="red-mark"/>
+      <feColorMatrix in="SourceGraphic" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  -1.541045260 0.363766049 0 0 1.177279212" result="text-mask"/>
+      <feFlood flood-color="#fff"/><feComposite in2="text-mask" operator="in" result="white-text"/>
+      <feMerge result="recolored"><feMergeNode in="red-mark"/><feMergeNode in="white-text"/></feMerge>
+      <feComposite in="recolored" in2="SourceAlpha" operator="in"/>
+    </filter></defs>
+  </svg>
   <header class="login-header">
     <div class="login-brand">
       <img src="assets/login/junfa-logo.png" width="2048" height="358" alt="俊发物业 · 全心全意全为您" decoding="async" fetchpriority="high">
