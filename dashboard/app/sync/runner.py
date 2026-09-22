@@ -79,11 +79,15 @@ def main(argv: list[str] | None = None) -> int:
                     stats["detail"] = {
                         "sites": registry.sync_sites_and_sources(conn, fs, cfg),
                         "points": registry.sync_points(conn, fs, cfg),
+                        # 场景映射要在点位之后：缺口检查依赖 dash_point 的数据
+                        "scenes": registry.sync_scene_map(conn, fs, cfg),
                         "geo": registry.sync_geo(conn, fs, cfg),
                         "onboarding": registry.sync_onboarding(conn, fs, cfg),
                         "owners": registry.sync_owners(conn, fs, cfg),
                         "grants": registry.rebuild_owner_grants(conn),
                         "whitelist": registry.apply_whitelist(conn),
+                        # 映射规则可能变了（场景自增），把历史行的归类追平
+                        "reclassify": registry.reclassify(conn),
                     }
             elif args.mode == "reconcile":
                 stats = rec_sync.reconcile(conn, fs, cfg)

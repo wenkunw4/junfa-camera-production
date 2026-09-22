@@ -446,3 +446,108 @@ def sync_geo(conn, fs: Feishu, cfg) -> dict[str, Any]:
              len(geo), hit, len(miss))
     return {"source_names": len(geo), "matched": hit, "unmatched": len(miss),
             "unmatched_names": miss[:20]}
+
+
+def sync_scene_map(conn, fs: Feishu, cfg) -> dict[str, Any]:
+    """场景枚举从飞书单选字段自动同步。
+
+    权威来源是巡检点位表「摄像头场景分类」的单选选项——飞书单选写入不存在
+    的值会自动建选项，所以这个列表就是现实中在用的全集。巡检规则表的
+    「摄像头位置分类」选项与它一致，互为印证。
+
+    场景会增加：2026-09 商业地块接入时多了「商场外围车占道」「商场违停电动车」，
+    硬编码四类就会把它们判成 unknown，场景分布里凭空出现一条 unknown。
+
+    只增不删。选项从飞书删掉时，历史记录里那个值还在；删掉映射会让
+    那批历史记录变成 unknown，比留着一条用不上的规则糟得多。
+    """
+    d = fs.call("GET", f"/bitable/v1/apps/{cfg.feishu.main_app_token}"
+                       f"/tables/{cfg.feishu.table_points}/fields",
+                params={"page_size": 200})
+    opts: list[str] = []
+    for f in d.get("items", []):
+        if f["field_name"] == "摄像头场景分类":
+            opts = [o["name"] for o in (f.get("property") or {}).get("options", [])
+                    if o.get("name")]
+            break
+    if not opts:
+        log.warning("没读到「摄像头场景分类」的选项，场景映射保持不动")
+        return {"options": 0, "added": 0}
+
+    known = {r["pattern"] for r in db.query(
+        conn, "SELECT pattern FROM dash_status_map WHERE field='scene'")}
+    new = [o for o in opts if o not in known]
+    if new:
+        db.upsert(conn, "dash_status_map",
+                  [{"field": "scene", "match_type": "exact", "pattern": o,
+                    "std_value": o, "priority": 10,
+                    "note": "自动同步于点位表单选选项"} for o in new],
+                  update_cols=["std_value", "note"])
+        log.info("场景映射新增 %s 个：%s", len(new), "、".join(new))
+
+    # 责任人配置缺口：新场景在业务表的责任人表里没有对应行，
+    # 那个场景的告警就找不到接收人，升级机制也起不来。
+    # 只看已上线且有业务表的地块。没上线的地块本来就还没配责任人，
+    # 混进来会把真正要处理的缺口淹掉——实测不加这层过滤是 49 个，
+    # 其中大部分是盛唐城 D1/E1 这类还没接入的。
+    gaps = db.query(conn, """
+        SELECT s.sub_site, p.scene, COUNT(*) AS points
+          FROM dash_point p JOIN dash_site s ON s.id = p.site_id
+         WHERE p.scene IS NOT NULL AND p.scene <> ''
+           AND p.is_active = 1
+           AND s.reported_at IS NOT NULL
+           AND s.id IN (SELECT site_id FROM dash_source_site)
+           AND NOT EXISTS (SELECT 1 FROM dash_site_owner o
+                            WHERE o.site_id = p.site_id AND o.scene = p.scene)
+         GROUP BY s.sub_site, p.scene ORDER BY points DESC
+    """)
+    if gaps:
+        log.warning("责任人配置缺 %s 个「地块×场景」组合，这些场景的告警没有接收人：%s",
+                    len(gaps),
+                    "；".join(f"{g['sub_site']}/{g['scene']}({g['points']}点位)"
+                              for g in gaps[:5]))
+    return {"options": len(opts), "added": len(new),
+            "owner_gaps": [{"site": g["sub_site"], "scene": g["scene"],
+                            "points": g["points"]} for g in gaps]}
+
+
+# 归类列与它们的原始值列、映射字段名
+RECLASS = [
+    ("dash_record", "scene", "std_scene", "scene"),
+    ("dash_record", "ai_verdict", "std_ai_verdict", "ai_verdict"),
+    ("dash_record", "review_verdict", "std_review", "review"),
+    ("dash_record", "raw_status", "std_status", "status"),
+    ("dash_order", "raw_status", "std_status", "order_status"),
+]
+
+
+def reclassify(conn) -> dict[str, int]:
+    """按当前映射规则重算历史行的归类结果。
+
+    归类结果是写死在行里的，映射规则变了不会自动追溯。场景新增时
+    ——「商场外围车占道」那次——规则加上了，但已入库的 6 行还是 unknown，
+    场景分布里凭空挂着一条 unknown。每轮同步跑一次，几百毫秒的事，
+    省掉「改了规则记得手工刷一遍」这条没人会记住的约定。
+
+    只改归类列，不碰原始值。原始值是飞书那边的事实，任何时候都不该改。
+    """
+    from ..mapping import Mapper
+    m = Mapper.load(conn)
+    out: dict[str, int] = {}
+    for table, raw_col, std_col, field in RECLASS:
+        rows = db.query(conn, f"SELECT id, {raw_col} AS r, {std_col} AS s "
+                              f"FROM {table} WHERE {raw_col} IS NOT NULL")
+        bad = []
+        for x in rows:
+            want = m.map(field, x["r"], default="unknown")
+            if want != x["s"]:
+                bad.append((want, x["id"]))
+        if bad:
+            for i in range(0, len(bad), 500):
+                db.executemany(conn, f"UPDATE {table} SET {std_col}=%s WHERE id=%s",
+                               bad[i:i + 500])
+            out[f"{table}.{std_col}"] = len(bad)
+            log.info("重算归类 %s.%s：%s 行", table, std_col, len(bad))
+    # 重算过程中遇到的未知值也记下来，和同步时一个口径
+    m.flush_unknowns(conn)
+    return out
