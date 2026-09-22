@@ -1,5 +1,11 @@
 "use strict";
 
+// 仅裁减底图行政区图层，不改变业务数据、筛选项和用户权限。
+const HIDDEN_DISTRICTS = new Set([530113, 530115, 530125, 530126, 530128, 530129]);
+function mapGeography(geo) {
+  return { ...geo, features: geo.features.filter(f => !HIDDEN_DISTRICTS.has(Number(f.properties.adcode))) };
+}
+
 /* ── 投影 ──
    等距圆柱。昆明跨度约 1.5°×2.2°，用墨卡托和等距的差别肉眼看不出，
    不值得为此引投影库。按有数据的地块取景而不是整个昆明——
@@ -43,12 +49,13 @@ function hash01(str, salt) {
 }
 
 // 按屏幕尺寸避让，缩放只拉开地块之间的距离，不放大文字和点位。
-// 为详情预留同一块空间，跨过详情层级时不会突然挤掉已显示的地块。
+// 地块下方始终展示配置有效/无效数量，报错点位仍属于有效配置。
 function siteFootprint(s) {
   const radius = Math.min(38, 12 + Math.sqrt(s.p_total || 0) * 2);
   const name = Array.from(String(s.sub_site || ""));
   const label = name.length > 18 ? name.slice(0, 17).join("") + "…" : name.join("");
-  const detail = `报错 ${s.p_fault || 0} · 待处理 ${s.order_pending || 0}`;
+  const invalid = s.p_dead || 0, valid = Math.max(0, (s.p_total || 0) - invalid);
+  const detail = `有效点位 ${num(valid)} · 无效点位 ${num(invalid)}`;
   const width = Math.max(radius * 2 + 12, Array.from(label).length * 12 + 16,
     detail.length * 8 + 16);
   return { radius, width, top: radius + 8, bottom: radius + 40, detail, label };
@@ -93,11 +100,45 @@ function mapBounds() {
   return bounds;
 }
 
+function placeDistrictLabels(view, bounds, siteBoxes) {
+  const occupied = [...siteBoxes];
+  for (const district of state.districtLabels) {
+    const { path, label, box, anchor } = district;
+    const width = label.textContent.trim().length * 16 + 12, half = width / 2;
+    const left = Math.max(bounds.left + half, box.x * view.k + view.x + half);
+    const right = Math.min(bounds.right - half, (box.x + box.width) * view.k + view.x - half);
+    const top = Math.max(bounds.top + 14, box.y * view.k + view.y + 14);
+    const bottom = Math.min(bounds.bottom - 14, (box.y + box.height) * view.k + view.y - 14);
+    label.style.display = "none";
+    if (left > right || top > bottom) continue;
+    const candidates = [];
+    for (let y = 0; y < 7; y++) for (let x = 0; x < 7; x++) {
+      candidates.push([left + (right - left) * x / 6, top + (bottom - top) * y / 6]);
+    }
+    const cx = (left + right) / 2, cy = (top + bottom) / 2;
+    candidates.sort((a, b) => Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy));
+    candidates.unshift([anchor[0] * view.k + view.x, anchor[1] * view.k + view.y]);
+    for (const [x, y] of candidates) {
+      if (x < left || x > right || y < top || y > bottom) continue;
+      const rect = [x - half, y - 14, x + half, y + 14];
+      if (occupied.some(b => !(rect[2] + 8 < b[0] || rect[0] - 8 > b[2] ||
+          rect[3] + 8 < b[1] || rect[1] - 8 > b[3]))) continue;
+      // 中心和四角都在行政区内，避免凹形边界或飞地将区名放进邻区。
+      if (![[x, y], [rect[0], rect[1]], [rect[2], rect[1]], [rect[0], rect[3]], [rect[2], rect[3]]]
+        .every(([px, py]) => path.isPointInFill(new DOMPoint((px - view.x) / view.k, (py - view.y) / view.k)))) continue;
+      label.setAttribute("x", x); label.setAttribute("y", y);
+      label.style.display = "";
+      occupied.push(rect);
+      break;
+    }
+  }
+}
+
 function drawMap() {
   const svg = $("#map"), st = $("#stage");
   const W = st.clientWidth, H = st.clientHeight;
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  const d = state.data, geo = state.geo;
+  const d = state.data, geo = mapGeography(state.geo);
   const placed = d.sites.filter(s => s.lng && s.lat);
   const proj = makeProj(geo, W, H, placed);
   state.proj = proj;
@@ -140,7 +181,7 @@ function drawMap() {
   const districts = geo.features.map(f => {
     const polys = f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates;
     const path = polys.map(p => p.map(r => "M" + ring(r) + "Z").join("")).join("");
-    return `<path class="district" d="${path}"><title>${esc(f.properties.name)}</title></path>`;
+    return `<path class="district" data-district="${f.properties.adcode}" d="${path}"><title>${esc(f.properties.name)}</title></path>`;
   }).join("");
 
   const labels = geo.features.map(f => {
@@ -151,7 +192,7 @@ function drawMap() {
     let sx = 0, sy = 0;
     best.forEach(([a, b]) => { sx += a; sy += b; });
     const [x, y] = proj.to(sx / best.length, sy / best.length);
-    return `<text class="dlabel" x="${x.toFixed(0)}" y="${y.toFixed(0)}" text-anchor="middle"
+    return `<text class="dlabel" data-district="${f.properties.adcode}" x="${x.toFixed(0)}" y="${y.toFixed(0)}" text-anchor="middle"
       >${esc(f.properties.name.replace(/(彝族|苗族|回族|自治县|自治州)/g, ""))}</text>`;
   }).join("");
 
@@ -172,8 +213,7 @@ function drawMap() {
     const col = s.p_fault ? COLOR.fault : (s.order_pending ? COLOR.live : COLOR.idle);
     return `<g class="site-marker" data-marker="${s.site_id}" style="display:none">
       <circle class="sitering" data-ring="${s.site_id}" r="${f.radius}" stroke="${col}"/>
-      <g class="site-summary"><circle r="5" fill="${col}" cy="-7"/>
-        <text y="13" text-anchor="middle">${num(s.p_total)} 点</text></g>
+      <g class="site-summary"><circle r="5" fill="${col}"/></g>
       <g class="site-heat">${heat}</g>
       <text class="sitelbl" y="${f.radius + 17}" text-anchor="middle">${esc(f.label)}</text>
       <text class="site-detail" y="${f.radius + 33}" text-anchor="middle">${esc(f.detail)}</text>
@@ -183,8 +223,12 @@ function drawMap() {
   }).join("");
 
   svg.innerHTML = `<g id="cam">
-      <g class="districts">${districts}</g><g class="labels">${labels}</g>
-    </g><g id="site-markers">${markers}</g>`;
+      <g class="districts">${districts}</g>
+    </g><g class="labels">${labels}</g><g id="site-markers">${markers}</g>`;
+  state.districtLabels = [...svg.querySelectorAll(".district")].map(path => {
+    const label = svg.querySelector(`.dlabel[data-district="${path.dataset.district}"]`);
+    return { path, label, box: path.getBBox(), anchor: [+label.getAttribute("x"), +label.getAttribute("y")] };
+  });
   state.mapNodes = new Map([...svg.querySelectorAll("[data-marker]")]
     .map(el => [+el.dataset.marker, el]));
   applyView();
@@ -196,18 +240,18 @@ function applyView() {
   if (!g) return;
   const v = state.view, svg = $("#map");
   g.setAttribute("transform", `translate(${v.x},${v.y}) scale(${v.k})`);
-  svg.style.setProperty("--district-font-size", `${11 / v.k}px`);
   svg.classList.toggle("tilt", state.tilt);
   svg.classList.toggle("show-heat", v.k >= 1.6);
-  svg.classList.toggle("show-detail", v.k >= 2.4);
   const sites = state.data.sites.filter(s => state.pos.has(s.site_id));
-  const visible = layoutSites(sites, state.pos, v, mapBounds(), state.focusedSite);
+  const bounds = mapBounds();
+  const visible = layoutSites(sites, state.pos, v, bounds, state.focusedSite);
   const shown = new Map(visible.map(item => [item.site.site_id, item]));
   state.mapNodes.forEach((node, id) => {
     const item = shown.get(id);
     node.style.display = item ? "" : "none";
     if (item) node.setAttribute("transform", `translate(${item.x},${item.y})`);
   });
+  placeDistrictLabels(v, bounds, visible.map(item => item.box));
   $("#map-scale").textContent = `${Math.round(v.k * 100)}% · 当前显示 ${visible.length} 个地块`;
   $("#zin").disabled = v.k >= 16;
   $("#zout").disabled = v.k <= .5;

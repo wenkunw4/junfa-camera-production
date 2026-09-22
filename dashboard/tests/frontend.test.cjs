@@ -127,9 +127,9 @@ test('map progressively reveals crowded sites when zooming and hides them again 
   const h=setup();
   h.run(`testSites=Array.from({length:5},(_,i)=>({site_id:i+1,sub_site:'地块'+i,p_total:16,records:10-i}));
     testPositions=new Map(testSites.map((s,i)=>[s.site_id,[300+i*35,300]]));
-    testBounds={left:0,top:0,right:2400,bottom:900};`);
+    testBounds={left:0,top:0,right:4000,bottom:900};`);
   const visibleAt = k => Array.from(h.run(`layoutSites(testSites,testPositions,{k:${k},x:0,y:${300-300*k}},testBounds)`),r=>r.site.site_id);
-  const small=visibleAt(.5), medium=visibleAt(1), large=visibleAt(4);
+  const small=visibleAt(.5), medium=visibleAt(2), large=visibleAt(6);
   assert.ok(small.length<medium.length);
   assert.ok(medium.length<large.length);
   assert.equal(large.length,5);
