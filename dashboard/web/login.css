@@ -44,12 +44,12 @@
 @media(min-width:1800px){.login-card{width:520px;padding:62px 45px 0}.login-city{height:145px}}
 @media(max-width:1180px){.login-wrap{padding:26px 3vw 22px}.login-motto{font-size:11px;letter-spacing:4px}
   .login-wrap::after{background:linear-gradient(90deg,#03101e45,#020c1977)}}
-@media(max-width:760px){.login-wrap{padding:24px 20px 22px}.login-header{justify-content:flex-start;gap:0}.login-brand{width:min(420px,100%)}
-  .login-motto{display:none}.login-main{padding:40px 0 32px}
+@media(max-width:760px){.login-wrap{display:grid;grid-template-rows:minmax(min-content,1fr) auto minmax(min-content,1fr);padding:24px 20px 22px}.login-header{align-self:start;justify-content:flex-start;gap:0}.login-brand{width:min(420px,100%)}
+  .login-motto{display:none}.login-main{padding:24px 0}
   .login-wrap::before{background-position:37% center}.login-wrap::after{background:linear-gradient(#0313235c,#031321c9 75%)}
-  .login-card{padding:36px 26px 0;border-radius:18px;flex-shrink:0;background:linear-gradient(150deg,#163f61c9,#071c2ee0 65%,#174375b8)}
-  .login-card h1{font-size:33px}.login-card .sub{font-size:15px}.login-intro{margin-bottom:30px}
-  .login-wrap .feishu-btn{min-height:56px;font-size:17px}.login-city{height:104px;margin-top:28px}
-  .login-footer{justify-content:center;padding-top:12px;text-align:center}.login-footer p{font-size:12px;letter-spacing:6px}.login-footer span{font-size:8px}.login-footer-note{display:none}}
-@media(max-width:360px){.login-wrap{padding:18px 14px}.login-main{padding:28px 0}.login-card{padding-left:22px;padding-right:22px}.login-card h1{font-size:29px}}
+  .login-card{width:min(320px,88%);padding:28px 22px 0;border-radius:16px;flex-shrink:0;background:linear-gradient(150deg,#163f61c9,#071c2ee0 65%,#174375b8)}
+  .login-card h1{font-size:27px}.login-card .sub{font-size:12px;letter-spacing:0}.login-intro{margin-bottom:24px}
+  .login-wrap .feishu-btn{min-height:48px;padding:10px 8px;font-size:15px;gap:9px;border-radius:10px}.feishu-symbol{width:27px;height:25px}.login-city{height:76px;margin-top:22px}
+  .login-footer{align-self:end;justify-content:center;padding-top:12px;text-align:center}.login-footer p{font-size:12px;letter-spacing:6px}.login-footer span{font-size:8px}.login-footer-note{display:none}}
+@media(max-width:360px){.login-wrap{padding:18px 14px}.login-main{padding:20px 0}.login-card{padding-left:18px;padding-right:18px}.login-card h1{font-size:25px}.login-card .sub{font-size:11px}}
 @media(prefers-reduced-motion:reduce){.login-wrap .feishu-btn{transition:none}}

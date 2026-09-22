@@ -202,15 +202,6 @@ function renderPanels() {
         <div class="kpi points-kpi" role="button" tabindex="0" data-kpi="handled"><span class="k">平均报警处理耗时</span><span class="v">${duration(k.avg_handling_minutes)}</span>
           <span class="n">${num(k.handling_samples)} 条有效样本；缺时间 ${num(k.handling_missing)}，时间异常 ${num(k.handling_invalid)}</span></div>
       </div>
-      <details class="metric-notes"><summary>统计口径</summary>
-        <p>报警记录：曾报警的巡检记录，每条计 1，已恢复、已处理仍计入；纯正常记录不计。列表与地图均优先展示报警量高的地块。</p>
-        <p>报警点位占比：所选日期有报警的当前有效点位（同一点位只计 1 次）÷ 当前有效点位数。不是报警次数 ÷ 总巡检次数，点位配置不代表期间实际在线情况。</p>
-        <p>已处理率：复核结果为“已处理”的报警记录 ÷ 报警记录。AI 恢复不算人工已处理，也不代表工单已完成。</p>
-        <p>AI 误判率：巡检记录先排除状态为“首次报警”的记录，再用“是否属于AI误判”为“是”的条数 ÷ 剩余巡检记录总数。未标记仍计入分母，不表示已确认正确。</p>
-        <p>工单反馈率：存在工单反馈或 AI 误判反馈的去重工单数 ÷ 工单总数；两种反馈都有也只计 1 条。“AI误判反馈进度=已反馈”才算有 AI 反馈，“未反馈”不计入。工单按创建日期筛选，有反馈不等于已完成。</p>
-        <p>处理完成时间：巡检记录的完成状态更新时间减 15 分钟，为业务修正值。平均耗时从记录创建算起，仅计时间完整且耗时非负的已处理记录。</p>
-        <p>日期按记录创建时间筛选，状态截至最近同步；未选日期则统计全部历史。分母为 0 显示“—”。工单时间只取关联的已处理巡检记录，缺失时不推测。</p>
-      </details>
     </div>
     <div class="sec">
       <h3>按创建日期的巡检批次</h3><p class="note">展示各日创建记录的当前状态；不代表当天完成量。</p>
