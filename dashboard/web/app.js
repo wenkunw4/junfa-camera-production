@@ -325,14 +325,16 @@ function fillOptions() {
     o.scenes.map(v => `<option${v === f.scene ? " selected" : ""}>${esc(v)}</option>`).join("");
   refreshSubs();
 }
-function refreshSubs() {
-  const o = state.options, f = state.filters;
+function refreshSubs(selected = state.filters.site_id) {
+  const o = state.options;
   let sites = o.sites;
-  const project = $("#f-project").value;
+  const project = $("#f-project").value, scene = $("#f-scene").value;
   if (project) sites = sites.filter(s => s.project === project);
+  if (scene) sites = sites.filter(s => (s.scenes || []).includes(scene));
   $("#f-sub").innerHTML = `<option value="">全部地块</option>` +
-    sites.map(v => `<option value="${v.id}"${String(v.id) === String(f.site_id) ? " selected" : ""}>${esc(v.sub_site)}（${esc(v.std_site)}）</option>`).join("");
+    sites.map(v => `<option value="${v.id}"${String(v.id) === String(selected) ? " selected" : ""}>${esc(v.sub_site)}（${esc(v.std_site)}）</option>`).join("");
 }
+$("#f-scene").addEventListener("change", () => refreshSubs($("#f-sub").value));
 $("#f-project").addEventListener("change", () => {
   refreshSubs(); $("#f-sub").value = "";
 });

@@ -46,6 +46,11 @@ class Filters:
         self.scene = scene
         self.site_id = site_id
 
+    def scene_sites(self, site_col: str) -> tuple[str, list]:
+        # 场景归属按点位配置判断，包含停用点位，不依赖是否产生过告警。
+        return (f"EXISTS (SELECT 1 FROM dash_point scene_point "
+                f"WHERE scene_point.site_id={site_col} AND scene_point.scene=%s)", [self.scene])
+
     def where(self, user, rec_alias: str = "r", *, scene_col: str | None = None,
               date_col: str | None = None) -> tuple[str, list]:
         from .auth import site_filter
@@ -69,6 +74,9 @@ class Filters:
         if self.scene:
             clauses.append(f"{scene_col} = %s")
             args.append(self.scene)
+            scene_sites, scene_args = self.scene_sites(f"{rec_alias}.site_id")
+            clauses.append(scene_sites)
+            args += scene_args
         if self.site_id:
             clauses.append(f"{rec_alias}.site_id = %s")
             args.append(self.site_id)
@@ -99,11 +107,15 @@ class Filters:
             if value is not None and value != "":
                 clauses.append(f"{alias}.{col}=%s")
                 args.append(value)
-        if self.scene and not (user.all_sites or user.is_admin):
-            clauses.append(f"EXISTS (SELECT 1 FROM dash_grant g WHERE g.user_id=%s "
-                           f"AND (g.site_id IS NULL OR g.site_id={alias}.id) "
-                           "AND (g.scene IS NULL OR g.scene=%s))")
-            args += [user.id, self.scene]
+        if self.scene:
+            scene_sites, scene_args = self.scene_sites(f"{alias}.id")
+            clauses.append(scene_sites)
+            args += scene_args
+            if not (user.all_sites or user.is_admin):
+                clauses.append(f"EXISTS (SELECT 1 FROM dash_grant g WHERE g.user_id=%s "
+                               f"AND (g.site_id IS NULL OR g.site_id={alias}.id) "
+                               "AND (g.scene IS NULL OR g.scene=%s))")
+                args += [user.id, self.scene]
         return " AND ".join(clauses), args
 
 
@@ -405,10 +417,19 @@ def filter_options(conn, user) -> dict[str, Any]:
          WHERE s.id IN ({VISIBLE_SITES}) AND {perm}
          ORDER BY s.project, s.std_site, s.sub_site
     """, args)
-    rw, ra = Filters().where(user)
-    scenes = [r["std_scene"] for r in db.query(
-        conn, f"SELECT DISTINCT std_scene FROM dash_record r WHERE {rw} "
-              "AND std_scene<>'unknown' ORDER BY std_scene", ra)]
+    pperm, pargs = site_filter(user, "p", scene_col="p.scene")
+    point_scenes = db.query(conn, f"""
+        SELECT DISTINCT p.site_id, p.scene FROM dash_point p
+         WHERE p.site_id IN ({VISIBLE_SITES}) AND {pperm}
+           AND p.scene IS NOT NULL AND p.scene<>'' AND p.scene<>'unknown'
+         ORDER BY p.scene
+    """, pargs)
+    by_site: dict[int, list[str]] = {}
+    for row in point_scenes:
+        by_site.setdefault(row["site_id"], []).append(row["scene"])
+    for site in sites:
+        site["scenes"] = by_site.get(site["id"], [])
+    scenes = sorted({scene for site in sites for scene in site["scenes"]})
     projects = sorted({s["project"] for s in sites if s["project"]})
     return {"sites": sites, "scenes": scenes, "projects": projects}
 

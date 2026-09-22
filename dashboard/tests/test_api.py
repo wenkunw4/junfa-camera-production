@@ -55,3 +55,10 @@ def test_end_date_includes_fractional_last_second(client,conn):
 def test_csv_formula_is_escaped():
     out=''.join(main._csv_stream([{'x':'=HYPERLINK("bad")'}],[('x','value')]))
     assert "'=HYPERLINK" in out
+
+
+def test_scene_export_excludes_sites_without_configured_points(client, conn):
+    db.execute(conn, "DELETE FROM dash_point WHERE site_id=1 AND scene='环境类'")
+    assert client.get('/api/dashboard?scene=环境类').json()['sites'] == []
+    result = client.get('/api/export/records?scene=环境类')
+    assert result.status_code == 200 and len(result.text.splitlines()) == 1

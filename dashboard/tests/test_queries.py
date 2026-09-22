@@ -91,3 +91,44 @@ def test_record_level_filter_and_scene_options(conn,dataset):
     assert q.records_page(conn,limited,q.Filters(),min_level=5)['total']==0
     assert q.records_page(conn,limited,q.Filters(),min_level=4)['total']==1
     assert q.filter_options(conn,limited)['scenes']==['环境类']
+
+
+def test_scene_filters_sites_and_historical_facts_consistently(conn, dataset, seed):
+    _, admin = dataset
+    # 地块 B 保留历史巡检和工单，但已没有环境类点位配置。
+    db.execute(conn, "DELETE FROM dash_point WHERE site_id=2 AND scene='环境类'")
+    for sid in (1, 2):
+        seed('dash_order', source_id=sid+10, record_id=f'order{sid}', site_id=sid,
+             std_status='done', src_created_at=dt.datetime.now())
+        seed('dash_order_record', source_id=sid+10, order_rec_id=f'order{sid}',
+             rec_source_id=sid, insp_rec_id=f'r{sid}env')
+    f = q.Filters(scene='环境类')
+    # 管理员、全部地块账号、通配授权账号都要执行相同的场景归属判断。
+    users = [admin, CurrentUser(4, 'all', 'viewer', True, [], grant_count=0),
+             CurrentUser(2, 'wildcard', 'viewer', False, [], grant_count=1)]
+    for user in users:
+        out = q.dashboard(conn, user, f)
+        assert [s['site_id'] for s in out['sites']] == [1]
+        assert out['kpi']['records'] == sum(s['records'] for s in out['sites']) == q.records_page(conn, user, f)['total'] == 1
+        assert out['kpi']['orders'] == sum(s['orders'] for s in out['sites']) == q.orders_page(conn, user, f)['total'] == 1
+        assert [s['site_id'] for s in q.site_compare(conn, user, f)] == [1]
+    assert len(q.dashboard(conn, admin, q.Filters())['sites']) == 2
+    assert q.dashboard(conn, admin, q.Filters(scene='环境类', site_id=2))['sites'] == []
+
+
+def test_scene_keeps_sites_without_alarms_and_with_only_inactive_points(conn, dataset):
+    limited, admin = dataset
+    db.execute(conn, "DELETE FROM dash_record WHERE site_id=1 AND std_scene='环境类'")
+    db.execute(conn, "UPDATE dash_point SET is_active=0 WHERE site_id=1 AND scene='环境类'")
+    db.execute(conn, "DELETE FROM dash_point WHERE site_id=2 AND scene='环境类'")
+    out = q.dashboard(conn, admin, q.Filters(scene='环境类', date_from='2099-01-01'))
+    assert [s['site_id'] for s in out['sites']] == [1]
+    assert out['sites'][0]['records'] == 0
+    assert out['sites'][0]['p_total'] == out['sites'][0]['p_dead'] == 1
+    options = q.filter_options(conn, admin)
+    sites = {s['id']: s['scenes'] for s in options['sites']}
+    assert '环境类' in sites[1] and '环境类' not in sites[2]
+    # 没有告警的授权场景仍可选择，不能暴露该用户无权查看的秩序类。
+    options = q.filter_options(conn, limited)
+    assert options['scenes'] == options['sites'][0]['scenes'] == ['环境类']
+    assert q.dashboard(conn, limited, q.Filters(scene='秩序类'))['sites'] == []

@@ -83,6 +83,21 @@ test('changing draft project does not silently change applied filters', () => {
   assert.equal(h.run('state.filters.project'),'A');
 });
 
+test('scene draft limits site choices without changing the applied query', () => {
+  const h=setup();
+  h.run(`state.options={sites:[
+    {id:1,project:'A',sub_site:'地块甲',scenes:['环境类']},
+    {id:2,project:'A',sub_site:'地块乙',scenes:['秩序类']},
+    {id:3,project:'B',sub_site:'地块丙',scenes:['秩序类']}]};
+    state.filters={scene:'环境类',site_id:1};`);
+  h.el('#f-project').value='A';h.el('#f-scene').value='秩序类';h.el('#f-sub').value='1';
+  h.el('#f-scene').listeners.change();
+  assert.match(h.el('#f-sub').innerHTML,/地块乙/);
+  assert.doesNotMatch(h.el('#f-sub').innerHTML,/地块甲|地块丙| selected/);
+  assert.equal(h.run('state.filters.scene'),'环境类');
+  assert.equal(h.run('state.filters.site_id'),1);
+});
+
 test('point table never falls back to another site', () => {
   const h=setup();
   const html=h.run('tablePoints({sites:[{site_id:2,points:[{code:"SECRET"}]}],days:7},{site_id:1})');
