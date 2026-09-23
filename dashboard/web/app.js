@@ -465,7 +465,7 @@ async function loadFreshness() {
     const f = await api("/api/freshness");
     if (!f.source_count) { el.textContent = "暂无授权数据源"; el.className = "fresh warn"; return; }
     el.textContent = (state.dataError ? "查询未成功，当前为上次结果 · " : "") +
-      `检查 ${fmtT(f.checked_at) || "尚未检查"}` +
+      `数据检查时间 ${fmtT(f.checked_at) || "尚未检查"}` +
       (f.stale ? " · 数据延迟/异常" : "") +
       (f.problem_sources.length ? ` · ${f.problem_sources.length} 源异常` : "");
     el.className = "fresh" + (f.stale || state.dataError ? " warn" : "");
