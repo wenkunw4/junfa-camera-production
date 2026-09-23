@@ -500,10 +500,10 @@ async function load() {
     loadFreshness();
   } catch (e) {
     if (seq !== state.loadSeq || e.name === "AbortError") return;
-    // 保留最后一次成功快照，但明确提示其不代表当前筛选结果。
-    $("#fresh").textContent = "查询失败，当前为上次成功结果";
+    // 区分请求失败和拿到数据后的绘制异常，避免误报旧数据。
+    $("#fresh").textContent = state.dataError ? "查询失败，当前为上次成功结果" : "数据已更新，页面显示异常";
     $("#fresh").className = "fresh warn";
-    toast(e.message);
+    toast(state.dataError ? e.message : "页面显示异常，请刷新后重试");
     if (!state.data) $("#panel-right").innerHTML = `<div class="empty">${esc(e.message)}</div>`;
   } finally {
     if (seq === state.loadSeq) $("#apply").textContent = "查询";

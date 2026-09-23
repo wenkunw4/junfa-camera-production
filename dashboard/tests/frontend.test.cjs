@@ -250,3 +250,40 @@ test('all-site points are globally sorted by point alarm count without mutating 
   h.run(`globalThis.source={days:7,sites:[{site_id:1,points:[{code:'low',point_alarm_records:1},{code:'high',point_alarm_records:8}]}]};tablePoints(source,{site_id:1})`);
   assert.equal(h.run('source.sites[0].points[0].code'),'low');
 });
+
+test('district hit testing uses a native SVGPoint in legacy WebViews', () => {
+  const h=setup();
+  h.run(`globalThis.created=0;globalThis.checked=0;globalThis.district={polygons:[],path:{
+    ownerSVGElement:{createSVGPoint(){created++;return {nativeSVGPoint:true,x:0,y:0}}},
+    isPointInFill(p){if(!p.nativeSVGPoint)throw new TypeError('not SVGPoint');checked++;return p.x===25&&p.y===30}
+  }};`);
+  assert.equal(h.run('districtContains(district,25,30)'),true);
+  assert.equal(h.run('districtContains(district,26,30)'),false);
+  assert.equal(h.run('created'),1);
+  assert.equal(h.run('checked'),2);
+});
+
+test('district fallback handles holes, concave boundaries and detached polygons without SVG APIs', () => {
+  const h=setup();
+  h.run(`globalThis.attempts=0;globalThis.district={path:{ownerSVGElement:{createSVGPoint(){return {}}},
+    isPointInFill(){attempts++;throw new TypeError('unsupported')}},polygons:[
+    [[[0,0],[100,0],[100,40],[40,40],[40,100],[0,100],[0,0]],[[10,10],[20,10],[20,20],[10,20],[10,10]]],
+    [[[200,200],[220,200],[220,220],[200,220],[200,200]]]
+  ]};`);
+  assert.equal(h.run('districtContains(district,30,30)'),true);
+  assert.equal(h.run('districtContains(district,15,15)'),false);
+  assert.equal(h.run('districtContains(district,80,80)'),false);
+  assert.equal(h.run('districtContains(district,210,210)'),true);
+  assert.equal(h.run('attempts'),1);
+  h.run('district.path={};district.nativeHitTestFailed=false');
+  assert.equal(h.run('districtContains(district,30,30)'),true);
+});
+
+test('render failure after a successful query is not reported as stale data', async () => {
+  const h=setup();h.run('drawMap=()=>{throw new TypeError("not SVGPoint")};');
+  const pending=h.run('load()');respond(h.requests[0],{tag:'current'});await pending;
+  assert.equal(h.run('state.data.tag'),'current');assert.equal(h.run('state.dataError'),false);
+  assert.equal(h.el('#fresh').textContent,'数据已更新，页面显示异常');
+  assert.equal(h.el('#toast').textContent,'页面显示异常，请刷新后重试');
+  h.run('clearTimeout(toast._t)');
+});

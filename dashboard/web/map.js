@@ -100,10 +100,36 @@ function mapBounds() {
   return bounds;
 }
 
+// 老版移动 WebView 只接受 createSVGPoint() 返回的 SVGPoint。
+// 若原生命中检测缺失或抛错，直接使用投影后的行政区边界判断。
+function pointInRing(x, y, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [ax, ay] = ring[j], [bx, by] = ring[i];
+    const cross = (x - ax) * (by - ay) - (y - ay) * (bx - ax);
+    if (Math.abs(cross) < 1e-8 && x >= Math.min(ax, bx) && x <= Math.max(ax, bx) &&
+        y >= Math.min(ay, by) && y <= Math.max(ay, by)) return true;
+    if ((ay > y) !== (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax) inside = !inside;
+  }
+  return inside;
+}
+function districtContains(district, x, y) {
+  const { path, polygons } = district;
+  if (!district.nativeHitTestFailed && typeof path.isPointInFill === "function") {
+    try {
+      const point = district.hitPoint || (district.hitPoint = path.ownerSVGElement.createSVGPoint());
+      point.x = x; point.y = y;
+      return path.isPointInFill(point);
+    } catch { district.nativeHitTestFailed = true; }
+  }
+  return polygons.some(rings => pointInRing(x, y, rings[0]) &&
+    !rings.slice(1).some(hole => pointInRing(x, y, hole)));
+}
+
 function placeDistrictLabels(view, bounds, siteBoxes) {
   const occupied = [...siteBoxes];
   for (const district of state.districtLabels) {
-    const { path, label, box, anchor } = district;
+    const { label, box, anchor } = district;
     const width = label.textContent.trim().length * 16 + 12, half = width / 2;
     const left = Math.max(bounds.left + half, box.x * view.k + view.x + half);
     const right = Math.min(bounds.right - half, (box.x + box.width) * view.k + view.x - half);
@@ -125,7 +151,7 @@ function placeDistrictLabels(view, bounds, siteBoxes) {
           rect[3] + 8 < b[1] || rect[1] - 8 > b[3]))) continue;
       // 中心和四角都在行政区内，避免凹形边界或飞地将区名放进邻区。
       if (![[x, y], [rect[0], rect[1]], [rect[2], rect[1]], [rect[0], rect[3]], [rect[2], rect[3]]]
-        .every(([px, py]) => path.isPointInFill(new DOMPoint((px - view.x) / view.k, (py - view.y) / view.k)))) continue;
+        .every(([px, py]) => districtContains(district, (px - view.x) / view.k, (py - view.y) / view.k))) continue;
       label.setAttribute("x", x); label.setAttribute("y", y);
       label.style.display = "";
       occupied.push(rect);
@@ -225,9 +251,13 @@ function drawMap() {
   svg.innerHTML = `<g id="cam">
       <g class="districts">${districts}</g>
     </g><g class="labels">${labels}</g><g id="site-markers">${markers}</g>`;
+  const districtPolygons = new Map(geo.features.map(f => {
+    const polygons = f.geometry.type === "Polygon" ? [f.geometry.coordinates] : f.geometry.coordinates;
+    return [String(f.properties.adcode), polygons.map(rings => rings.map(ring => ring.map(([x, y]) => proj.to(x, y))))];
+  }));
   state.districtLabels = [...svg.querySelectorAll(".district")].map(path => {
     const label = svg.querySelector(`.dlabel[data-district="${path.dataset.district}"]`);
-    return { path, label, box: path.getBBox(), anchor: [+label.getAttribute("x"), +label.getAttribute("y")] };
+    return { path, label, polygons: districtPolygons.get(path.dataset.district), box: path.getBBox(), anchor: [+label.getAttribute("x"), +label.getAttribute("y")] };
   });
   state.mapNodes = new Map([...svg.querySelectorAll("[data-marker]")]
     .map(el => [+el.dataset.marker, el]));
