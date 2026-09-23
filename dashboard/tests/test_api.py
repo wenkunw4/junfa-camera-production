@@ -87,3 +87,27 @@ def test_entry_and_scripts_do_not_reuse_stale_conditional_cache(client, path):
                                          'If-Modified-Since': first.headers['last-modified']})
     assert response.status_code == 200
     assert response.content == first.content
+
+
+def test_standard_site_filter_keeps_same_project_and_same_named_children_separate(client, conn, dataset, seed):
+    limited, admin = dataset
+    db.execute(conn,"UPDATE dash_site SET project='合并项目',std_site='标准A' WHERE id=1")
+    db.execute(conn,"UPDATE dash_site SET project='合并项目',std_site='标准B' WHERE id=2")
+    for sid in (1,2):
+        seed('dash_order', source_id=sid+10, record_id=f'O{sid}', site_id=sid, std_status='open')
+        seed('dash_order_record',source_id=sid+10,order_rec_id=f'O{sid}',rec_source_id=sid,insp_rec_id=f'r{sid}env')
+    assert client.get('/api/filters').json()['std_sites']==['标准A']
+    main.app.dependency_overrides[load_user]=lambda:admin
+    assert client.get('/api/filters').json()['std_sites']==['标准A','标准B']
+    params={'std_site':'标准A','site_id':1}
+    assert [s['site_id'] for s in client.get('/api/dashboard',params=params).json()['sites']]==[1]
+    assert [s['site_id'] for s in client.get('/api/points',params=params).json()['sites']]==[1]
+    for route in ('records','orders'):
+        rows=client.get('/api/'+route,params=params).json()['rows']
+        assert rows and {r['std_site'] for r in rows}=={'标准A'}
+        exported=client.get('/api/export/'+route,params=params)
+        assert exported.status_code==200 and '标准A' in exported.text and '标准B' not in exported.text
+        # Same child name in another standard site must not match the selected pair.
+        assert client.get('/api/'+route,params={'std_site':'标准A','site_id':2}).json()['total']==0
+    assert client.get('/api/dashboard',params={'std_site':'标准A','site_id':2}).json()['sites']==[]
+    assert client.get('/api/points',params={'std_site':'标准A','site_id':2}).json()['sites']==[]

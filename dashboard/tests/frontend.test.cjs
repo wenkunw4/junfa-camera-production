@@ -36,8 +36,8 @@ function rows(id) { return {rows:[{record_id:id,location:id,source_id:1}],total:
 
 test('late dashboard response cannot replace newest filter result even if abort is ignored', async () => {
   const h=setup();
-  const old=h.run('state.filters.project="A"; load()');
-  const fresh=h.run('state.filters.project="B"; load()');
+  const old=h.run('state.filters.std_site="A"; load()');
+  const fresh=h.run('state.filters.std_site="B"; load()');
   respond(h.requests[1], {tag:'B'}); await fresh;
   respond(h.requests[0], {tag:'A'}); await old;
   assert.equal(h.run('state.data.tag'),'B');
@@ -75,22 +75,22 @@ test('closing drawer prevents late response from rendering', async () => {
   assert.doesNotMatch(h.el('#drawer-body').innerHTML,/late-result/);
 });
 
-test('changing draft project does not silently change applied filters', () => {
+test('changing draft standard site does not silently change applied filters', () => {
   const h=setup();
-  h.run('state.options={sites:[]}; state.filters.project="A";');
-  h.el('#f-project').value='B';
-  h.el('#f-project').listeners.change();
-  assert.equal(h.run('state.filters.project'),'A');
+  h.run('state.options={sites:[]}; state.filters.std_site="A";');
+  h.el('#f-standard').value='B';
+  h.el('#f-standard').listeners.change();
+  assert.equal(h.run('state.filters.std_site'),'A');
 });
 
 test('scene draft limits site choices without changing the applied query', () => {
   const h=setup();
   h.run(`state.options={sites:[
-    {id:1,project:'A',sub_site:'地块甲',scenes:['环境类']},
-    {id:2,project:'A',sub_site:'地块乙',scenes:['秩序类']},
-    {id:3,project:'B',sub_site:'地块丙',scenes:['秩序类']}]};
+    {id:1,project:'same-project',std_site:'A',sub_site:'地块甲',scenes:['环境类']},
+    {id:2,project:'same-project',std_site:'A',sub_site:'地块乙',scenes:['秩序类']},
+    {id:3,project:'same-project',std_site:'B',sub_site:'地块丙',scenes:['秩序类']}]};
     state.filters={scene:'环境类',site_id:1};`);
-  h.el('#f-project').value='A';h.el('#f-scene').value='秩序类';h.el('#f-sub').value='1';
+  h.el('#f-standard').value='A';h.el('#f-scene').value='秩序类';h.el('#f-sub').value='1';
   h.el('#f-scene').listeners.change();
   assert.match(h.el('#f-sub').innerHTML,/地块乙/);
   assert.doesNotMatch(h.el('#f-sub').innerHTML,/地块甲|地块丙| selected/);
@@ -286,4 +286,23 @@ test('render failure after a successful query is not reported as stale data', as
   assert.equal(h.el('#fresh').textContent,'数据已更新，页面显示异常');
   assert.equal(h.el('#toast').textContent,'页面显示异常，请刷新后重试');
   h.run('clearTimeout(toast._t)');
+});
+
+test('standard site dropdown uses original names and submits the selected parent and unique child', async () => {
+  const h=setup();
+  h.run(`state.options={std_sites:['标准A','标准B'],scenes:[],sites:[
+    {id:1,project:'合并项目',std_site:'标准A',sub_site:'同名子地块'},
+    {id:2,project:'合并项目',std_site:'标准B',sub_site:'同名子地块'}]};fillOptions();`);
+  assert.match(h.el('#f-standard').innerHTML,/标准A/);assert.match(h.el('#f-standard').innerHTML,/标准B/);
+  assert.doesNotMatch(h.el('#f-standard').innerHTML,/合并项目/);
+  assert.match(h.el('#f-sub').innerHTML,/同名子地块（标准A）/);
+  h.el('#f-standard').value='标准A';h.el('#f-standard').listeners.change();
+  assert.match(h.el('#f-sub').innerHTML,/value="1"/);assert.doesNotMatch(h.el('#f-sub').innerHTML,/value="2"/);
+  h.el('#f-sub').value='1';h.el('#apply').listeners.click();
+  const url=new URL(h.requests[0].url,'http://test');
+  assert.equal(url.searchParams.get('std_site'),'标准A');assert.equal(url.searchParams.get('site_id'),'1');
+  assert.equal(url.searchParams.has('project'),false);
+  const exported=h.run('detailTools("records",{})');
+  assert.match(exported,/std_site=/);assert.match(exported,/site_id=1/);
+  respond(h.requests[0],{});await new Promise(resolve=>setImmediate(resolve));
 });

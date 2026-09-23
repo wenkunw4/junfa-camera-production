@@ -504,7 +504,7 @@ def filter_options(conn, user) -> dict[str, Any]:
         SELECT s.id, s.project, s.std_site, s.sub_site, s.onboard_date
           FROM dash_site s
          WHERE s.id IN ({VISIBLE_SITES}) AND {perm}
-         ORDER BY s.project, s.std_site, s.sub_site
+         ORDER BY s.std_site, s.sub_site, s.id
     """, args)
     pperm, pargs = site_filter(user, "p", scene_col="p.scene")
     point_scenes = db.query(conn, f"""
@@ -520,7 +520,8 @@ def filter_options(conn, user) -> dict[str, Any]:
         site["scenes"] = by_site.get(site["id"], [])
     scenes = sorted({scene for site in sites for scene in site["scenes"]})
     projects = sorted({s["project"] for s in sites if s["project"]})
-    return {"sites": sites, "scenes": scenes, "projects": projects}
+    return {"sites": sites, "scenes": scenes, "projects": projects,
+            "std_sites": sorted({s["std_site"] for s in sites if s["std_site"]})}
 
 
 # ───────────────────── 点位点亮 ─────────────────────

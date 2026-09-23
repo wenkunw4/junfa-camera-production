@@ -76,8 +76,8 @@
     <div class="filters" id="filters">
       <label>起<input type="date" id="f-from"></label>
       <label>止<input type="date" id="f-to"></label>
-      <label><select id="f-project"><option value="">全部项目</option></select></label>
-      <label><select id="f-sub"><option value="">全部地块</option></select></label>
+      <label><select id="f-standard" aria-label="标准地块"><option value="">全部标准地块</option></select></label>
+      <label><select id="f-sub" aria-label="子地块"><option value="">全部子地块</option></select></label>
       <label><select id="f-scene"><option value="">全部场景</option></select></label>
       <button id="apply">查询</button>
       <button class="ghost" id="reset">重置</button>
@@ -114,6 +114,6 @@
 </div>
 <script src="map.js?v=20260923-svg-compat"></script>
 <script src="charts.js?v=20260922-mobile5"></script>
-<script src="app.js?v=20260923-svg-compat"></script>
+<script src="app.js?v=20260923-standard-filter"></script>
 </body>
 </html>

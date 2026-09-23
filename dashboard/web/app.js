@@ -25,7 +25,7 @@ const FOLD_AT = 8;
 
 const state = {
   user: null, options: null, data: null, geo: null, proj: null,
-  filters: { from: "", to: "", project: "", site_id: "", scene: "" },
+  filters: { from: "", to: "", std_site: "", site_id: "", scene: "" },
   view: { k: 1, x: 0, y: 0 }, tilt: false,
   drawer: null, dtab: "records", page: 1, timer: null, listOpen: false, freshTimer: null,
   loadSeq: 0, drawerSeq: 0, loadAbort: null, drawerAbort: null,
@@ -161,7 +161,7 @@ function renderPanels() {
       <div class="site-count"><span>已上线地块</span><strong>${num(d.sites.length)}<small> 个</small></strong></div>
       <p class="note">每行数字依次为：报警记录 / 工单 / 工单完成；⚠ 为报错点位数。</p>
       <form id="site-search" class="filters" style="margin-bottom:10px">
-        <input name="q" aria-label="搜索地块" placeholder="搜索项目、地块" value="${esc(state.siteSearch)}" style="width:100%">
+        <input name="q" aria-label="搜索地块" placeholder="搜索标准地块、子地块" value="${esc(state.siteSearch)}" style="width:100%">
         <select name="sort" aria-label="地块排序">${[["alarm_records","报警量排序"],["p_fault","报错点位排序"],["order_pending","待处理工单排序"]]
           .map(([value,label]) => `<option value="${value}"${state.siteSort === value ? " selected" : ""}>${label}</option>`).join("")}</select>
         <button type="submit">查找</button>
@@ -226,7 +226,7 @@ function renderPanels() {
     const open = () => {
       const kind = el.dataset.kpi;
       const site = d.sites.find(s => String(s.site_id) === String(state.filters.site_id)) ||
-        { site_id: null, sub_site: "当前筛选范围", project: state.filters.project };
+        { site_id: null, sub_site: "当前筛选范围", project: state.filters.std_site };
       openDrawer(site, kind === "points" ? "points" : ["orders","feedback"].includes(kind) ? "orders" : "records",
         kind === "misjudge" ? { misjudge_only: true } : kind === "feedback" ? { feedback_only: true } : kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "recovered" ? { std_status: "auto_cleared" } : kind === "high" ? { min_level: "4" } : {});
     };
@@ -401,8 +401,8 @@ $("#lightbox").addEventListener("click", e => {
 /* ── 筛选 ── */
 function fillOptions() {
   const o = state.options, f = state.filters;
-  $("#f-project").innerHTML = `<option value="">全部项目</option>` +
-    o.projects.map(v => `<option${v === f.project ? " selected" : ""}>${esc(v)}</option>`).join("");
+  $("#f-standard").innerHTML = `<option value="">全部标准地块</option>` +
+    o.std_sites.map(v => `<option${v === f.std_site ? " selected" : ""}>${esc(v)}</option>`).join("");
   $("#f-scene").innerHTML = `<option value="">全部场景</option>` +
     o.scenes.map(v => `<option${v === f.scene ? " selected" : ""}>${esc(v)}</option>`).join("");
   refreshSubs();
@@ -410,14 +410,14 @@ function fillOptions() {
 function refreshSubs(selected = state.filters.site_id) {
   const o = state.options;
   let sites = o.sites;
-  const project = $("#f-project").value, scene = $("#f-scene").value;
-  if (project) sites = sites.filter(s => s.project === project);
+  const standard = $("#f-standard").value, scene = $("#f-scene").value;
+  if (standard) sites = sites.filter(s => s.std_site === standard);
   if (scene) sites = sites.filter(s => (s.scenes || []).includes(scene));
-  $("#f-sub").innerHTML = `<option value="">全部地块</option>` +
-    sites.map(v => `<option value="${v.id}"${String(v.id) === String(selected) ? " selected" : ""}>${esc(v.sub_site)}（${esc(v.std_site)}）</option>`).join("");
+  $("#f-sub").innerHTML = `<option value="">全部子地块</option>` +
+    sites.map(v => `<option value="${v.id}"${String(v.id) === String(selected) ? " selected" : ""}>${esc(v.sub_site)}${standard ? "" : `（${esc(v.std_site)}）`}</option>`).join("");
 }
 $("#f-scene").addEventListener("change", () => refreshSubs($("#f-sub").value));
-$("#f-project").addEventListener("change", () => {
+$("#f-standard").addEventListener("change", () => {
   refreshSubs(); $("#f-sub").value = "";
 });
 $("#apply").addEventListener("click", () => {
@@ -427,14 +427,14 @@ $("#apply").addEventListener("click", () => {
   closeDrawer();
   state.filters = {
     from: $("#f-from").value, to: $("#f-to").value,
-    project: $("#f-project").value, site_id: $("#f-sub").value,
+    std_site: $("#f-standard").value, site_id: $("#f-sub").value,
     scene: $("#f-scene").value,
   };
   load();
 });
 $("#reset").addEventListener("click", () => {
   ["f-from", "f-to"].forEach(i => $("#" + i).value = "");
-  state.filters = { from: "", to: "", project: "", site_id: "", scene: "" };
+  state.filters = { from: "", to: "", std_site: "", site_id: "", scene: "" };
   closeDrawer(); fillOptions(); load();
 });
 
