@@ -111,3 +111,30 @@ def test_standard_site_filter_keeps_same_project_and_same_named_children_separat
         assert client.get('/api/'+route,params={'std_site':'标准A','site_id':2}).json()['total']==0
     assert client.get('/api/dashboard',params={'std_site':'标准A','site_id':2}).json()['sites']==[]
     assert client.get('/api/points',params={'std_site':'标准A','site_id':2}).json()['sites']==[]
+
+
+@pytest.mark.parametrize('endpoint',['dashboard','records','orders','points','export/records','export/orders'])
+def test_dates_after_latest_visible_data_are_rejected(client,conn,endpoint):
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    last=today-dt.timedelta(days=1)
+    db.execute(conn,'UPDATE dash_record SET src_created_at=%s',(dt.datetime.combine(last,dt.time(12)),))
+    # A normal refresh before today's data exists must not be mistaken for an empty day.
+    r=client.get('/api/'+endpoint,params={'from':str(today)})
+    assert r.status_code==422 and str(last) in r.json()['detail']
+    r=client.get('/api/'+endpoint,params={'to':str(today+dt.timedelta(days=1))})
+    assert r.status_code==422
+    assert client.get('/api/'+endpoint,params={'from':str(last),'to':str(last)}).status_code==200
+
+
+def test_date_limit_advances_after_sync_and_empty_accounts_keep_unfiltered_view(client,conn):
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    last=today-dt.timedelta(days=1)
+    db.execute(conn,'UPDATE dash_record SET src_created_at=%s',(dt.datetime.combine(last,dt.time()),))
+    assert client.get('/api/filters').json()['max_date']==str(last)
+    db.execute(conn,"UPDATE dash_record SET src_created_at=%s WHERE record_id='r1env'",(dt.datetime.combine(today,dt.time()),))
+    assert client.get('/api/freshness').json()['max_date']==str(today)
+    assert client.get('/api/records',params={'from':str(today),'to':str(today)}).status_code==200
+    db.execute(conn,'UPDATE dash_record SET is_deleted=1')
+    assert client.get('/api/filters').json()['max_date'] is None
+    assert client.get('/api/dashboard').status_code==200
+    assert client.get('/api/dashboard',params={'to':str(last)}).status_code==422

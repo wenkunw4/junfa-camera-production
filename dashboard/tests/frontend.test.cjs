@@ -306,3 +306,16 @@ test('standard site dropdown uses original names and submits the selected parent
   assert.match(exported,/std_site=/);assert.match(exported,/site_id=1/);
   respond(h.requests[0],{});await new Promise(resolve=>setImmediate(resolve));
 });
+
+test('date inputs enforce the latest synced day and refresh when new dates become available', () => {
+  const h=setup();h.run('applyDateLimit("2026-09-22")');
+  assert.equal(h.el('#f-from').max,'2026-09-22');assert.equal(h.el('#f-to').max,'2026-09-22');
+  assert.equal(h.el('#f-from').disabled,false);
+  h.el('#f-to').value='2026-09-23';h.el('#apply').listeners.click();
+  assert.equal(h.requests.length,0);assert.match(h.el('#toast').textContent,/2026-09-22/);
+  h.el('#f-to').listeners.change();assert.equal(h.el('#f-to').value,'');
+  h.run('applyDateLimit("2026-09-23")');h.el('#f-to').value='2026-09-23';assert.equal(h.run('datesWithinLimit()'),true);
+  h.run('applyDateLimit(null)');assert.equal(h.el('#f-from').disabled,true);assert.equal(h.el('#f-to').value,'');
+  assert.equal(h.run('datesWithinLimit()'),true);
+  h.run('clearTimeout(toast._t)');
+});

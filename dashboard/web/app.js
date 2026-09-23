@@ -24,7 +24,7 @@ const LV_CN = ["未升级", "地块责任人", "项目责任人", "地块主任"
 const FOLD_AT = 8;
 
 const state = {
-  user: null, options: null, data: null, geo: null, proj: null,
+  user: null, options: null, data: null, geo: null, proj: null, dateMax: "",
   filters: { from: "", to: "", std_site: "", site_id: "", scene: "" },
   view: { k: 1, x: 0, y: 0 }, tilt: false,
   drawer: null, dtab: "records", page: 1, timer: null, listOpen: false, freshTimer: null,
@@ -399,8 +399,32 @@ $("#lightbox").addEventListener("click", e => {
 });
 
 /* ── 筛选 ── */
+function applyDateLimit(value) {
+  state.dateMax = value || "";
+  for (const id of ["#f-from", "#f-to"]) {
+    const input = $(id);
+    input.max = state.dateMax;
+    input.disabled = !state.dateMax;
+    input.title = state.dateMax ? `数据更新至 ${state.dateMax}，该日之后暂不可选` : "暂无可筛选的已同步日期";
+    if (input.value && (!state.dateMax || input.value > state.dateMax)) input.value = "";
+  }
+}
+function datesWithinLimit() {
+  const values = [$("#f-from").value, $("#f-to").value].filter(Boolean);
+  if (values.some(value => !state.dateMax || value > state.dateMax)) {
+    toast(state.dateMax ? `数据更新至 ${state.dateMax}，请选择该日或之前的日期` : "暂无可筛选的已同步日期");
+    return false;
+  }
+  return true;
+}
+for (const id of ["#f-from", "#f-to"]) {
+  $(id).addEventListener("change", () => {
+    if (!datesWithinLimit()) $(id).value = "";
+  });
+}
 function fillOptions() {
   const o = state.options, f = state.filters;
+  applyDateLimit(o.max_date);
   $("#f-standard").innerHTML = `<option value="">全部标准地块</option>` +
     o.std_sites.map(v => `<option${v === f.std_site ? " selected" : ""}>${esc(v)}</option>`).join("");
   $("#f-scene").innerHTML = `<option value="">全部场景</option>` +
@@ -421,6 +445,7 @@ $("#f-standard").addEventListener("change", () => {
   refreshSubs(); $("#f-sub").value = "";
 });
 $("#apply").addEventListener("click", () => {
+  if (!datesWithinLimit()) return;
   if ($("#f-from").value && $("#f-to").value && $("#f-from").value > $("#f-to").value) {
     toast("开始日期不能晚于结束日期"); return;
   }
@@ -465,6 +490,8 @@ async function loadFreshness() {
   const el = $("#fresh");
   try {
     const f = await api("/api/freshness");
+    if (state.options) state.options.max_date = f.max_date;
+    applyDateLimit(f.max_date);
     if (!f.source_count) { el.textContent = "暂无授权数据源"; el.className = "fresh warn"; return; }
     el.textContent = (state.dataError ? "查询未成功，当前为上次结果 · " : "") +
       `数据检查时间 ${fmtT(f.checked_at) || "尚未检查"}` +

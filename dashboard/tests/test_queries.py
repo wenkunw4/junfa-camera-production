@@ -282,3 +282,32 @@ def test_point_alarm_sort_matches_records_and_points_before_pagination(conn, dat
     historical = q.Filters(site_id=1,scene='环境类',date_from='2000-01-01',date_to='2000-01-01')
     assert q.point_grid(conn,admin,historical)['sites'][0]['points'][0]['point_alarm_records']==1
     assert q.records_page(conn,admin,historical)['rows'][0]['point_alarm_records']==1
+
+
+def test_available_date_limit_uses_visible_synced_records_and_orders(conn, dataset, seed):
+    limited, admin = dataset
+    today=dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    past=today-dt.timedelta(days=2)
+    db.execute(conn,'UPDATE dash_record SET src_created_at=%s',(dt.datetime.combine(past,dt.time(12)),))
+    # A newer record in another site cannot expose that date to the limited user.
+    db.execute(conn,"UPDATE dash_record SET src_created_at=%s WHERE record_id='r2env'",(dt.datetime.combine(today,dt.time()),))
+    assert q.available_date_limit(conn,limited)==past
+    assert q.available_date_limit(conn,admin)==today
+    # A valid linked order advances the same shared date filter.
+    yesterday=today-dt.timedelta(days=1)
+    seed('dash_order',source_id=11,record_id='recent-order',site_id=1,
+         src_created_at=dt.datetime.combine(yesterday,dt.time(16)))
+    seed('dash_order_record',source_id=11,order_rec_id='recent-order',rec_source_id=1,insp_rec_id='r1env')
+    assert q.available_date_limit(conn,limited)==yesterday
+    # Future timestamps, deleted rows and inactive sources must not open later dates.
+    for name,changes in [('future',{'src_created_at':dt.datetime.combine(today+dt.timedelta(days=5),dt.time())}),
+                         ('deleted',{'is_deleted':1}),('inactive',{'source_id':99})]:
+        row=dict(source_id=1,record_id=name,site_id=1,std_scene='环境类',src_created_at=dt.datetime.combine(today,dt.time()))
+        row.update(changes);seed('dash_record',**row)
+    seed('dash_source',id=99,app_token='inactive',table_id='x',table_kind='record',is_active=0)
+    assert q.available_date_limit(conn,limited)==yesterday
+    assert q.filter_options(conn,limited)['max_date']==yesterday
+    assert q.freshness(conn,limited)['max_date']==yesterday
+    db.execute(conn,'UPDATE dash_record SET is_deleted=1')
+    db.execute(conn,'UPDATE dash_order SET is_deleted=1')
+    assert q.available_date_limit(conn,limited) is None

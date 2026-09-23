@@ -64,13 +64,20 @@ def _filters(date_from: dt.date | None = Query(None, alias="from"),
              date_to: dt.date | None = Query(None, alias="to"),
              project: str | None = None, std_site: str | None = None,
              sub_site: str | None = None, scene: str | None = None,
-             filtered_site_id: int | None = Query(None, alias="site_id", ge=1)) -> q.Filters:
+             filtered_site_id: int | None = Query(None, alias="site_id", ge=1),
+             user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> q.Filters:
     if date_to == dt.date.max:
         raise HTTPException(422, "结束日期超出支持范围")
     if date_from and date_to and date_from > date_to:
         raise HTTPException(422, "开始日期不能晚于结束日期")
     if date_from and date_to and (date_to - date_from).days > 3660:
         raise HTTPException(422, "日期范围不能超过十年")
+    if date_from or date_to:
+        limit = q.available_date_limit(c, user)
+        if limit is None:
+            raise HTTPException(422, "当前暂无可筛选的已同步日期")
+        if any(value and value > limit for value in (date_from, date_to)):
+            raise HTTPException(422, f"数据更新至 {limit.isoformat()}，请选择该日或之前的日期")
     return q.Filters(date_from.isoformat() if date_from else None,
                      date_to.isoformat() if date_to else None,
                      project, std_site, sub_site, scene, filtered_site_id)

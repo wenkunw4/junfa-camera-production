@@ -74,8 +74,8 @@
   <header class="topbar">
     <div class="brand">AI 巡检业务看板</div>
     <div class="filters" id="filters">
-      <label>起<input type="date" id="f-from"></label>
-      <label>止<input type="date" id="f-to"></label>
+      <label>起<input type="date" id="f-from" aria-label="开始日期" disabled></label>
+      <label>止<input type="date" id="f-to" aria-label="结束日期" disabled></label>
       <label><select id="f-standard" aria-label="标准地块"><option value="">全部标准地块</option></select></label>
       <label><select id="f-sub" aria-label="子地块"><option value="">全部子地块</option></select></label>
       <label><select id="f-scene"><option value="">全部场景</option></select></label>
@@ -114,6 +114,6 @@
 </div>
 <script src="map.js?v=20260923-svg-compat"></script>
 <script src="charts.js?v=20260922-mobile5"></script>
-<script src="app.js?v=20260923-standard-filter"></script>
+<script src="app.js?v=20260923-date-limit"></script>
 </body>
 </html>

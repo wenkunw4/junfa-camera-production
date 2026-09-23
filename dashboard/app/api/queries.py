@@ -455,6 +455,26 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
 
 # ───────────────────── 运维信息 ─────────────────────
 
+def available_date_limit(conn, user) -> dt.date | None:
+    """授权范围内最新已同步的业务创建日期，未来异常时间不开放。"""
+    today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
+    tomorrow = str(today + dt.timedelta(days=1)) + " 00:00:00"
+    rw, ra = Filters().where(user)
+    ow, oa = Filters().where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    value = db.scalar(conn, f"""
+        SELECT MAX(latest) FROM (
+          SELECT MAX(r.src_created_at) AS latest FROM dash_record r
+           WHERE {rw} AND r.src_created_at < %s
+          UNION ALL
+          SELECT MAX(o.src_created_at) AS latest {ORDER_WITH_REC}
+           WHERE {ow} AND o.src_created_at < %s
+        ) available_dates
+    """, ra + [tomorrow] + oa + [tomorrow])
+    if not value:
+        return None
+    return value.date() if isinstance(value, dt.datetime) else dt.date.fromisoformat(str(value)[:10])
+
+
 def freshness(conn, user) -> dict[str, Any]:
     """仅返回授权源的新鲜度，不向普通用户暴露全库日志及未知枚举原文。"""
     perm, args = Filters().sites(user, "d")
@@ -491,6 +511,7 @@ def freshness(conn, user) -> dict[str, Any]:
     if reconcile and (not latest or reconcile["started_at"] >= latest["started_at"]):
         job_bad = job_bad or reconcile["status"] != "success"
     return {"checked_at": checked, "synced_at": synced,
+            "max_date": available_date_limit(conn, user),
             "full_sync_at": oldest("last_full_sync_at"), "phases": phases,
             "problem_sources": problems, "source_count": len(sources),
             "stale": stale(checked) or registry_stale or bool(problems) or job_bad}
@@ -521,7 +542,8 @@ def filter_options(conn, user) -> dict[str, Any]:
     scenes = sorted({scene for site in sites for scene in site["scenes"]})
     projects = sorted({s["project"] for s in sites if s["project"]})
     return {"sites": sites, "scenes": scenes, "projects": projects,
-            "std_sites": sorted({s["std_site"] for s in sites if s["std_site"]})}
+            "std_sites": sorted({s["std_site"] for s in sites if s["std_site"]}),
+            "max_date": available_date_limit(conn, user)}
 
 
 # ───────────────────── 点位点亮 ─────────────────────
