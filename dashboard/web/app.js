@@ -313,7 +313,8 @@ async function renderDrawer() {
 }
 function detailTools(tab, base) {
   const choices = tab === "records" ? REC_CN : STATUS_CN;
-  return `<p class="note">${state.detail.misjudge_only ? "仅看非首次报警记录中标记为AI误判的记录。" : ""}${state.detail.feedback_only ? "仅看有工单反馈或AI误判反馈的工单。" : ""}${state.detail.alarm_only ? "仅看报警记录。" : ""}${state.detail.std_review === "resolved" ? "仅看已处理记录。" : ""}处理完成时间为源时间减 15 分钟；无已处理时间显示“—”。${tab === "orders" ? "多条关联记录须均已处理，取最晚时间；不改变工单自身状态。" : ""}</p><form data-detail-form class="filters" style="padding:10px 0">
+  const note = `${state.detail.misjudge_only ? "仅看非首次报警记录中标记为AI误判的记录。" : ""}${state.detail.feedback_only ? "仅看有工单反馈或AI误判反馈的工单。" : ""}${state.detail.alarm_only ? "仅看报警记录。" : ""}${state.detail.std_review === "resolved" ? "仅看已处理记录。" : ""}`;
+  return `${note ? `<p class="note">${note}</p>` : ""}<form data-detail-form class="filters" style="padding:10px 0">
     <select name="std_status" aria-label="状态筛选"><option value="">全部状态</option>${
       Object.entries(choices).map(([k,v]) => `<option value="${k}"${state.detail.std_status === k ? " selected" : ""}>${esc(v)}</option>`).join("")}</select>
     ${tab === "records" ? `<input name="keyword" aria-label="搜索巡检记录" placeholder="位置、点位或 AI 结论" value="${esc(state.detail.keyword || "")}">` : ""}
