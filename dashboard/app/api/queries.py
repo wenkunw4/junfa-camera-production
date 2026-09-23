@@ -179,6 +179,15 @@ def alarm_condition(alias="r"):
             f"OR {alias}.std_ai_verdict='violation')")
 
 
+def point_alarm_totals(user, f: Filters):
+    """同一地块、点位编码、场景的报警记录数，受权限及主筛选限制。"""
+    w, args = f.where(user)
+    return (f"SELECT r.site_id,r.point_code,COALESCE(r.std_scene,'') AS scene,"
+            f"COUNT(*) AS point_alarm_records FROM dash_record r "
+            f"WHERE {w} AND {alarm_condition()} AND COALESCE(r.point_code,'')<>'' "
+            "GROUP BY r.site_id,r.point_code,COALESCE(r.std_scene,'')", args)
+
+
 def handled_time(row, source_time, eligible=True):
     """业务确认的估算完成时刻；负耗时不作 0 分钟处理。"""
     if isinstance(source_time, str):
@@ -378,20 +387,24 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
         w += " AND (r.location LIKE %s OR r.ai_conclusion LIKE %s OR r.point_code LIKE %s)"
         a += [f"%{keyword}%"] * 3
     total = db.scalar(conn, f"SELECT COUNT(*) FROM dash_record r WHERE {w}", a)
+    alarm_sql, alarm_args = point_alarm_totals(user, f)
     size = max(1, min(size, 500))
     rows = db.query(conn, f"""
-        SELECT r.id, r.record_id, r.source_id, r.auto_no, r.location, r.point_code,
+        SELECT r.id, r.record_id, r.source_id, r.site_id, r.auto_no, r.location, r.point_code,
                r.rule_code, r.std_scene AS scene, r.ai_verdict, r.std_ai_verdict,
                r.ai_conclusion, r.review_verdict, r.std_review, r.raw_status,
                r.std_status, r.is_misjudge, r.alarm_times, r.escalation_lv, r.photo_tokens,
                r.src_created_at, r.src_updated_at,
                s.project, s.std_site, s.sub_site,
+               COALESCE(pa.point_alarm_records,0) AS point_alarm_records,
                (SELECT GROUP_CONCAT(o.order_no) FROM dash_order_record orr
                   JOIN dash_order o ON o.source_id=orr.source_id AND o.record_id=orr.order_rec_id
                  WHERE orr.rec_source_id=r.source_id AND orr.insp_rec_id=r.record_id AND o.is_deleted=0) AS order_nos
           FROM dash_record r LEFT JOIN dash_site s ON s.id = r.site_id
-         WHERE {w} ORDER BY r.src_created_at DESC, r.id DESC LIMIT %s OFFSET %s
-    """, a + [size, (page - 1) * size])
+          LEFT JOIN ({alarm_sql}) pa ON pa.site_id=r.site_id AND pa.point_code=r.point_code
+                                   AND pa.scene=COALESCE(r.std_scene,'')
+         WHERE {w} ORDER BY point_alarm_records DESC, r.src_created_at DESC, r.id DESC LIMIT %s OFFSET %s
+    """, alarm_args + a + [size, (page - 1) * size])
     for r in rows:
         r["escalation_label"] = escalation_label(r["escalation_lv"])
         handled_time(r, r["src_updated_at"], r["std_review"] == "resolved")
@@ -521,10 +534,12 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
         pperm += " AND p.scene=%s"
         pargs.append(f.scene)
     since = f"DATE_SUB(NOW(), INTERVAL {int(days)} DAY)"
+    alarm_sql, alarm_args = point_alarm_totals(user, f)
     rows = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                p.id, p.point_code, p.point_name, p.scene, p.is_active,
                p.err_log, p.err_at,
+               COALESCE(pa.point_alarm_records,0) AS point_alarm_records,
                EXISTS (SELECT 1 FROM dash_record r
                         WHERE r.site_id = p.site_id
                           AND r.point_code = p.point_code
@@ -532,9 +547,11 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                           AND r.src_created_at >= {since}) AS recent
           FROM dash_point p
           JOIN dash_site s ON s.id = p.site_id
+          LEFT JOIN ({alarm_sql}) pa ON pa.site_id=p.site_id AND pa.point_code=p.point_code
+                                   AND pa.scene=COALESCE(p.scene,'')
          WHERE {sperm} AND {pperm}
-         ORDER BY s.project, s.sub_site, p.point_code
-    """, sargs + pargs)
+         ORDER BY point_alarm_records DESC, s.project, s.sub_site, p.point_code, p.scene, p.id
+    """, alarm_args + sargs + pargs)
 
     sites: dict[int, dict] = {}
     for r in rows:
@@ -556,6 +573,7 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
         st["points"].append({
             "code": r["point_code"], "name": r["point_name"],
             "scene": r["scene"], "state": state,
+            "point_alarm_records": r["point_alarm_records"],
             # 只给修复建议，不给原文——原文里有 RTSP 明文密码
             "err": err_advice(r["err_log"]),
             "err_kind": err_kind(r["err_log"]),

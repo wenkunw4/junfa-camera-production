@@ -288,3 +288,7 @@ body.resizing-panels,body.resizing-panels *{cursor:ew-resize!important;user-sele
 .chart-day:focus{fill:rgba(47,211,225,.08)}
 .chart-tip{z-index:35;min-width:180px}
 @media(max-width:880px){.panel-resizer{display:none}}
+
+.site-count{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;margin:10px 0;border:1px solid var(--line);border-radius:8px;background:rgba(47,211,225,.05);color:var(--ink-2);font-size:12px}
+.site-count strong{color:var(--cyan);font-size:26px;font-variant-numeric:tabular-nums;line-height:1.2}
+.site-count small{font-size:12px;font-weight:400;color:var(--ink-3)}

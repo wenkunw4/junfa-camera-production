@@ -238,3 +238,15 @@ test('panel resizing retains a useful map area and enforces minimum and maximum 
   assert.equal(h.run('panelWidthLimit(900,308,1440)'),600);
   assert.equal(h.run('panelWidthLimit(600,300,900)'),328);
 });
+
+test('all-site points are globally sorted by point alarm count without mutating source data', () => {
+  const h=setup();
+  const html=h.run(`tablePoints({days:7,sites:[
+    {site_id:1,sub_site:'A',points:[{code:'low',name:'low-point',state:'idle',point_alarm_records:1}]},
+    {site_id:2,sub_site:'B',points:[{code:'high',name:'high-point',state:'live',point_alarm_records:8}]}
+  ]},{site_id:null})`);
+  assert.ok(html.indexOf('high-point')<html.indexOf('low-point'));
+  assert.match(html,/点位报警量/);
+  h.run(`globalThis.source={days:7,sites:[{site_id:1,points:[{code:'low',point_alarm_records:1},{code:'high',point_alarm_records:8}]}]};tablePoints(source,{site_id:1})`);
+  assert.equal(h.run('source.sites[0].points[0].code'),'low');
+});

@@ -158,9 +158,8 @@ function renderPanels() {
   $("#panel-left").innerHTML = `
     <div class="sec">
       <h3>地块总览</h3>
-      <p class="note">${d.sites.length} 个已上线地块（版本发布表里有上报记录）。
-        右侧数字为 报警记录/工单/工单完成，点一行看明细。
-        地块随缩放逐步显示，放不下的暂时隐藏，点 ◎ 可定位。共用坐标的子地块已摊开，点位为位置示意；红色报错、橙色近 ${d.days} 天有告警、浅灰无告警、深灰停用；无告警不代表设备健康。</p>
+      <div class="site-count"><span>已上线地块</span><strong>${num(d.sites.length)}<small> 个</small></strong></div>
+      <p class="note">每行数字依次为：报警记录 / 工单 / 工单完成；⚠ 为报错点位数。</p>
       <form id="site-search" class="filters" style="margin-bottom:10px">
         <input name="q" aria-label="搜索地块" placeholder="搜索项目、地块" value="${esc(state.siteSearch)}" style="width:100%">
         <select name="sort" aria-label="地块排序">${[["alarm_records","报警量排序"],["p_fault","报错点位排序"],["order_pending","待处理工单排序"]]
@@ -334,11 +333,12 @@ function thumbs(r) {
 }
 function tableRecords(d) {
   if (!d.rows.length) return `<div class="empty">该条件下没有巡检记录</div>`;
-  return `<table class="detail-table"><thead><tr><th>时间</th><th>位置</th><th>场景</th><th>截图</th>
+  return `<table class="detail-table"><thead><tr><th>时间</th><th>位置</th><th>点位报警量</th><th>场景</th><th>截图</th>
     <th>AI 结论</th><th>状态</th><th>复核</th><th>AI误判</th><th>处理完成（修正）</th><th>处理耗时</th><th class="n">次数</th><th>层级</th><th>工单</th>
     </tr></thead><tbody>${d.rows.map(r => `<tr>
       <td data-label="时间">${fmtT(r.src_created_at)}</td>
       <td data-label="位置"><span class="trunc" title="${esc(r.location)}">${esc(r.location || "—")}</span></td>
+      <td data-label="点位报警量" class="n">${num(r.point_alarm_records)}</td>
       <td data-label="场景">${esc(r.scene || "—")}</td><td data-label="截图">${thumbs(r)}</td>
       <td data-label="AI 结论"><span class="trunc" title="${esc(r.ai_conclusion)}">${esc(r.ai_conclusion || "—")}</span></td>
       <td data-label="状态">${esc(REC_CN[r.std_status] || r.raw_status || "—")}</td>
@@ -366,6 +366,7 @@ function tablePoints(d, site) {
   const s = site.site_id ? d.sites.find(x => x.site_id === site.site_id) :
     { points: d.sites.flatMap(x => x.points.map(p => ({ ...p, name: `${x.sub_site} / ${p.name || p.code}` }))) };
   if (!s || !s.points.length) return `<div class="empty">该地块没有点位</div>`;
+  const points = [...s.points].sort((a,b) => (b.point_alarm_records || 0) - (a.point_alarm_records || 0));
   const CN = { live: `近${d.days}天有告警`, idle: `近${d.days}天无告警`, fault: "取流失败", dead: "已停用" };
   const KIND = { auth: "账号密码", timeout: "取流超时", unreachable: "连不上",
     stream: "码流异常", other: "待确认" };
@@ -374,9 +375,9 @@ function tablePoints(d, site) {
       共 ${s.points.length} 个点位${faulty ? `，其中 <b style="color:var(--red)">${faulty} 个取流失败</b>，
       照「修复建议」那列处理即可` : ""}。
       「无告警」只表示这 ${d.days} 天没出违规，规则是「仅记录违规」，画面干净本来就不产生记录。</p>
-    <table class="detail-table"><thead><tr><th>点位</th><th>场景</th><th>状态</th><th>类型</th><th>修复建议</th></tr></thead>
-    <tbody>${s.points.map(p => `<tr>
-      <td data-label="点位">${esc(p.name || p.code)}</td><td data-label="场景">${esc(p.scene || "—")}</td>
+    <table class="detail-table"><thead><tr><th>点位</th><th>点位报警量</th><th>场景</th><th>状态</th><th>类型</th><th>修复建议</th></tr></thead>
+    <tbody>${points.map(p => `<tr>
+      <td data-label="点位">${esc(p.name || p.code)}</td><td data-label="点位报警量" class="n">${num(p.point_alarm_records)}</td><td data-label="场景">${esc(p.scene || "—")}</td>
       <td data-label="状态"><span class="tag ${p.state === "fault" ? "lv5" : (p.state === "live" ? "open" : "unknown")}"
         >${CN[p.state]}</span></td>
       <td data-label="类型">${p.err_kind ? `<span class="tag unknown">${esc(KIND[p.err_kind] || p.err_kind)}</span>` : "—"}</td>

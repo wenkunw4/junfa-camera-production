@@ -240,3 +240,45 @@ def test_feedback_rate_counts_orders_once_and_preserves_scope(conn,dataset,seed)
     k=q.dashboard(conn,limited,q.Filters())['kpi']
     assert k['feedback_unknown']==1 and k['feedback_rate'] is None
     assert q.dashboard(conn,admin,q.Filters(date_from='2099-01-01'))['kpi']['feedback_rate'] is None
+
+
+def test_point_alarm_sort_matches_records_and_points_before_pagination(conn, dataset, seed):
+    limited, admin = dataset
+    now = dt.datetime.now().replace(microsecond=0)
+    # An older, frequently alarming point outranks a newer record with a large streak.
+    for n in range(3):
+        seed('dash_record', source_id=1, record_id=f'frequent{n}', site_id=1,
+             point_code='P1env', std_scene='环境类', alarm_times=1,
+             std_status='first_alarm', src_created_at=now-dt.timedelta(hours=n+1))
+    db.execute(conn, "UPDATE dash_record SET alarm_times=99 WHERE record_id='r1security'")
+    # These must not inflate the total: deleted, pure normal, outside date, inactive source.
+    seed('dash_source', id=99, app_token='inactive', table_id='99', table_kind='record', is_active=0)
+    for name, extra in [('deleted', {'is_deleted': 1}), ('normal', {'alarm_times': 0}),
+                        ('old', {'src_created_at': dt.datetime(2000, 1, 1)}), ('inactive', {'source_id': 99})]:
+        row = dict(source_id=1, record_id=name, site_id=1, point_code='P1env',
+                   std_scene='环境类', alarm_times=1, src_created_at=now)
+        row.update(extra); seed('dash_record', **row)
+    # Same code in another site/scene must stay isolated.
+    seed('dash_record', source_id=2, record_id='other-site', site_id=2,
+         point_code='P1env', std_scene='环境类', alarm_times=1, src_created_at=now)
+    seed('dash_record', source_id=1, record_id='other-scene', site_id=1,
+         point_code='P1env', std_scene='秩序类', alarm_times=1, src_created_at=now)
+    f = q.Filters(site_id=1, date_from=str((now-dt.timedelta(days=1)).date()))
+    points = q.point_grid(conn, admin, f)['sites'][0]['points']
+    assert [(p['code'],p['point_alarm_records']) for p in points] == [('P1env',4),('P1security',1)]
+    first = q.records_page(conn, admin, f, size=1)
+    assert first['rows'][0]['point_code'] == 'P1env'
+    assert first['rows'][0]['point_alarm_records'] == 4
+    pages = [q.records_page(conn,admin,f,size=1,page=i)['rows'][0]
+             for i in range(1,first['total']+1)]
+    assert [r['point_alarm_records'] for r in pages] == sorted([r['point_alarm_records'] for r in pages],reverse=True)
+    assert len({r['id'] for r in pages}) == first['total']
+    # Detail-only filters do not change the point total used by the points tab.
+    filtered = q.records_page(conn,limited,f,std_status='first_alarm')['rows']
+    assert len(filtered)==3 and all(r['point_alarm_records']==4 for r in filtered)
+    assert all(r['scene']=='环境类' for r in q.records_page(conn,limited,f)['rows'])
+    assert len(q.point_grid(conn,limited,f)['sites'][0]['points'])==1
+    # Restrict date and verify both endpoints recompute the same counts.
+    historical = q.Filters(site_id=1,scene='环境类',date_from='2000-01-01',date_to='2000-01-01')
+    assert q.point_grid(conn,admin,historical)['sites'][0]['points'][0]['point_alarm_records']==1
+    assert q.records_page(conn,admin,historical)['rows'][0]['point_alarm_records']==1

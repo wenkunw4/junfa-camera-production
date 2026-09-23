@@ -267,7 +267,7 @@ def _csv_stream(rows: list[dict], columns: list[tuple[str, str]]):
 
 REC_COLS = [("src_created_at", "时间"), ("project", "项目"), ("std_site", "标准地块"),
             ("sub_site", "子地块"), ("location", "位置"), ("point_code", "点位"),
-            ("rule_code", "规则"), ("scene", "场景"), ("ai_verdict", "AI判定"),
+            ("point_alarm_records", "点位报警量"), ("rule_code", "规则"), ("scene", "场景"), ("ai_verdict", "AI判定"),
             ("ai_conclusion", "AI识别结论"), ("review_verdict", "复核结果"),
             ("raw_status", "状态"), ("is_misjudge", "是否属于AI误判"), ("handled_at", "处理完成时间（源时间减15分钟）"), ("handling_minutes", "处理耗时（分钟）"),
             ("alarm_times", "持续报警次数"),
