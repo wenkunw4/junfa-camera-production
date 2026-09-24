@@ -93,8 +93,7 @@ function visibleSites(sites) {
 function trendChart() {
   return lineChart(state.data.by_day, [
     { key:"n", label:"巡检", color:"#2fd3e1" },
-    { key:"escalated", label:"已派单记录", color:"#f5a623" },
-    { key:"closed", label:"当前AI正常", color:"#3ddc97" }],132,Math.max(180,($("#panel-right").clientWidth||308)-28));
+    { key:"escalated", label:"已派单记录", color:"#f5a623" }],132,Math.max(180,($("#panel-right").clientWidth||308)-28));
 }
 function refreshPanelGeometry() {
   $("#chart-tip").hidden=true;
@@ -184,8 +183,6 @@ function renderPanels() {
           <span class="n">有效 ${num(k.points_valid)} · 无效 ${num(k.points_invalid)}</span></div>
         <div class="kpi" role="button" tabindex="0" data-kpi="alarms"><span class="k">报警记录</span><span class="v">${num(k.alarm_records)}</span>
           <span class="n">每条计 1，不累加连续次数</span></div>
-        <div class="kpi ok" role="button" tabindex="0" data-kpi="recovered"><span class="k">AI 判断正常</span><span class="v">${num(k.closed)}</span>
-          <span class="n">占巡检记录 ${pct(k.closed, k.records)}%</span></div>
         <div class="kpi alert" role="button" tabindex="0" data-kpi="orders"><span class="k">实际工单</span><span class="v">${num(k.orders)}</span>
           <span class="n">完成 ${num(k.order_done)}，待处理 ${num(openOrders)}；误判 ${num(k.order_rejected)}，未知 ${num(k.order_unknown)}</span></div>
         <div class="kpi bad" role="button" tabindex="0" data-kpi="high"><span class="k">升至项目总+</span><span class="v">${num(k.high_escalation)}</span>
@@ -226,7 +223,7 @@ function renderPanels() {
       const site = d.sites.find(s => String(s.site_id) === String(state.filters.site_id)) ||
         { site_id: null, sub_site: "当前筛选范围", project: state.filters.std_site };
       openDrawer(site, kind === "points" ? "points" : ["orders","feedback"].includes(kind) ? "orders" : "records",
-        kind === "misjudge" ? { misjudge_only: true } : kind === "feedback" ? { feedback_only: true } : kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "recovered" ? { std_status: "first_alarm", std_review: "resolved" } : kind === "high" ? { min_level: "4" } : {});
+        kind === "misjudge" ? { misjudge_only: true } : kind === "feedback" ? { feedback_only: true } : kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "high" ? { min_level: "4" } : {});
     };
     el.addEventListener("click", open);
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
