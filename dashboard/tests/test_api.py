@@ -47,6 +47,22 @@ def test_export_matches_record_filter(client):
     assert r.status_code==200 and len(r.text.splitlines())==1
 
 
+def test_ai_normal_drilldown_and_export_match_first_alarm_resolved_count(client, conn, seed):
+    db.execute(conn, "UPDATE dash_record SET std_status='first_alarm',std_review='resolved' WHERE record_id='r1env'")
+    seed('dash_record', source_id=1, record_id='exclude-multiple', site_id=1,
+         std_scene='环境类', std_status='repeat_alarm', std_review='resolved')
+    seed('dash_record', source_id=1, record_id='exclude-old-normal', site_id=1,
+         std_scene='环境类', std_status='auto_cleared', std_review='resolved')
+    params = {'std_status': 'first_alarm', 'std_review': 'resolved'}
+    data = client.get('/api/dashboard').json()
+    detail = client.get('/api/records', params=params).json()
+    assert data['kpi']['closed'] == detail['total'] == 1
+    assert detail['rows'][0]['record_id'] == 'r1env'
+    exported = client.get('/api/export/records', params=params)
+    assert exported.status_code == 200 and len(exported.text.splitlines()) == 2
+    assert 'exclude-multiple' not in exported.text and 'exclude-old-normal' not in exported.text
+
+
 def test_end_date_includes_fractional_last_second(client,conn):
     db.execute(conn,"UPDATE dash_record SET src_created_at=%s WHERE record_id='r1env'",[dt.datetime(2026,9,1,23,59,59,500000)])
     assert client.get('/api/records?from=2026-09-01&to=2026-09-01').json()['total']==1

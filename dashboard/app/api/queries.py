@@ -619,13 +619,13 @@ def site_map(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
 # ───────────────────── 单页总览 ─────────────────────
 
 def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
-    """首页聚合。巡检按创建日，工单按工单创建日；AI恢复与人工完成分开。"""
+    """首页聚合。巡检按创建日，工单按工单创建日；AI判断正常按首次报警且已处理统计。"""
     w, a = f.where(user)
     sperm, sargs = f.sites(user)
 
     kpi = db.one(conn, f"""
         SELECT COUNT(*)                                          AS records,
-               SUM(std_status = 'auto_cleared')                  AS closed,
+               SUM(std_status='first_alarm' AND std_review='resolved') AS closed,
                SUM(std_status IN ('first_alarm','repeat_alarm'))  AS persisting,
                SUM(std_review = 'escalated')                     AS escalated,
                SUM(std_review = 'escalated' AND std_status = 'auto_cleared') AS escalated_recovered,
@@ -637,7 +637,7 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
     by_day = db.query(conn, f"""
         SELECT DATE(src_created_at) AS d, COUNT(*) AS n,
                SUM(std_review='escalated') AS escalated,
-               SUM(std_status='auto_cleared') AS closed
+               SUM(std_status='first_alarm' AND std_review='resolved') AS closed
           FROM dash_record r WHERE {w} AND src_created_at IS NOT NULL
          GROUP BY DATE(src_created_at) ORDER BY d
     """, a)
@@ -661,7 +661,7 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                COUNT(r.id)                                                   AS records,
                SUM(r.std_review='escalated')                                 AS escalated,
                SUM(r.std_review='escalated' AND r.std_status='auto_cleared') AS escalated_recovered,
-               SUM(r.std_status='auto_cleared')                              AS closed,
+               SUM(r.std_status='first_alarm' AND r.std_review='resolved')    AS closed,
                MAX(r.src_created_at)                                         AS last_at
           FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
          WHERE {sperm}

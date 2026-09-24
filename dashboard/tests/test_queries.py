@@ -67,6 +67,34 @@ def test_order_date_is_order_creation_not_record_creation(conn, dataset, seed):
     assert q.dashboard(conn,admin,f)['kpi']['orders'] == q.orders_page(conn,admin,f)['total'] == 0
 
 
+def test_ai_normal_counts_only_first_alarm_and_resolved_across_summary_trend_and_detail(conn, dataset, seed):
+    limited, admin = dataset
+    day = dt.datetime(2026, 9, 1, 10)
+    for rid, status, review, sid, scene, deleted, when in [
+        ('match', 'first_alarm', 'resolved', 1, '环境类', 0, day),
+        ('pending', 'first_alarm', 'none', 1, '环境类', 0, day),
+        ('multi', 'repeat_alarm', 'resolved', 1, '环境类', 0, day),
+        ('old_normal', 'auto_cleared', 'resolved', 1, '环境类', 0, day),
+        ('deleted', 'first_alarm', 'resolved', 1, '环境类', 1, day),
+        ('other_scene', 'first_alarm', 'resolved', 1, '秩序类', 0, day),
+        ('other_site', 'first_alarm', 'resolved', 2, '环境类', 0, day),
+        ('other_day', 'first_alarm', 'resolved', 1, '环境类', 0, day + dt.timedelta(days=1)),
+    ]:
+        seed('dash_record', source_id=sid, record_id=rid, site_id=sid,
+             std_scene=scene, std_status=status, std_review=review,
+             is_deleted=deleted, src_created_at=when)
+    for user, expected in [(limited, 1), (admin, 3)]:
+        f = q.Filters(date_from='2026-09-01', date_to='2026-09-01')
+        result = q.dashboard(conn, user, f)
+        detail = q.records_page(conn, user, f, std_status='first_alarm', std_review='resolved')
+        assert result['kpi']['closed'] == expected == detail['total']
+        assert sum(row['closed'] or 0 for row in result['sites']) == expected
+        assert sum(row['closed'] or 0 for row in result['by_day']) == expected
+    filtered = q.dashboard(conn, admin, q.Filters(std_site='A', site_id=1, scene='环境类',
+                                                date_from='2026-09-01', date_to='2026-09-01'))
+    assert filtered['kpi']['closed'] == 1
+
+
 def test_trend_zero_days_and_current_status(conn):
     rows = [{'d':'2026-09-01','n':2,'closed':1}, {'d':'2026-09-03','n':1,'closed':0}]
     out = q.fill_days(rows,q.Filters(date_from='2026-09-01',date_to='2026-09-04'))

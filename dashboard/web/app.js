@@ -226,7 +226,7 @@ function renderPanels() {
       const site = d.sites.find(s => String(s.site_id) === String(state.filters.site_id)) ||
         { site_id: null, sub_site: "当前筛选范围", project: state.filters.std_site };
       openDrawer(site, kind === "points" ? "points" : ["orders","feedback"].includes(kind) ? "orders" : "records",
-        kind === "misjudge" ? { misjudge_only: true } : kind === "feedback" ? { feedback_only: true } : kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "recovered" ? { std_status: "auto_cleared" } : kind === "high" ? { min_level: "4" } : {});
+        kind === "misjudge" ? { misjudge_only: true } : kind === "feedback" ? { feedback_only: true } : kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "recovered" ? { std_status: "first_alarm", std_review: "resolved" } : kind === "high" ? { min_level: "4" } : {});
     };
     el.addEventListener("click", open);
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });
