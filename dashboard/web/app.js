@@ -192,8 +192,6 @@ function renderPanels() {
           <span class="n">报警 5 次以上</span></div>
         <div class="kpi"><span class="k">报警点位占比</span><span class="v">${rate(k.alarm_point_rate)}</span>
           <span class="n">有报警 ${num(k.alarming_points)} / 当前有效 ${num(k.points_valid)} 个</span></div>
-        <div class="kpi ok" role="button" tabindex="0" data-kpi="handled"><span class="k">报警记录已处理率</span><span class="v">${rate(k.handled_rate)}</span>
-          <span class="n">已处理 ${num(k.handled_records)} / 报警 ${num(k.alarm_records)} 条</span></div>
         <div class="kpi" role="button" tabindex="0" data-kpi="misjudge"><span class="k">AI 误判率</span><span class="v">${rate(k.misjudge_rate)}</span>
           <span class="n">误判 ${num(k.misjudge_records)} / 排除首次后 ${num(k.misjudge_base)} 条；未标记 ${num(k.misjudge_unmarked)}</span></div>
         <div class="kpi" role="button" tabindex="0" data-kpi="feedback"><span class="k">工单反馈率</span><span class="v">${rate(k.feedback_rate)}</span>
