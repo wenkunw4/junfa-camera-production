@@ -193,8 +193,7 @@ function renderPanels() {
           <span class="n">误判 ${num(k.misjudge_records)} / 排除首次后 ${num(k.misjudge_base)} 条；未标记 ${num(k.misjudge_unmarked)}</span></div>
         <div class="kpi" role="button" tabindex="0" data-kpi="feedback"><span class="k">工单反馈率</span><span class="v">${rate(k.feedback_rate)}</span>
           <span class="n">有反馈 ${num(k.feedback_orders)} / 工单 ${num(k.orders)} 条${k.feedback_unknown ? `；${num(k.feedback_unknown)} 条待同步` : ""}</span></div>
-        <div class="kpi points-kpi" role="button" tabindex="0" data-kpi="handled"><span class="k">平均报警处理耗时</span><span class="v">${duration(k.avg_handling_minutes)}</span>
-          <span class="n">${num(k.handling_samples)} 条有效样本</span></div>
+        <div class="kpi points-kpi" role="button" tabindex="0" data-kpi="handled"><span class="k">平均报警处理耗时</span><span class="v">${duration(k.avg_handling_minutes)}</span></div>
       </div>
     </div>
     <div class="sec">
