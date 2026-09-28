@@ -328,14 +328,11 @@ function focusSite(id, k = 3) {
 
 function showTip(e, s) {
   const t = $("#tip");
-  const openOrders = (s.order_pending || 0);
   t.innerHTML = `<b>${esc(s.sub_site)}</b>
     <div class="g">
       <span>点位</span><span>${num(s.p_total)}</span>
       <span>报警记录</span><span>${num(s.alarm_records ?? s.records)}</span>
       <span>工单</span><span>${num(s.orders)}</span>
-      <span>工单已完成</span><span style="color:var(--green)">${num(s.order_done)}</span>
-      <span>待整改/复核</span><span style="color:${openOrders ? "var(--orange)" : "var(--ink-3)"}">${num(openOrders)}</span>
       <span>点位故障</span><span style="color:${s.p_fault ? "var(--red)" : "var(--ink-3)"}">${num(s.p_fault)}</span>
     </div>
     <div class="foot">${esc(s.district || s.project || "")}${

@@ -158,7 +158,7 @@ function renderPanels() {
     <div class="sec">
       <h3>地块总览</h3>
       <div class="site-count"><span>已上线地块</span><strong>${num(d.sites.length)}<small> 个</small></strong></div>
-      <p class="note">每行数字依次为：报警记录 / 工单 / 工单完成；⚠ 为报错点位数。</p>
+      <p class="note">每行数字依次为：报警记录 / 工单；⚠ 为报错点位数。</p>
       <form id="site-search" class="filters" style="margin-bottom:10px">
         <input name="q" aria-label="搜索地块" placeholder="搜索标准地块、子地块" value="${esc(state.siteSearch)}" style="width:100%">
         <select name="sort" aria-label="地块排序">${[["alarm_records","报警量排序"],["p_fault","报错点位排序"],["order_pending","待处理工单排序"]]
@@ -168,7 +168,7 @@ function renderPanels() {
       <div class="slist${state.listOpen ? "" : " folded"}">${visibleSites(d.sites).map(s => `
         <div class="srow" data-site="${s.site_id}">
           <span class="nm">${esc(s.sub_site)}<small>${esc(s.district || s.project || "")}　点位 ${s.p_total}</small></span>
-          <span class="st"><i>${num(s.alarm_records ?? s.records)}</i><i class="a">${num(s.orders)}</i><i class="c">${num(s.order_done)}</i>${
+          <span class="st"><i>${num(s.alarm_records ?? s.records)}</i><i class="a">${num(s.orders)}</i>${
             s.p_fault ? `<i class="f">⚠${s.p_fault}</i>` : ""}<i class="loc" data-loc title="在地图上定位">◎</i></span>
         </div>`).join("")}</div>
       ${shown > FOLD_AT ? `<button class="ghost foldbtn" id="foldbtn">${
