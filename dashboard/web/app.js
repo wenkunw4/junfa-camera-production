@@ -204,7 +204,6 @@ function renderPanels() {
     <div class="sec">
       <h3>场景分布</h3>
       ${bars(d.by_scene, "scene", "n")}
-      ${k.scene_unmatched ? `<p class="note">${num(k.scene_unmatched)} 条历史记录未匹配到当前点位场景，未计入本图。</p>` : ""}
     </div>
     <div class="sec">
       <h3>告警升级层级</h3>
