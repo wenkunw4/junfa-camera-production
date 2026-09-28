@@ -68,6 +68,7 @@ def conn():
         'dash_point': ['err_log TEXT','err_at DATETIME'],
         'dash_order_record': ['rec_source_id INTEGER'],
         'dash_order': ['has_order_feedback INTEGER','has_ai_feedback INTEGER'],
+        'dash_record': ['source_alarm_minutes REAL'],
         'dash_user': ['open_id TEXT','source TEXT'],
         'dash_site_owner': [f'{x}_ids TEXT' for x in ('owner','reviewer','manager','director','proj_head','func_head')],
     }

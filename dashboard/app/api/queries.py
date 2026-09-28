@@ -210,10 +210,20 @@ def handled_time(row, source_time, eligible=True):
     row["handling_minutes"] = round(seconds / 60, 1) if seconds is not None and seconds >= 0 else None
 
 
+def handling_sample_condition(alias="r"):
+    return f"({alias}.std_status='first_alarm' AND {alias}.source_alarm_minutes>0)"
+
+
+def record_handling_minutes(row):
+    """先按源时长 > 0 入样，再减 15 分钟；不额外按复核状态过滤或截断。"""
+    value = row.get("source_alarm_minutes")
+    return float(value) - 15 if row.get("std_status") == "first_alarm" and value is not None and value > 0 else None
+
+
 def alarm_metrics(conn, user, f: Filters):
     w, args = f.where(user)
     rows = db.query(conn, f"SELECT r.site_id,r.point_code,r.current_scene,r.std_review,"
-                         f"r.src_created_at,r.src_updated_at FROM {CURRENT_RECORDS} r "
+                         f"r.std_status,r.source_alarm_minutes FROM {CURRENT_RECORDS} r "
                          f"WHERE {w} AND {alarm_condition()}", args)
     per_site, alarm_points, durations = {}, set(), []
     handled = invalid = missing = 0
@@ -224,13 +234,14 @@ def alarm_metrics(conn, user, f: Filters):
             alarm_points.add((sid, row["point_code"], row["current_scene"]))
         if row["std_review"] == "resolved":
             handled += 1
-            handled_time(row, row["src_updated_at"])
-            if row["handling_minutes"] is not None:
-                durations.append(row["handling_minutes"])
-            elif row["handled_at"] and row["src_created_at"]:
-                invalid += 1
-            else:
+        if row["std_status"] == "first_alarm":
+            duration = record_handling_minutes(row)
+            if duration is not None:
+                durations.append(duration)
+            elif row["source_alarm_minutes"] is None:
                 missing += 1
+            else:
+                invalid += 1
     return {"alarm_records": len(rows), "handled_records": handled,
             "handled_rate": round(100 * handled / len(rows), 1) if rows else None,
             "avg_handling_minutes": round(sum(durations) / len(durations), 1) if durations else None,
@@ -379,10 +390,12 @@ def site_detail(conn, user, site_id: int, f: Filters) -> dict[str, Any]:
 
 def records_page(conn, user, f: Filters, *, std_status: str | None = None,
                  std_review: str | None = None, keyword: str | None = None,
-                 min_level: int | None = None, alarm_only: bool = False, misjudge_only: bool = False, page: int = 1, size: int = 50) -> dict[str, Any]:
+                 min_level: int | None = None, alarm_only: bool = False, misjudge_only: bool = False, handling_only: bool = False, page: int = 1, size: int = 50) -> dict[str, Any]:
     w, a = f.where(user)
     if alarm_only:
         w += " AND " + alarm_condition()
+    if handling_only:
+        w += " AND " + handling_sample_condition()
     if misjudge_only:
         w += " AND COALESCE(r.std_status,'')<>'first_alarm' AND TRIM(r.is_misjudge)='是'"
     if std_status:
@@ -405,7 +418,7 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
                r.rule_code, r.current_scene AS scene, r.ai_verdict, r.std_ai_verdict,
                r.ai_conclusion, r.review_verdict, r.std_review, r.raw_status,
                r.std_status, r.is_misjudge, r.alarm_times, r.escalation_lv, r.photo_tokens,
-               r.src_created_at, r.src_updated_at,
+               r.src_created_at, r.src_updated_at, r.source_alarm_minutes,
                s.project, s.std_site, s.sub_site,
                COALESCE(pa.point_alarm_records,0) AS point_alarm_records,
                (SELECT GROUP_CONCAT(o.order_no) FROM dash_order_record orr
@@ -419,6 +432,7 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
     for r in rows:
         r["escalation_label"] = escalation_label(r["escalation_lv"])
         handled_time(r, r["src_updated_at"], r["std_review"] == "resolved")
+        r["handling_minutes"] = record_handling_minutes(r)
     return {"total": total, "page": page, "size": size, "rows": rows}
 
 

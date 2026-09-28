@@ -194,7 +194,7 @@ function renderPanels() {
         <div class="kpi" role="button" tabindex="0" data-kpi="feedback"><span class="k">工单反馈率</span><span class="v">${rate(k.feedback_rate)}</span>
           <span class="n">有反馈 ${num(k.feedback_orders)} / 工单 ${num(k.orders)} 条${k.feedback_unknown ? `；${num(k.feedback_unknown)} 条待同步` : ""}</span></div>
         <div class="kpi points-kpi" role="button" tabindex="0" data-kpi="handled"><span class="k">平均报警处理耗时</span><span class="v">${duration(k.avg_handling_minutes)}</span>
-          <span class="n">${num(k.handling_samples)} 条有效样本；缺时间 ${num(k.handling_missing)}，时间异常 ${num(k.handling_invalid)}</span></div>
+          <span class="n">${num(k.handling_samples)} 条有效样本</span></div>
       </div>
     </div>
     <div class="sec">
@@ -223,7 +223,7 @@ function renderPanels() {
       const site = d.sites.find(s => String(s.site_id) === String(state.filters.site_id)) ||
         { site_id: null, sub_site: "当前筛选范围", project: state.filters.std_site };
       openDrawer(site, kind === "points" ? "points" : ["orders","feedback"].includes(kind) ? "orders" : "records",
-        kind === "misjudge" ? { misjudge_only: true } : kind === "feedback" ? { feedback_only: true } : kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { alarm_only: true, std_review: "resolved" } : kind === "high" ? { min_level: "4" } : {});
+        kind === "misjudge" ? { misjudge_only: true } : kind === "feedback" ? { feedback_only: true } : kind === "alarms" ? { alarm_only: true } : kind === "handled" ? { handling_only: true } : kind === "high" ? { min_level: "4" } : {});
     };
     el.addEventListener("click", open);
     el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } });

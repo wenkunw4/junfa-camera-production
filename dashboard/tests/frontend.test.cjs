@@ -219,9 +219,9 @@ test('handled timestamp, missing values and metric detail filters are consistent
   const html=h.run(`tableRecords({rows:[{handled_at:'2026-09-22T12:45:00',handling_minutes:30}]})`);
   assert.match(html,/2026-09-22 12:45/);assert.match(html,/30 分钟/);
   assert.equal(h.run('rate(null)'),'—');assert.equal(h.run('duration(null)'),'—');
-  h.run('state.detail={alarm_only:true,std_review:"resolved"}');
-  assert.match(h.run('detailTools("records",state.detail)'),/alarm_only=true/);
-  assert.match(h.run('detailTools("records",state.detail)'),/std_review=resolved/);
+  h.run('state.detail={handling_only:true}');
+  assert.match(h.run('detailTools("records",state.detail)'),/handling_only=true/);
+  assert.equal(h.run('duration(-5)'),'-5 分钟');
 });
 
 test('chart hover targets contain exact dates and every series including zeros',()=>{

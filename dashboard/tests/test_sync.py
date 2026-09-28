@@ -162,3 +162,16 @@ def test_feedback_lookup_changes_refresh_on_full_sync_even_without_entity_time_c
     item['fields']['AI误判反馈进度']={'value':[{'text':'未反馈'}]}
     run(conn,source,Remote([item]))
     assert db.scalar(conn,'SELECT has_ai_feedback FROM dash_order')==0
+
+
+@pytest.mark.parametrize('value,expected', [({'type': 2, 'value': [26]}, 26),
+    ({'type': 2, 'value': [25.75]}, 25.75), (0, 0), (-3, -3),
+    (None, None), ({'type': 2, 'value': []}, None), ('NaN', None),
+    ('Infinity', None), ('#ERROR!', None), (True, None)])
+def test_source_alarm_duration_sync_preserves_formula_minutes(conn, source, value, expected):
+    remote = Remote([{'record_id': 'duration', 'fields': {'报警时长': value}}])
+    run(conn, source, remote)
+    assert db.scalar(conn, "SELECT source_alarm_minutes FROM dash_record WHERE record_id='duration'") == expected
+    updated = Remote([{'record_id': 'duration', 'fields': {'报警时长': {'type': 2, 'value': [37.5]}}}])
+    assert run(conn, source, updated)['changed'] == 1
+    assert db.scalar(conn, "SELECT source_alarm_minutes FROM dash_record WHERE record_id='duration'") == 37.5

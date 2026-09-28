@@ -170,3 +170,19 @@ def test_current_scene_chart_filter_detail_export_and_photo_agree(client, conn):
     db.execute(conn, "UPDATE dash_point SET scene='秩序类' WHERE point_code='P1env'")
     assert client.get('/api/photo/r1env/0?source_id=1').status_code == 404
     main.app.state.feishu.media_download_url.assert_not_called()
+
+
+def test_handling_sample_api_and_export_match_metric(client, conn, seed):
+    db.execute(conn, "UPDATE dash_record SET std_status='first_alarm',source_alarm_minutes=35,std_review='none' WHERE record_id='r1env'")
+    for name, status, duration in [('zero', 'first_alarm', 0), ('repeat', 'repeat_alarm', 50), ('yes', 'first_alarm', 25)]:
+        seed('dash_record', source_id=1, record_id=name, location=name, site_id=1,
+             point_code='P1env', std_status=status, source_alarm_minutes=duration)
+    db.execute(conn, "UPDATE dash_record SET std_status='first_alarm',source_alarm_minutes=999 WHERE record_id='r1security'")
+    k = client.get('/api/dashboard').json()['kpi']
+    detail = client.get('/api/records?handling_only=true').json()
+    assert k['handling_samples'] == detail['total'] == 2
+    assert k['avg_handling_minutes'] == 15
+    assert {r['record_id'] for r in detail['rows']} == {'r1env', 'yes'}
+    out = client.get('/api/export/records?handling_only=true')
+    assert out.status_code == 200 and len(out.text.splitlines()) == 3
+    assert 'yes' in out.text and 'zero' not in out.text and 'repeat' not in out.text

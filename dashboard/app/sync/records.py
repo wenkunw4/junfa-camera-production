@@ -14,7 +14,7 @@ from typing import Any
 
 from .. import db
 from ..feishu import Feishu, FeishuError, updated_after_filter
-from ..mapping import (Mapper, as_dt, as_file_tokens, as_number, as_text,
+from ..mapping import (Mapper, as_dt, as_file_tokens, as_float, as_number, as_text,
                        content_hash, escalation_level, link_ids)
 
 log = logging.getLogger(__name__)
@@ -22,7 +22,7 @@ log = logging.getLogger(__name__)
 REC_UPDATE_COLS = [
     "site_id", "auto_no", "unit_name", "point_code", "rule_code", "location",
     "scene", "std_scene", "ai_verdict", "std_ai_verdict", "ai_conclusion",
-    "review_verdict", "std_review", "raw_status", "std_status", "alarm_times",
+    "review_verdict", "std_review", "raw_status", "std_status", "alarm_times", "source_alarm_minutes",
     "escalation_lv", "is_misjudge", "misjudge_note", "photo_tokens",
     "src_created_at", "src_updated_at", "synced_at", "content_hash", "is_deleted",
 ]
@@ -62,6 +62,7 @@ def build_record_row(source_id: int, site_id: int | None, it: dict,
         "raw_status": (status_raw or "")[:64] or None,
         "std_status": mapper.map("status", status_raw),
         "alarm_times": alarm,
+        "source_alarm_minutes": as_float(f.get("报警时长")),
         "escalation_lv": escalation_level(alarm),
         "is_misjudge": (as_text(f.get("是否属于AI误判")) or "")[:16] or None,
         "misjudge_note": as_text(f.get("AI误判说明")),

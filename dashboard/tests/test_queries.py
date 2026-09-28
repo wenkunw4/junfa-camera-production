@@ -187,7 +187,7 @@ def test_handled_time_is_adjusted_only_for_resolved_records(conn, dataset):
     db.execute(conn, "UPDATE dash_record SET std_review='resolved',src_created_at=%s,src_updated_at=%s WHERE record_id='r1env'", (start, dt.datetime(2026, 9, 2, 0, 10)))
     row = q.records_page(conn, limited, q.Filters())['rows'][0]
     assert row['handled_at'] == dt.datetime(2026, 9, 1, 23, 55)
-    assert row['handling_minutes'] == 25
+    assert row['handling_minutes'] is None  # 不用时间戳推算源报警时长。
     db.execute(conn, "UPDATE dash_record SET src_updated_at=%s WHERE record_id='r1env'", (start,))
     row = q.records_page(conn, limited, q.Filters())['rows'][0]
     assert row['handled_at'] == start - dt.timedelta(minutes=15)
@@ -217,7 +217,7 @@ def test_alarm_metrics_do_not_sum_streaks_or_count_normal_and_disabled_points(co
     limited, admin = dataset
     start = dt.datetime(2026, 9, 1, 9)
     db.execute(conn, 'UPDATE dash_record SET src_created_at=%s,alarm_times=100', (start,))
-    db.execute(conn, "UPDATE dash_record SET std_review='resolved',src_updated_at=%s WHERE record_id='r1env'", (start+dt.timedelta(minutes=45),))
+    db.execute(conn, "UPDATE dash_record SET std_review='resolved',std_status='first_alarm',source_alarm_minutes=45,src_updated_at=%s WHERE record_id='r1env'", (start+dt.timedelta(minutes=45),))
     db.execute(conn, "UPDATE dash_point SET is_active=0 WHERE record_id='p2env'")
     seed('dash_record', source_id=1, record_id='normal', site_id=1, point_code='P1env', std_scene='环境类', std_status='auto_cleared', std_review='none', alarm_times=0, src_created_at=start)
     seed('dash_record', source_id=1, record_id='same-point', site_id=1, point_code='P1env', std_scene='环境类', std_status='first_alarm', std_review='resolved', alarm_times=101, src_created_at=start)
@@ -233,7 +233,7 @@ def test_alarm_metrics_do_not_sum_streaks_or_count_normal_and_disabled_points(co
     assert limited_k['alarm_records'] == 2 and limited_k['alarming_points'] == 1
     none = q.dashboard(conn, admin, q.Filters(date_from='2099-01-01'))['kpi']
     assert none['alarm_records'] == 0 and none['handled_rate'] is None and none['avg_handling_minutes'] is None
-    db.execute(conn, "UPDATE dash_record SET src_updated_at=src_created_at WHERE record_id='r1env'")
+    db.execute(conn, "UPDATE dash_record SET source_alarm_minutes=0 WHERE record_id='r1env'")
     assert q.dashboard(conn, limited, q.Filters())['kpi']['handling_invalid'] == 1
 
 
@@ -382,3 +382,34 @@ def test_duplicate_point_config_never_multiplies_history_or_guesses_conflicting_
     assert result['kpi']['scene_unmatched'] == 1
     assert result['by_scene'] == [{'scene': '秩序类', 'n': 1, 'escalated': 1}]
     assert q.records_page(conn, admin, q.Filters(site_id=1, scene='环境类'))['total'] == 0
+
+
+def test_handling_samples_use_source_positive_first_alarms_before_adjustment(conn, dataset, seed):
+    limited, admin = dataset
+    date = dt.datetime(2026, 9, 1, 9)
+    examples = [('positive', 'first_alarm', 45.5, 'none'),
+                ('short', 'first_alarm', 10, 'resolved'),
+                ('exact', 'first_alarm', 15, 'escalated'),
+                ('zero', 'first_alarm', 0, 'resolved'),
+                ('negative', 'first_alarm', -5, 'resolved'),
+                ('missing', 'first_alarm', None, 'resolved'),
+                ('repeat', 'repeat_alarm', 900, 'resolved')]
+    for rid, status, minutes, review in examples:
+        seed('dash_record', source_id=1, record_id=rid, site_id=1, point_code='P1env',
+             std_status=status, source_alarm_minutes=minutes, std_review=review,
+             src_created_at=date)  # 无完成时间仍可用源时长计算。
+    seed('dash_record', source_id=2, record_id='unauthorized', site_id=2, point_code='P2env',
+         std_status='first_alarm', source_alarm_minutes=1000, src_created_at=date)
+    f = q.Filters(date_from='2026-09-01', date_to='2026-09-01')
+    k = q.dashboard(conn, limited, f)['kpi']
+    assert k['handling_samples'] == 3 and k['avg_handling_minutes'] == 8.5
+    assert k['handling_missing'] == 1 and k['handling_invalid'] == 2
+    detail = q.records_page(conn, limited, f, handling_only=True)
+    assert detail['total'] == 3
+    assert {r['record_id']: r['handling_minutes'] for r in detail['rows']} == {
+        'positive': 30.5, 'short': -5, 'exact': 0}
+    assert q.records_page(conn, limited, f, handling_only=True, page=2, size=2)['total'] == 3
+    assert len(q.records_page(conn, limited, f, handling_only=True, page=2, size=2)['rows']) == 1
+    assert q.dashboard(conn, limited, q.Filters(scene='秩序类'))['kpi']['handling_samples'] == 0
+    assert q.dashboard(conn, limited, q.Filters(date_to='2026-08-31'))['kpi']['avg_handling_minutes'] is None
+    assert q.dashboard(conn, admin, f)['kpi']['handling_samples'] == 4

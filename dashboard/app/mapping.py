@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 import logging
 from typing import Any
 
@@ -131,6 +132,21 @@ def as_number(v: Any) -> int | None:
     try:
         return int(float(str(v).strip()))
     except (TypeError, ValueError):
+        return None
+
+
+def as_float(v: Any) -> float | None:
+    """保留数值公式的小数；空值和非有限数值不充当 0。"""
+    if isinstance(v, dict):
+        return as_float(v.get("value"))
+    if isinstance(v, list):
+        return as_float(v[0]) if len(v) == 1 else None
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        number = float(v)
+        return number if math.isfinite(number) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

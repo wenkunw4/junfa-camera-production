@@ -163,11 +163,11 @@ def site_detail(site_id: int, f: q.Filters = Depends(_filters),
 
 @app.get("/api/records")
 def records(f: q.Filters = Depends(_filters), std_status: str | None = None,
-            std_review: str | None = None, keyword: str | None = None, alarm_only: bool = False, misjudge_only: bool = False,
+            std_review: str | None = None, keyword: str | None = None, alarm_only: bool = False, misjudge_only: bool = False, handling_only: bool = False,
             min_level: int | None = Query(None, ge=1, le=5), page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=500),
             user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
     return q.records_page(c, user, f, std_status=std_status, std_review=std_review,
-                          keyword=keyword, min_level=min_level, alarm_only=alarm_only, misjudge_only=misjudge_only, page=page, size=size)
+                          keyword=keyword, min_level=min_level, alarm_only=alarm_only, misjudge_only=misjudge_only, handling_only=handling_only, page=page, size=size)
 
 
 @app.get("/api/orders")
@@ -291,7 +291,7 @@ ORD_COLS = [("order_no", "工单编号"), ("src_created_at", "创建时间"),
 
 @app.get("/api/export/{kind}")
 def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None = None,
-           std_review: str | None = None, keyword: str | None = None, alarm_only: bool = False, misjudge_only: bool = False,
+           std_review: str | None = None, keyword: str | None = None, alarm_only: bool = False, misjudge_only: bool = False, handling_only: bool = False,
            feedback_only: bool = False,
            min_level: int | None = Query(None, ge=1, le=5), user: CurrentUser = Depends(load_user), c=Depends(conn_dep)):
     """导出受同一套权限约束，上限 20000 行。"""
@@ -302,7 +302,7 @@ def export(kind: str, f: q.Filters = Depends(_filters), std_status: str | None =
         page = 1
         while page <= 40:
             d = q.records_page(c, user, f, std_status=std_status, std_review=std_review,
-                               keyword=keyword, min_level=min_level, alarm_only=alarm_only, misjudge_only=misjudge_only, page=page, size=500)
+                               keyword=keyword, min_level=min_level, alarm_only=alarm_only, misjudge_only=misjudge_only, handling_only=handling_only, page=page, size=500)
             rows += d["rows"]
             if len(rows) >= d["total"]:
                 break
