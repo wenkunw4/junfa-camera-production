@@ -81,6 +81,7 @@ def test_ai_normal_counts_only_first_alarm_and_resolved_across_summary_trend_and
         ('other_day', 'first_alarm', 'resolved', 1, '环境类', 0, day + dt.timedelta(days=1)),
     ]:
         seed('dash_record', source_id=sid, record_id=rid, site_id=sid,
+             point_code=f"P{sid}{'env' if scene == '环境类' else 'security'}",
              std_scene=scene, std_status=status, std_review=review,
              is_deleted=deleted, src_created_at=when)
     for user, expected in [(limited, 1), (admin, 3)]:
@@ -286,24 +287,24 @@ def test_point_alarm_sort_matches_records_and_points_before_pagination(conn, dat
         row = dict(source_id=1, record_id=name, site_id=1, point_code='P1env',
                    std_scene='环境类', alarm_times=1, src_created_at=now)
         row.update(extra); seed('dash_record', **row)
-    # Same code in another site/scene must stay isolated.
+    # Same code in another site stays isolated; an old scene on this point follows current configuration.
     seed('dash_record', source_id=2, record_id='other-site', site_id=2,
          point_code='P1env', std_scene='环境类', alarm_times=1, src_created_at=now)
     seed('dash_record', source_id=1, record_id='other-scene', site_id=1,
          point_code='P1env', std_scene='秩序类', alarm_times=1, src_created_at=now)
     f = q.Filters(site_id=1, date_from=str((now-dt.timedelta(days=1)).date()))
     points = q.point_grid(conn, admin, f)['sites'][0]['points']
-    assert [(p['code'],p['point_alarm_records']) for p in points] == [('P1env',4),('P1security',1)]
+    assert [(p['code'],p['point_alarm_records']) for p in points] == [('P1env',5),('P1security',1)]
     first = q.records_page(conn, admin, f, size=1)
     assert first['rows'][0]['point_code'] == 'P1env'
-    assert first['rows'][0]['point_alarm_records'] == 4
+    assert first['rows'][0]['point_alarm_records'] == 5
     pages = [q.records_page(conn,admin,f,size=1,page=i)['rows'][0]
              for i in range(1,first['total']+1)]
     assert [r['point_alarm_records'] for r in pages] == sorted([r['point_alarm_records'] for r in pages],reverse=True)
     assert len({r['id'] for r in pages}) == first['total']
     # Detail-only filters do not change the point total used by the points tab.
     filtered = q.records_page(conn,limited,f,std_status='first_alarm')['rows']
-    assert len(filtered)==3 and all(r['point_alarm_records']==4 for r in filtered)
+    assert len(filtered)==3 and all(r['point_alarm_records']==5 for r in filtered)
     assert all(r['scene']=='环境类' for r in q.records_page(conn,limited,f)['rows'])
     assert len(q.point_grid(conn,limited,f)['sites'][0]['points'])==1
     # Restrict date and verify both endpoints recompute the same counts.
@@ -339,3 +340,45 @@ def test_available_date_limit_uses_visible_synced_records_and_orders(conn, datas
     db.execute(conn,'UPDATE dash_record SET is_deleted=1')
     db.execute(conn,'UPDATE dash_order SET is_deleted=1')
     assert q.available_date_limit(conn,limited) is None
+
+
+def test_current_point_scene_reclassifies_history_dates_orders_and_permissions(conn, dataset, seed):
+    limited, admin = dataset
+    day = dt.datetime(2026, 9, 16, 12)
+    db.execute(conn, "UPDATE dash_record SET scene='门岗类',std_scene='门岗类',src_created_at=%s WHERE record_id='r1env'", (day,))
+    seed('dash_order', source_id=11, record_id='gate-order', site_id=1,
+         std_status='open', src_created_at=day)
+    seed('dash_order_record', source_id=11, order_rec_id='gate-order', rec_source_id=1, insp_rec_id='r1env')
+    f = q.Filters(date_from='2026-09-16', date_to='2026-09-16')
+    for user in (limited, admin):
+        options = q.filter_options(conn, user, f)
+        result = q.dashboard(conn, user, f)
+        assert options['scenes'] == ['环境类']
+        assert result['by_scene'] == [{'scene': '环境类', 'n': 1, 'escalated': 1}]
+        selected = q.Filters(date_from='2026-09-16', date_to='2026-09-16', scene='环境类')
+        assert q.records_page(conn, user, selected)['rows'][0]['scene'] == '环境类'
+        assert q.orders_page(conn, user, selected)['rows'][0]['scene'] == '环境类'
+        assert q.dashboard(conn, user, selected)['kpi']['records'] == 1
+        assert q.records_page(conn, user, q.Filters(scene='门岗类'))['total'] == 0
+    assert q.filter_options(conn, admin, q.Filters(date_from='2026-09-15', date_to='2026-09-15'))['scenes'] == []
+    assert q.filter_options(conn, admin)['scenes'] == ['环境类', '秩序类']
+    # Reclassification must also respect scene-scoped permissions, including order links.
+    db.execute(conn, "UPDATE dash_point SET scene='秩序类' WHERE point_code='P1env'")
+    assert q.records_page(conn, limited, f)['total'] == 0
+    assert q.orders_page(conn, limited, f)['total'] == 0
+    assert q.filter_options(conn, limited, f)['scenes'] == []
+    assert q.dashboard(conn, admin, f)['by_scene'][0]['scene'] == '秩序类'
+
+
+def test_duplicate_point_config_never_multiplies_history_or_guesses_conflicting_scene(conn, dataset, seed):
+    _, admin = dataset
+    seed('dash_point', record_id='duplicate', point_code='P1env', site_id=1, scene='环境类', is_active=0)
+    f = q.Filters(site_id=1)
+    assert q.dashboard(conn, admin, f)['kpi']['records'] == 2
+    assert sum(row['n'] for row in q.dashboard(conn, admin, f)['by_scene']) == 2
+    db.execute(conn, "UPDATE dash_point SET scene='秩序类' WHERE record_id='duplicate'")
+    result = q.dashboard(conn, admin, f)
+    assert result['kpi']['records'] == 2
+    assert result['kpi']['scene_unmatched'] == 1
+    assert result['by_scene'] == [{'scene': '秩序类', 'n': 1, 'escalated': 1}]
+    assert q.records_page(conn, admin, q.Filters(site_id=1, scene='环境类'))['total'] == 0

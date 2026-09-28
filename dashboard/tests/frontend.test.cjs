@@ -319,3 +319,34 @@ test('date inputs enforce the latest synced day and refresh when new dates becom
   assert.equal(h.run('datesWithinLimit()'),true);
   h.run('clearTimeout(toast._t)');
 });
+
+test('date scene options ignore late responses and keep applied filters until query', async () => {
+  const h=setup();
+  h.run(`state.options={scenes:['环境类','秩序类'],sites:[],std_sites:[],max_date:'2026-09-27'};
+    state.baseOptions=state.options;applyDateLimit('2026-09-27');state.filters.scene='环境类';`);
+  h.el('#f-scene').value='环境类';h.el('#f-from').value='2026-09-16';
+  const old=h.run('refreshDateScenes()');
+  h.el('#f-from').value='2026-09-17';const latest=h.run('refreshDateScenes()');
+  assert.match(h.requests[1].url,/from=2026-09-17/);
+  assert.equal(h.el('#apply').disabled,true);
+  respond(h.requests[1],{scenes:['秩序类'],sites:[],std_sites:[]});await latest;
+  respond(h.requests[0],{scenes:['环境类'],sites:[],std_sites:[]});await old;
+  assert.equal(h.el('#f-scene').value,'');
+  assert.equal(h.run('state.filters.scene'),'环境类');
+  assert.equal(h.el('#apply').disabled,false);
+  assert.equal(h.run('state.sceneOptionsKey'),'from=2026-09-17');
+  assert.deepEqual(Array.from(h.run('state.options.scenes')),['秩序类']);
+});
+
+test('reset restores configured scenes and invalidates a pending date lookup', async () => {
+  const h=setup();
+  h.run(`state.options={scenes:['环境类','秩序类'],sites:[],std_sites:[],max_date:'2026-09-27'};
+    state.baseOptions=state.options;applyDateLimit('2026-09-27');`);
+  h.el('#f-from').value='2026-09-16';const pending=h.run('refreshDateScenes()');
+  h.el('#reset').listeners.click();
+  respond(h.requests[0],{scenes:[],sites:[],std_sites:[]});await pending;
+  assert.deepEqual(Array.from(h.run('state.options.scenes')),['环境类','秩序类']);
+  assert.equal(h.run('state.sceneOptionsKey'),'');
+  assert.equal(h.el('#apply').disabled,false);
+  respond(h.requests[1],{sites:[],by_scene:[],kpi:{}});
+});

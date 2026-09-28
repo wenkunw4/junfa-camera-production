@@ -133,8 +133,8 @@ def me(user: CurrentUser = Depends(load_user)) -> dict:
 # ───────────────────── 业务查询 ─────────────────────
 
 @app.get("/api/filters")
-def filters(user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
-    return q.filter_options(c, user)
+def filters(f: q.Filters = Depends(_filters), user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> dict:
+    return q.filter_options(c, user, f)
 
 
 @app.get("/api/overview")
@@ -224,7 +224,7 @@ def photo(record_id: str, index: int, source_id: int | None = Query(None, ge=1),
     if source_id is not None:
         w += " AND r.source_id=%s"
         args.append(source_id)
-    rows = db.query(c, f"SELECT r.photo_tokens FROM dash_record r WHERE {w} LIMIT 2", args)
+    rows = db.query(c, f"SELECT r.photo_tokens FROM {q.CURRENT_RECORDS} r WHERE {w} LIMIT 2", args)
     if len(rows) != 1 or not rows[0]["photo_tokens"]:
         raise HTTPException(404, "无截图或无权访问")
     row = rows[0]

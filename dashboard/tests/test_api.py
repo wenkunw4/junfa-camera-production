@@ -154,3 +154,19 @@ def test_date_limit_advances_after_sync_and_empty_accounts_keep_unfiltered_view(
     assert client.get('/api/filters').json()['max_date'] is None
     assert client.get('/api/dashboard').status_code==200
     assert client.get('/api/dashboard',params={'to':str(last)}).status_code==422
+
+
+def test_current_scene_chart_filter_detail_export_and_photo_agree(client, conn):
+    day = dt.datetime(2026, 9, 16, 12)
+    db.execute(conn, "UPDATE dash_record SET std_scene='门岗类',scene='门岗类',src_created_at=%s WHERE record_id='r1env'", (day,))
+    params = {'from': '2026-09-16', 'to': '2026-09-16', 'scene': '环境类'}
+    assert client.get('/api/filters', params=params).json()['scenes'] == ['环境类']
+    data = client.get('/api/dashboard', params=params).json()
+    assert data['by_scene'][0]['scene'] == '环境类'
+    rows = client.get('/api/records', params=params).json()['rows']
+    assert len(rows) == 1 and rows[0]['scene'] == '环境类'
+    exported = client.get('/api/export/records', params=params)
+    assert exported.status_code == 200 and '门岗类' not in exported.text and '环境类' in exported.text
+    db.execute(conn, "UPDATE dash_point SET scene='秩序类' WHERE point_code='P1env'")
+    assert client.get('/api/photo/r1env/0?source_id=1').status_code == 404
+    main.app.state.feishu.media_download_url.assert_not_called()

@@ -20,12 +20,23 @@ VISIBLE_SITES = ("SELECT s2.id FROM dash_site s2 "
                  "JOIN dash_source src ON src.id=ss.source_id WHERE src.is_active=1) "
                  "AND s2.reported_at IS NOT NULL")
 
+# 按同一地块、点位编码关联当前配置；重复配置只归类一次，冲突/缺失不沿用历史场景。
+CURRENT_RECORDS = """(
+  SELECT raw_record.*, point_scene.scene AS current_scene
+    FROM dash_record raw_record
+    LEFT JOIN (
+      SELECT site_id, point_code, MIN(scene) AS scene FROM dash_point
+       WHERE COALESCE(point_code,'')<>'' AND scene IS NOT NULL AND scene<>'' AND scene<>'unknown'
+       GROUP BY site_id, point_code HAVING COUNT(DISTINCT scene)=1
+    ) point_scene ON point_scene.site_id=raw_record.site_id AND point_scene.point_code=raw_record.point_code
+)"""
+
 # 工单关联的有效巡检记录；聚合去重，明细从符合条件的记录中确定性选取一条。
-ORDER_WITH_REC = """
+ORDER_WITH_REC = f"""
   FROM dash_order o
   LEFT JOIN dash_order_record orr
          ON orr.source_id = o.source_id AND orr.order_rec_id = o.record_id
-  LEFT JOIN dash_record r
+  LEFT JOIN {CURRENT_RECORDS} r
          ON r.source_id = orr.rec_source_id AND r.record_id = orr.insp_rec_id
         AND r.is_deleted = 0 AND r.site_id = o.site_id
 """
@@ -55,7 +66,7 @@ class Filters:
               date_col: str | None = None) -> tuple[str, list]:
         from .auth import site_filter
         date_col = date_col or f"{rec_alias}.src_created_at"
-        scene_col = scene_col or f"{rec_alias}.std_scene"
+        scene_col = scene_col or f"{rec_alias}.current_scene"
         clauses, args = [f"{rec_alias}.is_deleted = 0"], []
 
         perm, perm_args = site_filter(user, rec_alias, scene_col)
@@ -139,7 +150,7 @@ def fill_days(rows: list[dict], f: Filters) -> list[dict]:
 
 
 def order_metrics(conn, user, f: Filters, *, by_site=False):
-    w, a = f.where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    w, a = f.where(user, "o", scene_col="r.current_scene", date_col="o.src_created_at")
     rows = db.query(conn, f"""
         SELECT {"o.site_id," if by_site else ""}
                COUNT(DISTINCT o.id) AS orders,
@@ -165,7 +176,7 @@ def misjudge_metrics(conn, user, f: Filters):
         SELECT COUNT(*) AS misjudge_base,
                COALESCE(SUM(CASE WHEN TRIM(r.is_misjudge)='是' THEN 1 ELSE 0 END),0) AS misjudge_records,
                COALESCE(SUM(CASE WHEN r.is_misjudge IS NULL OR TRIM(r.is_misjudge)='' THEN 1 ELSE 0 END),0) AS misjudge_unmarked
-          FROM dash_record r WHERE {w} AND {eligible}
+          FROM {CURRENT_RECORDS} r WHERE {w} AND {eligible}
     """, args)
     values["misjudge_rate"] = round(100 * values["misjudge_records"] / values["misjudge_base"], 1) if values["misjudge_base"] else None
     return values
@@ -182,10 +193,10 @@ def alarm_condition(alias="r"):
 def point_alarm_totals(user, f: Filters):
     """同一地块、点位编码、场景的报警记录数，受权限及主筛选限制。"""
     w, args = f.where(user)
-    return (f"SELECT r.site_id,r.point_code,COALESCE(r.std_scene,'') AS scene,"
-            f"COUNT(*) AS point_alarm_records FROM dash_record r "
+    return (f"SELECT r.site_id,r.point_code,COALESCE(r.current_scene,'') AS scene,"
+            f"COUNT(*) AS point_alarm_records FROM {CURRENT_RECORDS} r "
             f"WHERE {w} AND {alarm_condition()} AND COALESCE(r.point_code,'')<>'' "
-            "GROUP BY r.site_id,r.point_code,COALESCE(r.std_scene,'')", args)
+            "GROUP BY r.site_id,r.point_code,COALESCE(r.current_scene,'')", args)
 
 
 def handled_time(row, source_time, eligible=True):
@@ -201,8 +212,8 @@ def handled_time(row, source_time, eligible=True):
 
 def alarm_metrics(conn, user, f: Filters):
     w, args = f.where(user)
-    rows = db.query(conn, f"SELECT r.site_id,r.point_code,r.std_scene,r.std_review,"
-                         f"r.src_created_at,r.src_updated_at FROM dash_record r "
+    rows = db.query(conn, f"SELECT r.site_id,r.point_code,r.current_scene,r.std_review,"
+                         f"r.src_created_at,r.src_updated_at FROM {CURRENT_RECORDS} r "
                          f"WHERE {w} AND {alarm_condition()}", args)
     per_site, alarm_points, durations = {}, set(), []
     handled = invalid = missing = 0
@@ -210,7 +221,7 @@ def alarm_metrics(conn, user, f: Filters):
         sid = row["site_id"]
         per_site[sid] = per_site.get(sid, 0) + 1
         if row["point_code"]:
-            alarm_points.add((sid, row["point_code"], row["std_scene"]))
+            alarm_points.add((sid, row["point_code"], row["current_scene"]))
         if row["std_review"] == "resolved":
             handled += 1
             handled_time(row, row["src_updated_at"])
@@ -242,10 +253,10 @@ def overview(conn, user, f: Filters) -> dict[str, Any]:
                COUNT(DISTINCT site_id)                             AS sites,
                MIN(src_created_at)                                 AS first_at,
                MAX(src_created_at)                                 AS last_at
-          FROM dash_record r WHERE {w}
+          FROM {CURRENT_RECORDS} r WHERE {w}
     """, a) or {}
 
-    ow, oa = f.where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    ow, oa = f.where(user, "o", scene_col="r.current_scene", date_col="o.src_created_at")
     orders = db.one(conn, f"""
         SELECT COUNT(DISTINCT o.id)                                   AS orders,
                COUNT(DISTINCT CASE WHEN o.std_status='open'      THEN o.id END) AS open_cnt,
@@ -258,24 +269,24 @@ def overview(conn, user, f: Filters) -> dict[str, Any]:
     by_day = db.query(conn, f"""
         SELECT DATE(src_created_at) AS d, COUNT(*) AS n,
                SUM(std_review='escalated') AS escalated
-          FROM dash_record r WHERE {w} AND src_created_at IS NOT NULL
+          FROM {CURRENT_RECORDS} r WHERE {w} AND src_created_at IS NOT NULL
          GROUP BY DATE(src_created_at) ORDER BY d
     """, a)
     by_scene = db.query(conn, f"""
-        SELECT std_scene AS scene, COUNT(*) AS n,
+        SELECT current_scene AS scene, COUNT(*) AS n,
                SUM(std_review='escalated') AS escalated
-          FROM dash_record r WHERE {w}
-         GROUP BY std_scene ORDER BY n DESC
+          FROM {CURRENT_RECORDS} r WHERE {w} AND r.current_scene IS NOT NULL
+         GROUP BY current_scene ORDER BY n DESC
     """, a)
     top_sites = db.query(conn, f"""
         SELECT s.id AS site_id, s.project, s.std_site, s.sub_site,
                COUNT(*) AS n, SUM(r.std_review='escalated') AS escalated
-          FROM dash_record r JOIN dash_site s ON s.id = r.site_id
+          FROM {CURRENT_RECORDS} r JOIN dash_site s ON s.id = r.site_id
          WHERE {w} GROUP BY s.id ORDER BY escalated DESC, n DESC LIMIT 10
     """, a)
     by_level = db.query(conn, f"""
         SELECT escalation_lv AS lv, COUNT(*) AS n
-          FROM dash_record r WHERE {w} AND escalation_lv > 0
+          FROM {CURRENT_RECORDS} r WHERE {w} AND escalation_lv > 0
          GROUP BY escalation_lv ORDER BY escalation_lv
     """, a)
     for r in by_level:
@@ -304,7 +315,7 @@ def site_compare(conn, user, f: Filters) -> list[dict]:
                SUM(r.escalation_lv=5)              AS lv5,
                MAX(r.src_created_at)               AS last_at,
                DATEDIFF(CURDATE(), s.onboard_date) AS observed_days
-          FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
+          FROM dash_site s LEFT JOIN {CURRENT_RECORDS} r ON r.site_id = s.id AND {w}
          WHERE {sperm}
          GROUP BY s.id ORDER BY records DESC, s.std_site
     """, a + sargs)
@@ -336,20 +347,20 @@ def site_detail(conn, user, site_id: int, f: Filters) -> dict[str, Any]:
     by_day = db.query(conn, f"""
         SELECT DATE(src_created_at) AS d, COUNT(*) AS n,
                SUM(std_review='escalated') AS escalated
-          FROM dash_record r WHERE {w} AND src_created_at IS NOT NULL
+          FROM {CURRENT_RECORDS} r WHERE {w} AND src_created_at IS NOT NULL
          GROUP BY DATE(src_created_at) ORDER BY d
     """, a)
     by_scene = db.query(conn, f"""
-        SELECT std_scene AS scene, COUNT(*) AS n FROM dash_record r
-         WHERE {w} GROUP BY std_scene ORDER BY n DESC
+        SELECT current_scene AS scene, COUNT(*) AS n FROM {CURRENT_RECORDS} r
+         WHERE {w} AND r.current_scene IS NOT NULL GROUP BY current_scene ORDER BY n DESC
     """, a)
     top_points = db.query(conn, f"""
         SELECT COALESCE(NULLIF(r.location,''), r.point_code, '未知') AS location,
-               r.std_scene AS scene, COUNT(*) AS n,
+               r.current_scene AS scene, COUNT(*) AS n,
                SUM(r.std_review='escalated') AS escalated,
                MAX(r.escalation_lv) AS max_lv
-          FROM dash_record r WHERE {w}
-         GROUP BY location, r.std_scene ORDER BY n DESC LIMIT 20
+          FROM {CURRENT_RECORDS} r WHERE {w}
+         GROUP BY location, r.current_scene ORDER BY n DESC LIMIT 20
     """, a)
     from .auth import site_filter
     operm, oargs = site_filter(user, "ow", scene_col="ow.scene")
@@ -386,12 +397,12 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
     if keyword:
         w += " AND (r.location LIKE %s OR r.ai_conclusion LIKE %s OR r.point_code LIKE %s)"
         a += [f"%{keyword}%"] * 3
-    total = db.scalar(conn, f"SELECT COUNT(*) FROM dash_record r WHERE {w}", a)
+    total = db.scalar(conn, f"SELECT COUNT(*) FROM {CURRENT_RECORDS} r WHERE {w}", a)
     alarm_sql, alarm_args = point_alarm_totals(user, f)
     size = max(1, min(size, 500))
     rows = db.query(conn, f"""
         SELECT r.id, r.record_id, r.source_id, r.site_id, r.auto_no, r.location, r.point_code,
-               r.rule_code, r.std_scene AS scene, r.ai_verdict, r.std_ai_verdict,
+               r.rule_code, r.current_scene AS scene, r.ai_verdict, r.std_ai_verdict,
                r.ai_conclusion, r.review_verdict, r.std_review, r.raw_status,
                r.std_status, r.is_misjudge, r.alarm_times, r.escalation_lv, r.photo_tokens,
                r.src_created_at, r.src_updated_at,
@@ -400,9 +411,9 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
                (SELECT GROUP_CONCAT(o.order_no) FROM dash_order_record orr
                   JOIN dash_order o ON o.source_id=orr.source_id AND o.record_id=orr.order_rec_id
                  WHERE orr.rec_source_id=r.source_id AND orr.insp_rec_id=r.record_id AND o.is_deleted=0) AS order_nos
-          FROM dash_record r LEFT JOIN dash_site s ON s.id = r.site_id
+          FROM {CURRENT_RECORDS} r LEFT JOIN dash_site s ON s.id = r.site_id
           LEFT JOIN ({alarm_sql}) pa ON pa.site_id=r.site_id AND pa.point_code=r.point_code
-                                   AND pa.scene=COALESCE(r.std_scene,'')
+                                   AND pa.scene=COALESCE(r.current_scene,'')
          WHERE {w} ORDER BY point_alarm_records DESC, r.src_created_at DESC, r.id DESC LIMIT %s OFFSET %s
     """, alarm_args + a + [size, (page - 1) * size])
     for r in rows:
@@ -414,7 +425,7 @@ def records_page(conn, user, f: Filters, *, std_status: str | None = None,
 def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
                 min_level: int | None = None, feedback_only: bool = False, page: int = 1,
                 size: int = 50) -> dict[str, Any]:
-    w, a = f.where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    w, a = f.where(user, "o", scene_col="r.current_scene", date_col="o.src_created_at")
     if feedback_only:
         w += " AND (o.has_order_feedback=1 OR o.has_ai_feedback=1)"
     if std_status:
@@ -429,7 +440,7 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
         SELECT o.id, o.record_id, o.source_id, o.order_no, o.raw_status, o.std_status,
                o.reason, o.reason_detail, o.src_created_at, o.src_updated_at,
                o.src_finished_at, picked.handled_source_at, o.has_order_feedback, o.has_ai_feedback,
-               r.location, r.point_code, r.std_scene AS scene, r.ai_conclusion,
+               r.location, r.point_code, r.current_scene AS scene, r.ai_conclusion,
                r.alarm_times, r.escalation_lv, r.photo_tokens, r.record_id AS insp_rec_id,
                s.project, s.std_site, s.sub_site,
                ow.owner, ow.director, ow.proj_head, ow.func_head
@@ -439,11 +450,11 @@ def orders_page(conn, user, f: Filters, *, std_status: str | None = None,
                      THEN MAX(r.src_updated_at) END AS handled_source_at
                 {ORDER_WITH_REC} WHERE {w} GROUP BY o.id) picked
           JOIN dash_order o ON o.id=picked.id
-          LEFT JOIN dash_record r ON r.id=picked.rec_id
+          LEFT JOIN {CURRENT_RECORDS} r ON r.id=picked.rec_id
           LEFT JOIN dash_site s ON s.id=o.site_id
           LEFT JOIN dash_site_owner ow ON ow.id=(
               SELECT MIN(ow2.id) FROM dash_site_owner ow2
-               WHERE ow2.site_id=o.site_id AND ow2.scene=r.std_scene)
+               WHERE ow2.site_id=o.site_id AND ow2.scene=r.current_scene)
          ORDER BY r.escalation_lv DESC, o.src_created_at DESC, o.id DESC
          LIMIT %s OFFSET %s
     """, a + [size, (page - 1) * size])
@@ -460,10 +471,10 @@ def available_date_limit(conn, user) -> dt.date | None:
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=8))).date()
     tomorrow = str(today + dt.timedelta(days=1)) + " 00:00:00"
     rw, ra = Filters().where(user)
-    ow, oa = Filters().where(user, "o", scene_col="r.std_scene", date_col="o.src_created_at")
+    ow, oa = Filters().where(user, "o", scene_col="r.current_scene", date_col="o.src_created_at")
     value = db.scalar(conn, f"""
         SELECT MAX(latest) FROM (
-          SELECT MAX(r.src_created_at) AS latest FROM dash_record r
+          SELECT MAX(r.src_created_at) AS latest FROM {CURRENT_RECORDS} r
            WHERE {rw} AND r.src_created_at < %s
           UNION ALL
           SELECT MAX(o.src_created_at) AS latest {ORDER_WITH_REC}
@@ -517,7 +528,7 @@ def freshness(conn, user) -> dict[str, Any]:
             "stale": stale(checked) or registry_stale or bool(problems) or job_bad}
 
 
-def filter_options(conn, user) -> dict[str, Any]:
+def filter_options(conn, user, f: Filters | None = None) -> dict[str, Any]:
     from .auth import site_filter
     # dash_site 的主键叫 id，也没有场景列，所以要显式指明
     perm, args = site_filter(user, "s", scene_col="", site_col="s.id")
@@ -528,6 +539,12 @@ def filter_options(conn, user) -> dict[str, Any]:
          ORDER BY s.std_site, s.sub_site, s.id
     """, args)
     pperm, pargs = site_filter(user, "p", scene_col="p.scene")
+    if f and (f.date_from or f.date_to):
+        dated = Filters(date_from=f.date_from, date_to=f.date_to)
+        rw, ra = dated.where(user)
+        pperm += f" AND EXISTS (SELECT 1 FROM {CURRENT_RECORDS} r WHERE {rw} " \
+                 "AND r.site_id=p.site_id AND r.point_code=p.point_code AND r.current_scene=p.scene)"
+        pargs += ra
     point_scenes = db.query(conn, f"""
         SELECT DISTINCT p.site_id, p.scene FROM dash_point p
          WHERE p.site_id IN ({VISIBLE_SITES}) AND {pperm}
@@ -563,10 +580,10 @@ def point_grid(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                p.id, p.point_code, p.point_name, p.scene, p.is_active,
                p.err_log, p.err_at,
                COALESCE(pa.point_alarm_records,0) AS point_alarm_records,
-               EXISTS (SELECT 1 FROM dash_record r
+               EXISTS (SELECT 1 FROM {CURRENT_RECORDS} r
                         WHERE r.site_id = p.site_id
                           AND r.point_code = p.point_code
-                          AND r.std_scene = p.scene AND r.is_deleted=0
+                          AND r.current_scene = p.scene AND r.is_deleted=0
                           AND r.src_created_at >= {since}) AS recent
           FROM dash_point p
           JOIN dash_site s ON s.id = p.site_id
@@ -625,29 +642,30 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
 
     kpi = db.one(conn, f"""
         SELECT COUNT(*)                                          AS records,
+               SUM(current_scene IS NULL)                       AS scene_unmatched,
                SUM(std_status='first_alarm' AND std_review='resolved') AS closed,
                SUM(std_status IN ('first_alarm','repeat_alarm'))  AS persisting,
                SUM(std_review = 'escalated')                     AS escalated,
                SUM(std_review = 'escalated' AND std_status = 'auto_cleared') AS escalated_recovered,
                SUM(escalation_lv >= 4)                           AS high_escalation,
                COUNT(DISTINCT site_id)                           AS sites
-          FROM dash_record r WHERE {w}
+          FROM {CURRENT_RECORDS} r WHERE {w}
     """, a) or {}
 
     by_day = db.query(conn, f"""
         SELECT DATE(src_created_at) AS d, COUNT(*) AS n,
                SUM(std_review='escalated') AS escalated,
                SUM(std_status='first_alarm' AND std_review='resolved') AS closed
-          FROM dash_record r WHERE {w} AND src_created_at IS NOT NULL
+          FROM {CURRENT_RECORDS} r WHERE {w} AND src_created_at IS NOT NULL
          GROUP BY DATE(src_created_at) ORDER BY d
     """, a)
     by_scene = db.query(conn, f"""
-        SELECT std_scene AS scene, COUNT(*) AS n,
+        SELECT current_scene AS scene, COUNT(*) AS n,
                SUM(std_review='escalated') AS escalated
-          FROM dash_record r WHERE {w} GROUP BY std_scene ORDER BY n DESC
+          FROM {CURRENT_RECORDS} r WHERE {w} AND r.current_scene IS NOT NULL GROUP BY current_scene ORDER BY n DESC
     """, a)
     by_level = db.query(conn, f"""
-        SELECT escalation_lv AS lv, COUNT(*) AS n FROM dash_record r
+        SELECT escalation_lv AS lv, COUNT(*) AS n FROM {CURRENT_RECORDS} r
          WHERE {w} AND escalation_lv > 0 GROUP BY escalation_lv ORDER BY escalation_lv
     """, a)
     for r in by_level:
@@ -663,7 +681,7 @@ def dashboard(conn, user, f: Filters, days: int = 7) -> dict[str, Any]:
                SUM(r.std_review='escalated' AND r.std_status='auto_cleared') AS escalated_recovered,
                SUM(r.std_status='first_alarm' AND r.std_review='resolved')    AS closed,
                MAX(r.src_created_at)                                         AS last_at
-          FROM dash_site s LEFT JOIN dash_record r ON r.site_id = s.id AND {w}
+          FROM dash_site s LEFT JOIN {CURRENT_RECORDS} r ON r.site_id = s.id AND {w}
          WHERE {sperm}
          GROUP BY s.id ORDER BY records DESC, s.point_count DESC
     """, a + sargs)

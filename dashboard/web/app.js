@@ -24,7 +24,7 @@ const LV_CN = ["未升级", "地块责任人", "项目责任人", "地块主任"
 const FOLD_AT = 8;
 
 const state = {
-  user: null, options: null, data: null, geo: null, proj: null, dateMax: "",
+  user: null, options: null, baseOptions: null, sceneOptionsKey: "", sceneOptionsSeq: 0, sceneOptionsAbort: null, data: null, geo: null, proj: null, dateMax: "",
   filters: { from: "", to: "", std_site: "", site_id: "", scene: "" },
   view: { k: 1, x: 0, y: 0 }, tilt: false,
   drawer: null, dtab: "records", page: 1, timer: null, listOpen: false, freshTimer: null,
@@ -204,6 +204,7 @@ function renderPanels() {
     <div class="sec">
       <h3>场景分布</h3>
       ${bars(d.by_scene, "scene", "n")}
+      ${k.scene_unmatched ? `<p class="note">${num(k.scene_unmatched)} 条历史记录未匹配到当前点位场景，未计入本图。</p>` : ""}
     </div>
     <div class="sec">
       <h3>告警升级层级</h3>
@@ -415,7 +416,36 @@ function datesWithinLimit() {
 for (const id of ["#f-from", "#f-to"]) {
   $(id).addEventListener("change", () => {
     if (!datesWithinLimit()) $(id).value = "";
+    refreshDateScenes();
   });
+}
+function dateOptionsKey() {
+  const from = $("#f-from").value, to = $("#f-to").value;
+  return from || to ? new URLSearchParams({ ...(from ? {from} : {}), ...(to ? {to} : {}) }).toString() : "";
+}
+async function refreshDateScenes() {
+  if (!state.options || !datesWithinLimit()) return false;
+  if ($("#f-from").value && $("#f-to").value && $("#f-from").value > $("#f-to").value) return false;
+  const key = dateOptionsKey(), seq = ++state.sceneOptionsSeq;
+  state.sceneOptionsAbort?.abort();
+  const controller = new AbortController(); state.sceneOptionsAbort = controller;
+  $("#apply").disabled = true; $("#f-scene").disabled = true;
+  try {
+    const options = key ? await api(`/api/filters?${key}`, controller.signal) : (state.baseOptions || state.options);
+    if (seq !== state.sceneOptionsSeq || key !== dateOptionsKey()) return false;
+    const scene = $("#f-scene").value, site = $("#f-sub").value;
+    state.options = options; state.sceneOptionsKey = key;
+    $("#f-scene").innerHTML = `<option value="">全部场景</option>` +
+      options.scenes.map(v => `<option${v === scene ? " selected" : ""}>${esc(v)}</option>`).join("");
+    if (scene && !options.scenes.includes(scene)) $("#f-scene").value = "";
+    refreshSubs(site);
+    return true;
+  } catch (e) {
+    if (seq === state.sceneOptionsSeq && e.name !== "AbortError") toast("场景选项加载失败，请点击查询重试");
+    return false;
+  } finally {
+    if (seq === state.sceneOptionsSeq) { $("#apply").disabled = false; $("#f-scene").disabled = false; }
+  }
 }
 function fillOptions() {
   const o = state.options, f = state.filters;
@@ -439,11 +469,12 @@ $("#f-scene").addEventListener("change", () => refreshSubs($("#f-sub").value));
 $("#f-standard").addEventListener("change", () => {
   refreshSubs(); $("#f-sub").value = "";
 });
-$("#apply").addEventListener("click", () => {
+$("#apply").addEventListener("click", async () => {
   if (!datesWithinLimit()) return;
   if ($("#f-from").value && $("#f-to").value && $("#f-from").value > $("#f-to").value) {
     toast("开始日期不能晚于结束日期"); return;
   }
+  if (dateOptionsKey() !== state.sceneOptionsKey && !await refreshDateScenes()) return;
   closeDrawer();
   state.filters = {
     from: $("#f-from").value, to: $("#f-to").value,
@@ -455,6 +486,9 @@ $("#apply").addEventListener("click", () => {
 $("#reset").addEventListener("click", () => {
   ["f-from", "f-to"].forEach(i => $("#" + i).value = "");
   state.filters = { from: "", to: "", std_site: "", site_id: "", scene: "" };
+  state.sceneOptionsSeq++; state.sceneOptionsAbort?.abort(); state.sceneOptionsKey = "";
+  if (state.baseOptions) state.options = state.baseOptions;
+  $("#apply").disabled = false; $("#f-scene").disabled = false;
   closeDrawer(); fillOptions(); load();
 });
 
@@ -486,6 +520,7 @@ async function loadFreshness() {
   try {
     const f = await api("/api/freshness");
     if (state.options) state.options.max_date = f.max_date;
+    if (state.baseOptions) state.baseOptions.max_date = f.max_date;
     applyDateLimit(f.max_date);
     if (!f.source_count) { el.textContent = "暂无授权数据源"; el.className = "fresh warn"; return; }
     el.textContent = (state.dataError ? "查询未成功，当前为上次结果 · " : "") +
@@ -541,6 +576,7 @@ async function boot() {
   $("#who").textContent = me.display_name?.trim() || (me.source === "feishu" ? "飞书用户" : me.username);
   $("#boot-message").textContent = "正在进入巡检看板…";
   state.options = await api("/api/filters");
+  state.baseOptions = state.options;
   fillOptions();
   showApp();
   initPanelControls();
