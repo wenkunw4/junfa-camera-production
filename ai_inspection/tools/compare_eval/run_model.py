@@ -25,7 +25,7 @@ from prompts import build
 
 API = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
 MODEL = "GLM-4.1V-Thinking-Flash"          # 与线上 40 个地块的模型配置一致
-PLAN = {"V1": 3, "V2": 1, "V3": 1}
+PLAN = {"V1": 3, "V2": 1, "V3": 1, "V4": 1}
 CLIENT_TIMEOUT = 120
 
 
@@ -37,20 +37,22 @@ def _img(path) -> dict:
 def content_for(d, pair: dict, variant: str) -> list:
     text = build(variant, pair["left"]["desc"], pair["left"]["rule_scene"])
     pid = pair["id"]
+    if variant == "V4":
+        return [{"type": "text", "text": text}, _img(d / "pairs" / f"{pid}_crop.jpg")]
     if variant == "V3":
         return [{"type": "text", "text": text}, _img(d / "pairs" / f"{pid}_L.jpg"), _img(d / "pairs" / f"{pid}_R.jpg")]
     return [{"type": "text", "text": text}, _img(d / "pairs" / f"{pid}.jpg")]
 
 
-def call(key: str, content: list) -> dict:
-    body = {"model": MODEL, "messages": [{"role": "user", "content": content}],
+def call(key: str, content: list, api: str = API, model: str = MODEL) -> dict:
+    body = {"model": model, "messages": [{"role": "user", "content": content}],
             "response_format": {"type": "json_object"}}
     err = ""
     waits = [10, 20, 40, 60, 90]            # 智谱按账户限流（1302），撞上就退得更久
     for attempt in range(1, len(waits) + 2):
         t0 = time.monotonic()
         try:
-            r = requests.post(API, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=CLIENT_TIMEOUT)
+            r = requests.post(api, headers={"Authorization": f"Bearer {key}"}, json=body, timeout=CLIENT_TIMEOUT)
         except requests.RequestException as e:
             err = f"网络/超时: {type(e).__name__}"
             if attempt <= len(waits):
@@ -95,7 +97,8 @@ def parse(raw: str) -> dict | None:
             obj = json.loads(c)
         except json.JSONDecodeError:
             continue
-        q1, q2 = _norm(obj.get("上次问题", ""), Q1), _norm(obj.get("新问题", ""), Q2)
+        q1 = _norm(obj.get("上次问题", ""), Q1)
+        q2 = _norm(obj.get("新问题", ""), Q2) if "新问题" in obj else "—"   # V4 只问第 1 问
         if q1 and q2:
             return {"q1": q1, "q2": q2, "new_desc": str(obj.get("新问题描述", ""))[:200],
                     "reason": str(obj.get("理由", ""))[:400]}
@@ -109,12 +112,17 @@ def main() -> None:
     ap.add_argument("--groups", default="ABCD")
     ap.add_argument("--variants", default="V1,V2,V3")
     ap.add_argument("--limit", type=int, default=0, help="每组只跑前 N 对（调试用）")
+    ap.add_argument("--only", help="数据目录里的配对清单文件，只跑清单里的配对")
+    ap.add_argument("--api", default=API, help="换模型时改：OpenAI 兼容的 chat/completions 地址")
+    ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--key-env", default="ZHIPU_TEST_KEY")
+    ap.add_argument("--out", default="results.jsonl", help="不同模型写不同结果文件，互不覆盖")
     a = ap.parse_args()
-    key = os.environ.get("ZHIPU_TEST_KEY", "").strip()
+    key = os.environ.get(a.key_env, "").strip()
     if not key:
-        raise SystemExit("缺环境变量 ZHIPU_TEST_KEY")
+        raise SystemExit(f"缺环境变量 {a.key_env}")
     d = data_dir(a.data)
-    out = d / "results.jsonl"
+    out = d / a.out
     done = set()
     if out.exists():
         for line in out.read_text(encoding="utf-8").splitlines():
@@ -122,6 +130,9 @@ def main() -> None:
             if r.get("ok"):                   # 失败的下次续跑时重试；报告按每个键最新的一条算
                 done.add((r["pair"], r["variant"], r["rep"]))
     pairs = [p for p in load_json(d / "pairs.json") if not p.get("excluded") and p["group"] in a.groups]
+    if a.only:
+        keep = set((d / a.only).read_text(encoding="utf-8").split())
+        pairs = [p for p in pairs if p["id"] in keep]
     if a.limit:
         pairs = [p for g in a.groups for p in [x for x in pairs if x["group"] == g][:a.limit]]
     variants = [v for v in a.variants.split(",") if v in PLAN]
@@ -136,7 +147,7 @@ def main() -> None:
 
     def one(task):
         p, v, rep = task
-        res = call(key, content_for(d, p, v))
+        res = call(key, content_for(d, p, v), a.api, a.model)
         res.update(pair=p["id"], group=p["group"], variant=v, rep=rep, ts=time.strftime("%H:%M:%S"))
         res["parsed"] = parse(res.get("raw", "")) if res.get("ok") else None
         return res

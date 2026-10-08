@@ -17,7 +17,8 @@ import statistics
 
 from common import data_dir, load_json
 
-VARIANTS = ("V1", "V2", "V3")
+VARIANTS = ("V1", "V2", "V3", "V4")
+Q1_ONLY = {"V4"}          # 裁局部只问「上次的问题还在吗」
 
 
 def wilson(k: int, n: int) -> tuple[float, float]:
@@ -36,7 +37,7 @@ def fmt(k: int, n: int) -> str:
     return f"{100 * k / n:.1f}%（{k}/{n}，区间 {100 * lo:.0f}–{100 * hi:.0f}%）"
 
 
-def load(d, final_path=None):
+def load(d, final_path=None, results="results.jsonl"):
     pairs = {p["id"]: p for p in load_json(d / "pairs.json") if not p.get("excluded")}
     truth: dict[str, dict] = {}
     for line in (d / "labels.jsonl").read_text(encoding="utf-8").splitlines():
@@ -52,7 +53,7 @@ def load(d, final_path=None):
         elif p["group"] == "D":
             truth[pid] = {"q1": "在", "q2": "没有", "note": "构造：同一张图"}
     latest: dict[tuple, dict] = {}
-    for line in (d / "results.jsonl").read_text(encoding="utf-8").splitlines():
+    for line in (d / results).read_text(encoding="utf-8").splitlines():
         r = json.loads(line)
         if r["pair"] in pairs:
             latest[(r["pair"], r["variant"], r["rep"])] = r
@@ -86,11 +87,16 @@ def metrics(pairs, truth, latest, v):
     out["B 组上次问题已消失时答「不在」"] = rate(g["B"], lambda t: t["q1"] == "不在", lambda a: a["q1"] == "不在")
     out["B 组没有新问题时答「有」"] = rate(g["B"], lambda t: t["q2"] == "没有", lambda a: a["q2"] == "有")
     out["C 组答「在」"] = rate(g["C"], lambda t: True, lambda a: a["q1"] == "在")
-    out["D 组答「在 + 没有」"] = rate(g["D"], lambda t: True, lambda a: a["q1"] == "在" and a["q2"] == "没有")
+    out["D 组答「在 + 没有」"] = rate(g["D"], lambda t: True, lambda a: a["q1"] == "在" and a["q2"] in ("没有", "—"))
+    if v in Q1_ONLY:
+        for k in [k for k in out if "新问题" in k or "答「有」" in k]:
+            del out[k]
     all_ids = list(pairs)
     out["答「看不清」（任一问）"] = rate(all_ids, lambda t: True, lambda a: "看不清" in (a["q1"], a["q2"]))
     rows = [latest.get((pid, v, 1)) for pid in all_ids]
     rows = [r for r in rows if r]
+    if not rows:
+        return {}
     ok = [r for r in rows if r["ok"]]
     out["调用失败"] = (len(rows) - len(ok), len(rows))
     out["JSON 解析失败"] = (sum(1 for r in ok if not r["parsed"]), len(ok))
@@ -132,12 +138,15 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data")
     ap.add_argument("--final", default="adjudication.jsonl")
+    ap.add_argument("--results", default="results.jsonl")
     ap.add_argument("--disagree", action="store_true", help="列出 V1 第 1 次与复核不一致的配对")
     a = ap.parse_args()
     d = data_dir(a.data)
-    pairs, truth, latest = load(d, d / a.final)
+    pairs, truth, latest = load(d, d / a.final, a.results)
     for v in VARIANTS:
         m = metrics(pairs, truth, latest, v)
+        if not m:
+            continue
         print(f"\n== {v} ==")
         for name, val in m.items():
             if name.startswith("_"):

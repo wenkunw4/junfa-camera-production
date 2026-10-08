@@ -139,6 +139,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--data")
     ap.add_argument("--refresh", action="store_true", help="重新从飞书拉记录")
+    ap.add_argument("--before", help="只用这个时间之前创建的记录，复现旧测试集，如 '2026-09-30 15:40'")
     a = ap.parse_args()
     d = data_dir(a.data)
     for sub in ("img", "pairs", "review"):
@@ -146,6 +147,9 @@ def main() -> None:
     records = load_json(d / "records.json") if not a.refresh else None
     if not records:
         records = pull_records(d)
+    if a.before:
+        cut = dt.datetime.strptime(a.before, "%Y-%m-%d %H:%M").timestamp() * 1000
+        records = [r for r in records if r["ts"] < cut]
     print("带照片的记录:", len(records))
     pairs = build_pairs(records)
 
