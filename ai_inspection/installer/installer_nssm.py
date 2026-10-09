@@ -51,6 +51,8 @@ RESTART_DELAY_MS = 5000
 def _nssm_path(install_dir: Path) -> Path:
     """找 nssm.exe"""
     candidates = [
+        # 先用拷进安装目录的那份（服务的程序路径就是注册时用的 nssm.exe，不能落在临时目录）
+        install_dir / "deploy" / "nssm.exe",
         install_dir / "nssm.exe",
         install_dir / "nssm-2.24" / "x64" / "nssm.exe",
         install_dir / "tools" / "nssm.exe",

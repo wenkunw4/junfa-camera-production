@@ -62,14 +62,17 @@ def _nssm_path(install_dir: Path) -> Path:
     meipass = Path(getattr(sys, "_MEIPASS", "."))
     here = Path(__file__).resolve().parent
     candidates = [
-        # EXE 内置 (build.py 把 deploy/nssm.exe 打到 _MEIPASS/.)
-        meipass / "nssm.exe",
-        # 业务包 deploy/ (王大人 7/3 15:00 拍板: 金柱拷过去)
+        # ⭐ 先用拷进安装目录的那份：服务注册在哪个 nssm.exe 上，服务的程序路径就是它。
+        # 原来 _MEIPASS 排第一 —— 那是安装器解压的临时目录（C:\Users\…\Temp\_MEIxxxx），
+        # 2026-10-09 在观云海查到服务程序路径就指着它，临时目录一被清理软件清掉，
+        # 服务下次就起不来。
         install_dir / "deploy" / "nssm.exe",
         # 业务包 install_dir/ 根 (兼容老 EXE)
         install_dir / "nssm.exe",
         install_dir / "nssm-2.24" / "x64" / "nssm.exe",
         install_dir / "tools" / "nssm.exe",
+        # EXE 内置 (build.py 把 deploy/nssm.exe 打到 _MEIPASS/.)：安装目录里没有时才用
+        meipass / "nssm.exe",
         # 开发模式: installer/nssm.exe
         here / "nssm.exe",
         here / "nssm-2.24" / "x64" / "nssm.exe",
