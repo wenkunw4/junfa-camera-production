@@ -188,3 +188,10 @@ def test_rule_codes_cell_shapes(cell, want) -> None:
 ])
 def test_txt_flattens_search_shapes(cell, want) -> None:
     assert M.F.txt(cell) == want
+
+
+
+def test_skip_convert_keeps_only_safe_changes() -> None:
+    """提前做的只能是加字段和选项：改类型后旧版本新建的记录没有责任人，必须和升级同一晚做"""
+    ops = M.without_convert(M.plan_record_fields(APP, TBL, template_fields()))
+    assert [op.kind for op in ops] == ["add_field"] * 5 + ["add_option"]

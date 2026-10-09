@@ -4,8 +4,9 @@
 流程找不到……）时什么都不写，先人工处理。改完再跑一次应当显示「已就绪」，可以放心重跑。
 
   check        --site 地块                         只读：切换前逐项核对
-  records      --site 地块                         巡检记录表：加 5 个字段、加选项「AI跟踪中」、
-                                                    「责任人」「推送群组」查找引用改人员 / 群组（改前导出旧值）
+  records      --site 地块 [--skip-convert]        巡检记录表：加 5 个字段、加选项「AI跟踪中」、
+                                                    「责任人」「推送群组」查找引用改人员 / 群组（改前导出旧值）；
+                                                    --skip-convert 只加字段和选项（不影响旧版本，可以提前做）
   flows        --site 地块 --off|--on [--extra 标题]  停用 / 恢复「巡检异常复判正常」「二次报警派单」（及 extra）
   columns                                          主 base：模型配置表加「推送群」、规则表加「职能负责人」
   push-groups  [--site 地块]                       业务表「责任人」表里的群 → 模型配置表「推送群」
@@ -237,8 +238,16 @@ def biz_tables(site: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def run_records(app: str, table: str, label: str, apply: bool) -> int:
+def without_convert(ops: list[Op]) -> list[Op]:
+    """去掉改类型：加字段和选项旧版本（2.8.x）不读不写，可以提前做；改类型后旧版本新建的记录
+    没有责任人和推送群组，必须和升级同一晚做"""
+    return [op for op in ops if op.kind != "convert"]
+
+
+def run_records(app: str, table: str, label: str, apply: bool, skip_convert: bool = False) -> int:
     ops = plan_record_fields(app, table, F.fields(app, table))
+    if skip_convert:
+        ops = without_convert(ops)
     if apply and any(op.kind == "convert" for op in ops) and not any(op.kind == "conflict" for op in ops):
         p = backup_values(app, table, [name for name, _, _ in CONVERT], label.replace("/", "_"))
         print(f"  旧值已导出: {p}")
@@ -248,7 +257,8 @@ def run_records(app: str, table: str, label: str, apply: bool) -> int:
 # ─── 子命令 ──────────────────────────────────────────────────
 
 def cmd_records(a: argparse.Namespace) -> int:
-    return max(run_records(app, table, label, a.apply) for app, table, label in biz_tables(a.site))
+    return max(run_records(app, table, label, a.apply, a.skip_convert)
+               for app, table, label in biz_tables(a.site))
 
 
 def cmd_flows(a: argparse.Namespace) -> int:
@@ -401,6 +411,8 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name)
         p.add_argument("--site", required=True)
     sub.choices["flows"].add_argument("--extra", action="append", help="另外要停 / 恢复的流程标题，可多次")
+    sub.choices["records"].add_argument("--skip-convert", action="store_true",
+                                        help="只加字段和选项，不改「责任人」「推送群组」类型（可提前做）")
     g = sub.choices["flows"].add_mutually_exclusive_group(required=True)
     g.add_argument("--off", action="store_true")
     g.add_argument("--on", action="store_true")
