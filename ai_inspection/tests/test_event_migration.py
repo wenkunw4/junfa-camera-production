@@ -167,3 +167,24 @@ def test_parse_at_local_time() -> None:
     assert M.parse_at("2026-10-12 22:00") == int(datetime(2026, 10, 12, 22, 0).timestamp() * 1000)
     with pytest.raises(ValueError):
         M.parse_at("10-12 22:00")
+
+
+
+@pytest.mark.parametrize(("cell", "want"), [
+    ({"type": 1005, "value": ["20260624003"]}, {"20260624003"}),          # search 接口
+    ([{"number": "20260624003", "sequence": "1"}], {"20260624003"}),       # list 接口
+    ([{"text": "20260624002"}], {"20260624002"}),
+    ("20260624001", {"20260624001"}),
+    (None, set()), ({"type": 1005, "value": []}, set()),
+])
+def test_rule_codes_cell_shapes(cell, want) -> None:
+    assert M.rule_codes(cell) == want
+
+
+@pytest.mark.parametrize(("cell", "want"), [
+    ({"type": 1005, "value": ["20260624003"]}, "20260624003"),
+    ([{"text": "观云海"}, {"text": "云中苑"}], "观云海云中苑"),
+    ("有效", "有效"), (None, ""),
+])
+def test_txt_flattens_search_shapes(cell, want) -> None:
+    assert M.F.txt(cell) == want

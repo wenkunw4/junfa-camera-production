@@ -645,9 +645,12 @@ def report_upgrade_result(
     """
     if not api._cfg.tables.releases or not record_id:
         return False
-    payload: dict[str, Any] = {FIELDS.F_REL_RESULT: result[:_ERR_LOG_MAX_CHARS]}
-    if err_log:
-        payload[FIELDS.F_REL_ERR_LOG] = err_log[:_ERR_LOG_MAX_CHARS]
+    # 成功时也要写「报错日志」（清空）：否则上一次失败的原因留在那一格，
+    # 和「升级结果：成功」并排着，看表的人会以为还有问题（2026-10-09 观云海就是这样）
+    payload: dict[str, Any] = {
+        FIELDS.F_REL_RESULT: result[:_ERR_LOG_MAX_CHARS],
+        FIELDS.F_REL_ERR_LOG: err_log[:_ERR_LOG_MAX_CHARS] if err_log else None,
+    }
     try:
         api.update_record(api._cfg.tables.releases, record_id, payload)
     except FeishuError as e:

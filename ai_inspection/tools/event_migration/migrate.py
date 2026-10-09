@@ -160,6 +160,20 @@ def plan_push_group(label: str, model_row: dict, owner_rows: list[dict]) -> list
                {"fields": {"推送群": [{"id": i} for i in ids]}})]
 
 
+def rule_codes(cell: Any) -> set[str]:
+    """点位「巡检规则」查找引用里的规则编码。search 接口回 {"type": 1005, "value": ["2026..."]}，
+    list 接口回 [{"number": "2026...", "sequence": "1"}]，两种都认"""
+    if isinstance(cell, dict):
+        cell = cell.get("value", [])
+    out: set[str] = set()
+    for x in cell if isinstance(cell, list) else [cell]:
+        if isinstance(x, dict):
+            x = x.get("number") or x.get("text") or ""
+        if str(x or "").strip():
+            out.add(str(x).strip())
+    return out
+
+
 def parse_at(s: str) -> int:
     """「2026-10-12 22:00」（本机时区）→ 飞书日期字段要的毫秒时间戳"""
     return int(datetime.strptime(s.strip(), "%Y-%m-%d %H:%M").timestamp() * 1000)
@@ -305,13 +319,13 @@ def cmd_check(a: argparse.Namespace) -> int:
         print(f"  模型配置 {F.txt(f.get('子地块')) or '无子地块'}: 推送群 {'✅' if group else '❌ 空'}  "
               f"厂商={F.txt(f.get('厂商'))} 模型={F.txt(f.get('模型版本'))} 接口={F.txt(f.get('接口地址'))}")
         problems += not group
-    codes = set()
+    codes: set[str] = set()
     for p in F.search(MAIN_APP, T_POINTS):
         if F.txt(p["fields"].get("标准地块")) == a.site:
-            cell = p["fields"].get("巡检规则")
-            codes |= {str(x.get("number") or x.get("text") or "") for x in cell} if isinstance(cell, list) \
-                else {F.txt(cell)}
-    codes.discard("")
+            codes |= rule_codes(p["fields"].get("巡检规则"))
+    if not codes:
+        print("  ❌ 没找到本地块点位用的规则编码")
+        problems += 1
     if any(f.get("field_name") == "职能负责人" for f in rule_fields):
         for r in F.search(MAIN_APP, T_RULES):
             if F.txt(r["fields"].get("规则编码")) in codes:

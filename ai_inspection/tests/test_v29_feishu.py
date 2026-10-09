@@ -204,3 +204,26 @@ def test_upload_retry_resends_whole_file(api, monkeypatch, tmp_path: Path) -> No
             patch.object(api._session, "request", side_effect=fake_request):
         assert api.upload_file("tbl_records", str(local)) == "tok"
     assert sent == [b"0123456789", b"0123456789"]
+
+
+# ─── 升级成功时清掉上一次的报错日志 ────────────────────────────
+
+def test_success_clears_previous_error_log() -> None:
+    """观云海：升级成功了，「报错日志」里还留着上一次失败的原因"""
+    from src.feishu_business import report_upgrade_result
+    from src.feishu_constants import FIELDS
+    api = MagicMock()
+    api._cfg.tables.releases = "tblRel"
+    assert report_upgrade_result(api, "recR", "2026-10-09 16:08 2.8.4→2.8.6 成功")
+    fields = api.update_record.call_args.args[2]
+    assert fields[FIELDS.F_REL_RESULT].endswith("成功")
+    assert FIELDS.F_REL_ERR_LOG in fields and fields[FIELDS.F_REL_ERR_LOG] is None
+
+
+def test_failure_writes_error_log() -> None:
+    from src.feishu_business import report_upgrade_result
+    from src.feishu_constants import FIELDS
+    api = MagicMock()
+    api._cfg.tables.releases = "tblRel"
+    report_upgrade_result(api, "recR", "… 失败", err_log="配置闸门失败")
+    assert api.update_record.call_args.args[2][FIELDS.F_REL_ERR_LOG] == "配置闸门失败"

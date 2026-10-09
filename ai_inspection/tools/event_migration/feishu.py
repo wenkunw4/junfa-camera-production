@@ -106,8 +106,9 @@ def workflows(app: str) -> list[dict]:
 
 
 def txt(v: Any) -> str:
-    if isinstance(v, list):
-        return "".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in v).strip()
+    """单元格抹平成字符串；search 接口回的查找引用 / 公式是 {"type": .., "value": [..]}"""
     if isinstance(v, dict):
-        return str(v.get("text") or v.get("value") or "").strip()
+        return txt(v["value"]) if "value" in v else str(v.get("text") or "").strip()
+    if isinstance(v, list):
+        return "".join(txt(x) if isinstance(x, (dict, list)) else str(x) for x in v).strip()
     return str(v or "").strip()
