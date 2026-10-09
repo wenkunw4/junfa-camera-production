@@ -128,11 +128,23 @@ def run(cmd: list[str], timeout: int = 120, *, cwd: Path | None = None) -> subpr
     )
 
 
+def _output(proc: subprocess.CompletedProcess) -> str:
+    """命令输出（nssm 的输出是 UTF-16，按系统代码页解出来夹着 NUL，去掉）"""
+    parts = [getattr(proc, k, "") for k in ("stdout", "stderr")]
+    return "".join(p for p in parts if isinstance(p, str)).replace("\x00", "").strip()
+
+
 def checked_run(cmd: list[str], timeout: int = 120) -> None:
-    """服务控制命令的非零退出码与超时都必须进入回滚。"""
+    """服务控制命令的非零退出码与超时都必须进入回滚。
+
+    失败时把命令输出带进异常：它会写进 update.log 和飞书的「报错日志」——
+    2.8.6 在观云海 nssm install 返回 5，当时没记输出，看不出是权限还是重名。
+    """
     proc = run(cmd, timeout=timeout)
     if proc.returncode != 0:
-        raise RuntimeError(f"命令失败（exit={proc.returncode}）: {' '.join(str(c) for c in cmd)}")
+        out = _output(proc)
+        raise RuntimeError(f"命令失败（exit={proc.returncode}）: {' '.join(str(c) for c in cmd)}"
+                           + (f" | 输出: {out[-300:]}" if out else ""))
 
 
 def find_nssm(install_dir: Path) -> Path | None:
@@ -554,7 +566,10 @@ def main() -> int:
                 best_effort(["sc", "stop", new_svc])
                 stopped = wait_during_rollback(new_svc, "STOPPED", STOP_TIMEOUT_SEC)
         if stopped:
-            if new_install_attempted and new_svc != old_svc:
+            if new_install_attempted and new_svc != old_svc and not sc_state(new_svc):
+                # nssm install 本身就失败了：新服务不存在，没有要清理的
+                log(f"  新服务 {new_svc} 没注册上，不用清理")
+            elif new_install_attempted and new_svc != old_svc:
                 # 先关自启动再 remove：remove 失败时也不能留下一个开机会自己起来的服务
                 disabled = disable_new_autostart()
                 try:

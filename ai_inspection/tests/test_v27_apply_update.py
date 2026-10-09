@@ -415,3 +415,32 @@ def test_self_check_timeout_is_not_ready(tmp_path: Path) -> None:
     assert not (old / "updates" / "BLOCKED_2.7.1").exists()
     result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text(encoding="utf-8"))
     assert "300 秒" in result["reason"]
+
+
+
+def test_install_failure_reports_nssm_output_and_skips_cleanup(tmp_path: Path) -> None:
+    """2.8.6 在观云海：nssm install 返回 5。要把 nssm 自己的报错带进结果，
+    新服务根本没注册上时不要去清理它、也不要报「自启动未能关闭」吓人"""
+    old, _ = _stage(tmp_path)
+    issued = []
+
+    def fake_run(cmd, timeout=120, *, cwd=None):
+        text = " ".join(str(c) for c in cmd)
+        issued.append(text)
+        if " install AiInspection_2_7_1" in text:
+            return MagicMock(returncode=5, stdout="", stderr="E\x00r\x00r\x00o\x00r\x00 creating service! 拒绝访问。")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    states = {"AiInspection": "STOPPED", "AiInspection_2_7_1": ""}
+    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1", "--detached"]
+    with patch.object(sys, "argv", argv), \
+            patch.object(au, "run", side_effect=fake_run), \
+            patch.object(au, "sc_state", side_effect=lambda name: states.get(name, "")), \
+            patch.object(au, "wait_state", return_value=True), \
+            patch.object(au, "existing_service", return_value="AiInspection"):
+        assert au.main() == 1
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text(encoding="utf-8"))
+    assert "Error creating service! 拒绝访问。" in result["reason"]
+    assert "自启动未能关闭" not in result["reason"]
+    assert not any(" remove AiInspection_2_7_1" in t or "SERVICE_DISABLED" in t for t in issued)
+    assert any(" start AiInspection" in t and "2_7_1" not in t for t in issued)     # 老服务起回来了
