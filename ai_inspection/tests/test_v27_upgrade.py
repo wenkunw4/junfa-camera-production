@@ -232,6 +232,19 @@ def test_blocked_version_is_skipped(tmp_path: Path, monkeypatch) -> None:
         dl.assert_not_called()
 
 
+
+def test_blocked_marker_on_disk_is_honored(tmp_path: Path, monkeypatch) -> None:
+    """更新器在闸门处失败只写磁盘标记、老服务不重启 —— 不看磁盘就会每 30 分钟重下一次坏包"""
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    (tmp_path / "updates").mkdir()
+    (tmp_path / "updates" / "BLOCKED_9.9.9").write_text("配置闸门失败", encoding="utf-8")
+    monkeypatch.setattr(main_mod, "get_release_for_site",
+                        lambda *a: {"version": "9.9.9", "url": "https://x/p.zip",
+                                    "sha256": GOOD_SHA, "record_id": "r"})
+    with patch.object(main_mod, "_download_and_verify") as dl:
+        assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
+        dl.assert_not_called()
+
 def test_sha_mismatch_blocks_and_never_spawns(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
     monkeypatch.setattr(main_mod, "get_release_for_site",
@@ -245,8 +258,8 @@ def test_sha_mismatch_blocks_and_never_spawns(tmp_path: Path, monkeypatch) -> No
 
 
 def test_spawn_uses_detached_flags(tmp_path: Path) -> None:
-    """DETACHED_PROCESS 是关键：没有它，更新器会在 nssm stop 杀服务
-    进程树时被一起杀掉，机器停在"旧服务已停、新服务没起"的状态。"""
+    """分离标志让更新器不挂控制台；脱离进程树靠更新器自己再拉起一层
+    （见 test_v27_apply_update 的 relaunch 用例）。"""
     import sys
     with patch("subprocess.Popen") as popen:
         main_mod._spawn_updater(tmp_path / "up.py", tmp_path, "2.7.1")
@@ -290,6 +303,19 @@ def test_failed_result_carries_reason(tmp_path: Path, monkeypatch) -> None:
     assert "失败" in rep.call_args[0][2]
     assert rep.call_args.kwargs["err_log"] == "self-check 失败"
 
+
+
+def test_failed_feishu_write_keeps_result_for_retry(tmp_path: Path, monkeypatch) -> None:
+    """每轮都会重试回写，写失败就别删文件，否则这次升级结果就永远丢了"""
+    d = tmp_path / "updates" / "2.7.1"
+    d.mkdir(parents=True)
+    (d / "result.json").write_text(json.dumps({
+        "version": "2.7.1", "from": "2.7.0", "record_id": "rec_rel_1", "ok": True, "at": 1789000000,
+    }), encoding="utf-8")
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    with patch.object(main_mod, "report_upgrade_result", return_value=False):
+        main_mod._report_pending_upgrade(MagicMock())
+    assert (d / "result.json").exists()
 
 def test_client_never_writes_the_enable_switch() -> None:
     """「是否升级」是运维的开关，客户端碰它就会和人抢方向盘"""
@@ -436,6 +462,15 @@ def test_heartbeat_is_wired_into_global_tick() -> None:
     tick = tick[:tick.index("\ndef ")]
     assert "_maybe_report_heartbeat" in tick, "心跳没挂进全局兜底 job"
 
+
+
+def test_pending_results_reported_from_global_tick() -> None:
+    """result.json 是新服务通过健康检查后才写的、闸门失败时老服务也不重启 ——
+    只在启动时读一次，升级结果永远回写不了飞书"""
+    main_src = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding="utf-8")
+    tick = main_src[main_src.index("def _safe_global_tick"):]
+    tick = tick[:tick.index("\ndef ")]
+    assert "_report_pending_upgrade(" in tick, "升级结果回写没挂进全局兜底 job"
 
 def test_heartbeat_ttl_throttles(monkeypatch) -> None:
     ins = _inspector(Path("/tmp"))

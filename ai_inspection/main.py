@@ -790,9 +790,10 @@ def _download_and_verify(url: str, dest: Path, sha256: str) -> bool:
 def _spawn_updater(updater: Path, install_dir: Path, ver: str) -> bool:
     """拉起分离的更新器进程
 
-    DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP 是关键：没有它，更新器
-    在 `nssm stop` 杀服务进程树时会被一起杀掉 —— 机器正好停在
-    "旧服务已停、新服务没起"的状态，等于远程把自己搞挂。
+    DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP 只让更新器不挂控制台、不吃 Ctrl+C；
+    它仍是本进程的子进程，`nssm stop` 按父进程 ID 杀进程树时照样会被带走 ——
+    机器停在"旧服务已停、新服务没起"。所以更新器启动后会再拉起一层自己、
+    本层立即退出（见 deploy/apply_update.relaunch_detached），脱离本服务的进程树。
     """
     python_exe = install_dir / "python" / "python.exe"
     if not python_exe.exists():
@@ -878,6 +879,10 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
             return False
 
         ver = rel["version"]
+        # 更新器在闸门处失败时只写磁盘标记、老服务不重启，内存里的黑名单不知道 ——
+        # 不看磁盘的话会每 30 分钟重下一次同一个坏版本
+        if (_install_dir() / "updates" / f"BLOCKED_{ver}").exists():
+            _upgrade_blocked.add(ver)
         if ver in _upgrade_blocked:
             log.info("v2.7: 版本 %s 在拉黑名单里，跳过", ver)
             return False
@@ -980,10 +985,11 @@ def _report_pending_upgrade(feishu: FeishuAPI) -> None:
             f"{'成功' if ok else '失败'}"
         )
         if record_id:
-            report_upgrade_result(
+            if not report_upgrade_result(
                 feishu, record_id, summary,
                 err_log="" if ok else str(data.get("reason") or ""),
-            )
+            ):
+                continue                  # 留着文件，下一轮再写
         else:
             log.info("v2.7: 升级结果（无飞书记录可回写）: %s", summary)
         try:
@@ -1029,6 +1035,12 @@ def _safe_global_tick(
         _maybe_report_heartbeat(inspector)
     except Exception as e:
         log.exception("v2.7 心跳上报异常（不影响巡检）: %s", e)
+    # 升级结果不能只在启动时回写：更新器在新服务通过健康检查**之后**才写 result.json，
+    # 闸门失败时老服务也一直在跑、不会重启 —— 只读启动那一次，飞书上永远是空的。
+    try:
+        _report_pending_upgrade(inspector._feishu)
+    except Exception as e:
+        log.exception("v2.7 升级结果回写异常（不影响巡检）: %s", e)
     try:
         with _scheduler_rebuild_lock:
             # 1) revision 检查

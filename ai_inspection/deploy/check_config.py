@@ -231,6 +231,12 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # 远程升级的更新器用管道调本脚本，stdout 是系统代码页（中文 Windows 为 GBK），
+    # 编不了 ✅/❌：校验明明通过，打印结论时却崩成 exit=1，升级永远过不了这道闸门。
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
     try:
         sys.exit(main())
     except Exception as e:

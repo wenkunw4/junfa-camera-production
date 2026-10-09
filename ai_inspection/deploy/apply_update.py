@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -79,19 +80,30 @@ HEALTH_CLOCK_SKEW_SEC = 300
 # 读心跳文件偶尔会和服务的原子替换撞车（Windows 共享冲突），
 # 单次失败按漏采处理，连续超过这个次数才重新累计稳定时间
 HEALTH_READ_MISS_LIMIT = 3
+# 停老服务前等原父进程号让出来的上限（ffmpeg 截图一次几秒到几十秒）
+PARENT_PID_WAIT_SEC = 90
 
 _log_path: Path | None = None
 
 
 def log(msg: str) -> None:
+    """先落文件、再打屏，打屏失败不能让更新器死掉
+
+    更新器由服务以分离进程拉起，stdout 指向 NUL，编码是系统代码页（中文 Windows 为 GBK），
+    编不了 ✓/✅/❌ 这些符号。2.8.5 首次远程升级就死在「[2/7] 搬运本机配置」后的
+    第一行 ✓ 上 —— 原先先 print 后写文件，update.log 里连这一行都没留下。
+    """
     line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {msg}"
-    print(line, flush=True)
     if _log_path is not None:
         try:
-            with _log_path.open("a", encoding="utf-8") as fh:
+            with _log_path.open("a", encoding="utf-8", errors="backslashreplace") as fh:
                 fh.write(line + "\n")
-        except OSError:
+        except (OSError, ValueError):
             pass
+    try:
+        print(line, flush=True)
+    except (UnicodeError, OSError, ValueError):
+        pass
 
 
 def service_name_for(version: str) -> str:
@@ -106,8 +118,10 @@ def service_name_for(version: str) -> str:
 
 def run(cmd: list[str], timeout: int = 120, *, cwd: Path | None = None) -> subprocess.CompletedProcess:
     log(f"  $ {' '.join(str(c) for c in cmd)}")
+    # errors="replace"：sc / nssm / Python 子进程的输出编码各不相同（GBK、UTF-16），
+    # 解不了的字节按严格模式会抛 UnicodeDecodeError，把一条成功的命令变成失败。
     return subprocess.run(
-        [str(c) for c in cmd], capture_output=True, text=True,
+        [str(c) for c in cmd], capture_output=True, text=True, errors="replace",
         timeout=timeout, check=False, cwd=str(cwd) if cwd is not None else None,
     )
 
@@ -252,11 +266,93 @@ def _find_payload_root(payload: Path) -> Path | None:
     return None
 
 
+def relaunch_detached() -> bool:
+    """把自己再拉起一次（带 --detached），由新进程干活，本进程随即退出
+
+    NSSM 停服务时默认连进程树一起杀（AppKillProcessTree=1），按父进程 ID 往下找。
+    更新器是老服务的 python 拉起的，父进程就是老服务 —— DETACHED_PROCESS 只是
+    不挂控制台，父子关系还在，[5/7] 停老服务时更新器会被一起杀掉，机器停在
+    「旧服务已停、新服务没起」。再隔一层：孙进程的父进程（本进程）已经退出，
+    NSSM 从老服务往下就找不到它了。
+
+    老服务拉起更新器的方式（2.8.4 及以前的 main.py）远程改不了，只能在更新器这一侧解决。
+    """
+    flags = (getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200))
+    try:
+        subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--detached"],
+            cwd=str(Path.cwd()),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
+    except Exception as e:
+        log(f"❌ 无法脱离老服务的进程树: {e}，中止（老服务未受影响）")
+        return False
+    return True
+
+
+_instance_lock = None
+
+
+def acquire_instance_lock(updates: Path) -> bool:
+    """同一时刻只允许一个更新器干活（不分目标版本）
+
+    更新器脱离进程树后，老服务崩溃重启不会再连带杀掉它；重启后的老服务不知道
+    升级正在进行，会重新下载、再拉起一个更新器 —— 两个更新器同时删建新目录、
+    装卸同名服务，互相踩坏。用 Windows 文件字节锁：进程退出（含被杀）时系统自动释放，
+    不会留下要人工清理的锁文件。
+    """
+    global _instance_lock
+    if sys.platform != "win32":
+        return True
+    import msvcrt
+    try:
+        updates.mkdir(parents=True, exist_ok=True)
+        fh = open(updates / "updater.lock", "a+b")
+    except OSError:
+        return False
+    try:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError:
+        fh.close()
+        return False
+    _instance_lock = fh
+    return True
+
+
+def wait_parent_pid_released(timeout: int = PARENT_PID_WAIT_SEC) -> None:
+    """停老服务前，等本进程登记的父进程号不再被别的进程占用
+
+    NSSM 认后代只看「父进程号相同 + 创建时间晚于服务」。本进程的父进程（拉起本进程后
+    已退出的那一层）的进程号若恰好被老服务新拉起的 ffmpeg 复用，NSSM 会顺着它找到本进程。
+    ffmpeg 一次截图几秒到几十秒，等它让出来再停；等不到也继续 —— 占着号的多半是无关的常驻进程。
+    """
+    if sys.platform != "win32":
+        return
+    ppid = os.getppid()
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            proc = run(["tasklist", "/FI", f"PID eq {ppid}", "/NH", "/FO", "CSV"], timeout=20)
+        except Exception:
+            return
+        if f'"{ppid}"' not in (proc.stdout or ""):
+            return
+        time.sleep(3)
+    log(f"  ⚠️ 原父进程号 {ppid} 一直被占用，继续")
+
+
 def main() -> int:
     global _log_path
     ap = argparse.ArgumentParser(description="v2.7 远程升级执行器")
     ap.add_argument("--install-dir", required=True, help="当前（老）安装目录")
     ap.add_argument("--version", required=True, help="目标版本，如 2.7.1")
+    ap.add_argument("--detached", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
 
     old_dir = Path(args.install_dir).resolve()
@@ -270,6 +366,20 @@ def main() -> int:
         _log_path.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         _log_path = None
+
+    if sys.platform == "win32" and not args.detached:
+        if not relaunch_detached():
+            return 1
+        log(f"更新器已转入独立进程（目标 {version}），本进程退出")
+        return 0
+    if not acquire_instance_lock(old_dir / "updates"):
+        log(f"另一个更新器正在运行，本进程退出（未做任何改动，目标 {version}）")
+        return 0
+    # 2.8.5 及以前的老服务只在启动时读 BLOCKED_*，闸门失败后它不重启，
+    # 每 30 分钟还会重下、重拉起更新器 —— 在这里挡住，别再重复铺目录、跑闸门
+    if (old_dir / "updates" / f"BLOCKED_{version}").exists():
+        log(f"版本 {version} 已被拉黑（见 updates/BLOCKED_{version}），本进程退出")
+        return 0
 
     pending = {}
     try:
@@ -430,12 +540,6 @@ def main() -> int:
                     if not disabled:
                         # 要进 reason：远端看的是飞书记录，不是这台机器的 update.log
                         reason += "（新服务自启动未能关闭，重启前务必手工处理）"
-            if old_svc:
-                best_effort([nssm, "start", old_svc])
-                if wait_during_rollback(old_svc, "RUNNING", START_TIMEOUT_SEC):
-                    log(f"✅ 老服务 {old_svc} 已恢复运行")
-                else:
-                    log(f"🔥 老服务 {old_svc} 没能起回来，需要人工介入")
         else:
             # 新服务可能还在跑、旧服务已停：操作员多半会重启机器，此时两边都是自启动
             # 就会一起起来。至少把新服务的自启动关掉，让重启后只剩旧服务。
@@ -444,13 +548,22 @@ def main() -> int:
             if new_install_attempted and not disabled:
                 reason += "（新服务自启动未能关闭，重启前务必手工处理）"
             log(f"🔥 {reason}")
+        # 先拉黑、写结果，再起老服务：老服务只在启动时读一次 BLOCKED_* 和 result.json，
+        # 起得比这两个文件早，它就会立刻重下这个坏版本、再停一次自己，失败也回写不了飞书。
         block_version(old_dir, new_dir, version=version, reason=reason)
         write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir)
+        if stopped and old_svc:
+            best_effort([nssm, "start", old_svc])
+            if wait_during_rollback(old_svc, "RUNNING", START_TIMEOUT_SEC):
+                log(f"✅ 老服务 {old_svc} 已恢复运行")
+            else:
+                log(f"🔥 老服务 {old_svc} 没能起回来，需要人工介入")
         return 1
 
     # 从第一次停服尝试起，到健康检查通过为止，统一捕获异常回滚。
     try:
         if old_svc:
+            wait_parent_pid_released()
             log(f"[5/7] 停老服务 {old_svc}…")
             # 老服务本来就停着时 nssm stop 会返回非零，以最终状态为准；超时仍会抛出进回滚
             proc = run([nssm, "stop", old_svc], timeout=90)

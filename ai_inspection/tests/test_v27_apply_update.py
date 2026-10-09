@@ -138,7 +138,7 @@ def _stage(tmp_path: Path) -> tuple[Path, Path]:
     return old, tmp_path / "ai_inspection_2.7.1"
 
 
-def _run_main(old: Path, run_results: dict) -> int:
+def _run_main(old: Path, run_results: dict, extra: tuple = ()) -> int:
     """跑 apply_update.main()，用 run_results 决定每条命令的 returncode"""
     def fake_run(cmd, timeout=120, *, cwd=None):
         text = " ".join(str(c) for c in cmd)
@@ -147,7 +147,7 @@ def _run_main(old: Path, run_results: dict) -> int:
                 return MagicMock(returncode=rc, stdout="", stderr="")
         return MagicMock(returncode=0, stdout="", stderr="")
 
-    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1"]
+    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1", "--detached", *extra]
     with patch.object(sys, "argv", argv), \
             patch.object(au, "run", side_effect=fake_run) as run_mock, \
             patch.object(au, "sc_state", return_value="RUNNING"), \
@@ -207,3 +207,163 @@ def test_old_dir_is_kept_for_rollback(tmp_path: Path) -> None:
     assert rc == 0
     assert old.exists()
     assert (old / "config.yaml").exists()
+
+
+# ─── 中文 Windows 现场才暴露的问题（2.8.5 首次远程升级）──────────
+
+def test_log_survives_gbk_stdout(tmp_path: Path, monkeypatch) -> None:
+    """更新器的 stdout 是 GBK，编不了 ✓ —— 2.8.5 在盛唐城G4 就死在这一行，
+    而且先打屏后写文件，update.log 里连这行都没有"""
+    import io
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="gbk"))
+    monkeypatch.setattr(au, "_log_path", tmp_path / "update.log")
+    au.log("  · config.yaml ✓")
+    au.log("🔥 更新器异常退出")
+    text = (tmp_path / "update.log").read_text(encoding="utf-8")
+    assert "config.yaml ✓" in text and "🔥" in text
+
+
+def test_run_tolerates_undecodable_output() -> None:
+    """nssm 输出 UTF-16，按系统代码页严格解码会把成功的命令变成异常"""
+    proc = au.run([sys.executable, "-c",
+                   "import sys; sys.stdout.buffer.write(b'\\xff\\xfeS\\x00\\x80\\xff')"])
+    assert proc.returncode == 0
+
+
+def test_check_config_survives_gbk_stdout() -> None:
+    """check_config 结论行带 ✅/❌；被管道调用、stdout 为 GBK 时原来会崩成 exit=1，
+    配置明明没问题，升级也永远过不了这道闸门"""
+    import os
+    import subprocess
+    script = Path(__file__).resolve().parent.parent / "deploy" / "check_config.py"
+    proc = subprocess.run([sys.executable, str(script)], capture_output=True, timeout=120,
+                          env={**os.environ, "PYTHONIOENCODING": "gbk"})
+    assert b"UnicodeEncodeError" not in proc.stderr, proc.stderr.decode("gbk", "replace")
+
+
+def test_windows_updater_leaves_service_process_tree(tmp_path: Path, monkeypatch) -> None:
+    """⭐ nssm stop 按父进程 ID 杀进程树，更新器是老服务拉起的子进程 ——
+    不再隔一层的话，[5/7] 停老服务时更新器自己也被杀，机器停在「旧服务已停、新服务没起」"""
+    old, _ = _stage(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1"]
+    with patch.object(sys, "argv", argv), \
+            patch("subprocess.Popen") as popen, \
+            patch.object(au, "run") as run_mock:
+        rc = au.main()
+    assert rc == 0
+    child = [str(a) for a in popen.call_args.args[0]]
+    assert child[-1] == "--detached"
+    assert "--install-dir" in child and "2.7.1" in child
+    assert popen.call_args.kwargs["creationflags"] & 0x00000008      # DETACHED_PROCESS
+    run_mock.assert_not_called()                                       # 本层什么都不碰
+
+
+@pytest.fixture
+def fake_msvcrt(monkeypatch):
+    """在非 Windows 上模拟 msvcrt 文件锁；locked=True 表示锁已被别的进程拿着"""
+    import types
+    mod = types.SimpleNamespace(LK_NBLCK=2, locked=False)
+
+    def locking(fd, mode, nbytes):
+        if mod.locked:
+            raise OSError(36, "Resource deadlock avoided")
+    mod.locking = locking
+    monkeypatch.setitem(sys.modules, "msvcrt", mod)
+    monkeypatch.setattr(au, "_instance_lock", None)
+    return mod
+
+
+def test_detached_updater_does_the_work(tmp_path: Path, monkeypatch, fake_msvcrt) -> None:
+    """带 --detached 的那一层不再派生，直接走完升级"""
+    old, _ = _stage(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    with patch("subprocess.Popen") as popen:
+        rc, _ = _run_main(old, {})
+    assert rc == 0
+    popen.assert_not_called()
+
+
+def test_second_updater_backs_off(tmp_path: Path, monkeypatch, fake_msvcrt) -> None:
+    """老服务崩溃重启后会再拉起一个更新器；锁被占着就什么都不碰，直接退出"""
+    old, new = _stage(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    fake_msvcrt.locked = True
+    rc, run_mock = _run_main(old, {})
+    assert rc == 0
+    run_mock.assert_not_called()
+    assert not new.exists()
+    assert not (old / "updates" / "BLOCKED_2.7.1").exists()
+
+
+
+def test_blocked_version_exits_before_touching_anything(tmp_path: Path, monkeypatch, fake_msvcrt) -> None:
+    """2.8.5 及以前的老服务不重启就不知道版本已拉黑，每 30 分钟还会拉起更新器 ——
+    更新器自己看到 BLOCKED 就退出，不再重复铺目录、跑闸门"""
+    old, new = _stage(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    (old / "updates" / "BLOCKED_2.7.1").write_text("配置闸门失败", encoding="utf-8")
+    rc, run_mock = _run_main(old, {})
+    assert rc == 0
+    run_mock.assert_not_called()
+    assert not new.exists()
+
+def test_waits_until_parent_pid_released(monkeypatch) -> None:
+    """原父进程号被别的进程（如 ffmpeg）复用时，等它退出再停老服务"""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(au.os, "getppid", lambda: 4242)
+    monkeypatch.setattr(au.time, "sleep", lambda s: None)
+    outputs = iter(['"ffmpeg.exe","4242","Services","0","9,000 K"\n'] * 2 + [""])
+    with patch.object(au, "run", side_effect=lambda *a, **k: MagicMock(stdout=next(outputs))) as run_mock:
+        au.wait_parent_pid_released(timeout=60)
+    assert run_mock.call_count == 3
+    assert "PID eq 4242" in " ".join(run_mock.call_args.args[0])
+
+
+def test_parent_pid_check_happens_before_stopping_old_service(tmp_path: Path, monkeypatch, fake_msvcrt) -> None:
+    old, _ = _stage(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    rc, run_mock = _run_main(old, {})
+    assert rc == 0
+    cmds = [" ".join(str(c) for c in call.args[0]) for call in run_mock.call_args_list]
+    tasklist = next(i for i, c in enumerate(cmds) if c.startswith("tasklist"))
+    stop_old = next(i for i, c in enumerate(cmds) if " stop AiInspection" in c)
+    assert tasklist < stop_old
+
+
+def test_rollback_blocks_before_restarting_old_service(tmp_path: Path) -> None:
+    """⭐ 老服务只在启动时读 BLOCKED_* —— 先起老服务再拉黑，它会立刻重下这个坏版本"""
+    old, _ = _stage(tmp_path)
+    marker = old / "updates" / "BLOCKED_2.7.1"
+    seen = {}
+
+    def fake_run(cmd, timeout=120, *, cwd=None):
+        text = " ".join(str(c) for c in cmd)
+        if "start AiInspection" in text and "AiInspection_2_7_1" not in text:
+            seen["blocked_when_old_started"] = marker.exists()
+        rc = 1 if "start AiInspection_2_7_1" in text else 0
+        return MagicMock(returncode=rc, stdout="", stderr="")
+
+    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1", "--detached"]
+    with patch.object(sys, "argv", argv), \
+            patch.object(au, "run", side_effect=fake_run), \
+            patch.object(au, "sc_state", return_value="STOPPED"), \
+            patch.object(au, "wait_state", return_value=True), \
+            patch.object(au, "wait_service_healthy", return_value=True):
+        rc = au.main()
+    assert rc == 1
+    assert seen.get("blocked_when_old_started") is True
+
+
+def test_relaunch_failure_aborts_before_touching_old_service(tmp_path: Path, monkeypatch) -> None:
+    """拉不起独立进程就别往下走：留在进程树里停老服务，等于远程把自己搞挂"""
+    old, _ = _stage(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1"]
+    with patch.object(sys, "argv", argv), \
+            patch("subprocess.Popen", side_effect=OSError("denied")), \
+            patch.object(au, "run") as run_mock:
+        rc = au.main()
+    assert rc == 1
+    run_mock.assert_not_called()
+    assert not (old / "updates" / "BLOCKED_2.7.1").exists()   # 可重试的故障，不拉黑
