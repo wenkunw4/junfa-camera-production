@@ -1345,7 +1345,8 @@ def main() -> int:
         feishu, ai, rtsp, notifier = build_components(cfg, args.config)
     except Exception as e:
         log.exception("组件初始化失败")
-        return 1
+        # 自检时多半是飞书暂时读不到（远端配置、缓存都拿不到）：按没就绪，不拉黑，下一轮再试
+        return NOT_READY_EXIT if args.self_check else 1
 
     # 5) 预热 token（启动失败能尽早暴露）
     try:
@@ -1354,7 +1355,7 @@ def main() -> int:
         log.info("飞书 token 预热成功")
     except Exception as e:
         log.error("飞书 token 预热失败: %s", e)
-        return 1
+        return NOT_READY_EXIT if args.self_check else 1
 
     # 6) 构造 Inspector
     inspector = Inspector(cfg, feishu, ai, rtsp, notifier)
@@ -1396,8 +1397,9 @@ def _self_check(inspector: Inspector) -> int:
     try:
         points = get_active_points_for_site(inspector._feishu, site, sub_plot)
     except Exception as e:
-        log.error("自检失败: 拉点位出错: %s", e)
-        return 1
+        # 飞书临时出错（如 1254607 Data not ready）不是包坏了：按没就绪，不拉黑，下一轮再试
+        log.error("自检失败: 拉点位出错（多半是飞书暂时不可用，稍后自动再试）: %s", e)
+        return NOT_READY_EXIT
     if not points:
         # 0 个点位在严格匹配下是最常见的"配置对不上"表现，
         # 让升级停在这里，比升上去之后空转好。

@@ -136,3 +136,71 @@ def test_roster_reads_whole_table_first_row_per_plot() -> None:
     rows = get_roster_rows(api)
     assert set(rows) == {"观云海云中苑", "盛唐城G4地块"} and rows["观云海云中苑"]["序号"] == "1"
     assert "view_id" not in api.list_records.call_args.kwargs     # 唯一的视图被人筛成 1 行，不能按视图读
+
+
+# ─── 飞书 Data not ready（1254607）自动重试 ─────────────────────────
+
+def _json_resp(status: int, body: dict):
+    r = MagicMock(status_code=status, text=str(body))
+    r.json.return_value = body
+    r.headers = {}
+    return r
+
+
+NOT_READY = {"code": 1254607, "msg": "Data not ready, please try again later"}
+
+
+def test_data_not_ready_http400_is_retried(api, monkeypatch) -> None:
+    """2026-10-09 观云海升级自检拉点位撞上 1254607，直接判失败、版本被拉黑"""
+    monkeypatch.setattr(feishu_api_mod.time, "sleep", lambda s: None)
+    with patch.object(api, "_get_token", return_value="t"), \
+            patch.object(api._session, "request", side_effect=[
+                _json_resp(400, NOT_READY), _json_resp(200, {"code": 0, "data": {"items": [1]}})]) as req:
+        assert api._request("GET", "https://x/records") == {"items": [1]}
+    assert req.call_count == 2
+
+
+def test_data_not_ready_in_200_body_is_retried(api, monkeypatch) -> None:
+    monkeypatch.setattr(feishu_api_mod.time, "sleep", lambda s: None)
+    with patch.object(api, "_get_token", return_value="t"), \
+            patch.object(api._session, "request", side_effect=[
+                _json_resp(200, NOT_READY), _json_resp(200, {"code": 0, "data": {"ok": 1}})]):
+        assert api._request("GET", "https://x/records") == {"ok": 1}
+
+
+def test_data_not_ready_gives_up_after_retries(api, monkeypatch) -> None:
+    from src.utils import FeishuClientError
+    monkeypatch.setattr(feishu_api_mod.time, "sleep", lambda s: None)
+    with patch.object(api, "_get_token", return_value="t"), \
+            patch.object(api._session, "request", return_value=_json_resp(400, NOT_READY)) as req:
+        with pytest.raises(FeishuClientError):
+            api._request("GET", "https://x/records")
+    assert req.call_count == api._cfg.max_retries + 1
+
+
+def test_other_client_errors_not_retried(api) -> None:
+    from src.utils import FeishuClientError
+    with patch.object(api, "_get_token", return_value="t"), \
+            patch.object(api._session, "request",
+                         return_value=_json_resp(400, {"code": 1254045, "msg": "FieldNameNotFound"})) as req:
+        with pytest.raises(FeishuClientError):
+            api._request("GET", "https://x/records")
+    assert req.call_count == 1
+
+
+def test_upload_retry_resends_whole_file(api, monkeypatch, tmp_path: Path) -> None:
+    """重试时文件要从头再读，否则第二次发出去的是空文件"""
+    monkeypatch.setattr(feishu_api_mod.time, "sleep", lambda s: None)
+    local = tmp_path / "a.jpg"
+    local.write_bytes(b"0123456789")
+    sent = []
+
+    def fake_request(method, url, headers=None, files=None, data=None, **kw):
+        sent.append(files["file"][1].read())
+        return _json_resp(400, NOT_READY) if len(sent) == 1 else \
+            _json_resp(200, {"code": 0, "data": {"file_token": "tok"}})
+
+    with patch.object(api, "_get_token", return_value="t"), \
+            patch.object(api._session, "request", side_effect=fake_request):
+        assert api.upload_file("tbl_records", str(local)) == "tok"
+    assert sent == [b"0123456789", b"0123456789"]

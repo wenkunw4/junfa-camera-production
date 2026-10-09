@@ -198,3 +198,37 @@ def test_self_check_hard_fails_without_model_table(monkeypatch) -> None:
     ins = _inspector()
     ins._cfg.feishu.tables.models = ""
     assert main_mod._self_check(ins) == 1
+
+
+# ─── 飞书临时出错：按没就绪，不拉黑 ────────────────────────────
+
+def test_self_check_points_error_is_not_ready(monkeypatch) -> None:
+    """2026-10-09 观云海：拉点位撞上飞书 1254607，旧逻辑判失败、版本被拉黑"""
+    def boom(*a):
+        raise RuntimeError("飞书 400: 1254607 Data not ready")
+    monkeypatch.setattr(main_mod, "get_active_points_for_site", boom)
+    assert main_mod._self_check(_inspector()) == NOT_READY_EXIT
+
+
+def test_self_check_zero_points_still_hard_fails(monkeypatch) -> None:
+    """一个点位都没有是配置对不上（地块名 / 表 ID），不是临时问题：照旧拉黑"""
+    monkeypatch.setattr(main_mod, "get_active_points_for_site", lambda *a: [])
+    assert main_mod._self_check(_inspector()) == 1
+
+
+@pytest.mark.parametrize("fail_at", ["build_components", "token"])
+def test_self_check_startup_failure_is_not_ready(monkeypatch, tmp_path, fail_at) -> None:
+    import sys
+    cfg = make_config()
+    cfg.feishu.tables.models = "tbl_models"
+    feishu = MagicMock()
+    if fail_at == "token":
+        feishu._get_token.side_effect = RuntimeError("飞书不通")
+    build = (MagicMock(side_effect=RuntimeError("读不到远端配置")) if fail_at == "build_components"
+             else MagicMock(return_value=(feishu, MagicMock(), MagicMock(), None)))
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    with patch.object(sys, "argv", ["main.py", "--self-check"]), \
+            patch.object(main_mod.AppConfig, "load", return_value=cfg), \
+            patch.object(main_mod, "setup_logging"), \
+            patch.object(main_mod, "build_components", build):
+        assert main_mod.main() == NOT_READY_EXIT

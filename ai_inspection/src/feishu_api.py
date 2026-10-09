@@ -33,6 +33,16 @@ _BASE = "https://open.feishu.cn/open-apis"
 _TOKEN_URL = f"{_BASE}/auth/v3/tenant_access_token/internal"
 # token 提前 5 分钟刷新
 _TOKEN_REFRESH_MARGIN_SEC = 300
+#: 飞书「Data not ready, please try again later」：表正被大量写入时读会碰上，等几秒再读就好。
+#: 点位表被几十台机器不停回写状态，启动 / 升级自检时经常撞到（2026-10-09 观云海自检就因此失败）
+_DATA_NOT_READY = 1254607
+
+
+def _body_code(resp: requests.Response) -> int | None:
+    try:
+        return resp.json().get("code")
+    except (ValueError, AttributeError):
+        return None
 
 
 # ─── Token 缓存（架构 §2.2）────────────────────────────────
@@ -110,6 +120,11 @@ class FeishuAPI:
 
         for attempt in range(max_retries + 1):
             headers = {"Authorization": f"Bearer {self._get_token()}"}
+            # 重试时上传的文件要从头再读，否则第二次发出去的是空文件
+            for v in (files or {}).values():
+                fo = v[1] if isinstance(v, tuple) and len(v) > 1 else v
+                if hasattr(fo, "seek"):
+                    fo.seek(0)
             try:
                 if files or data:
                     # multipart 上传（files + data 同用）
@@ -153,6 +168,12 @@ class FeishuAPI:
                 raise FeishuServerError(f"飞书 {resp.status_code}: {resp.text[:200]}")
 
             if 400 <= resp.status_code < 500:
+                if _body_code(resp) == _DATA_NOT_READY and attempt < max_retries:
+                    delay = compute_backoff(attempt, base=2.0)
+                    log.warning("飞书 Data not ready，%.1fs 后重试（第 %d/%d 次）: %s",
+                                delay, attempt + 1, max_retries, url)
+                    time.sleep(delay)
+                    continue
                 raise FeishuClientError(
                     f"飞书 {resp.status_code}: {resp.text[:300]}"
                 )
@@ -163,6 +184,9 @@ class FeishuAPI:
                 raise FeishuError(f"飞书返回非 JSON: {resp.text[:200]}") from e
 
             code = body.get("code", -1)
+            if code == _DATA_NOT_READY and attempt < max_retries:
+                time.sleep(compute_backoff(attempt, base=2.0))
+                continue
             if code != 0:
                 msg = body.get("msg", "")
                 if code in (99991663, 99991668, 99991664):
