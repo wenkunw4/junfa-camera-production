@@ -49,6 +49,7 @@ from cryptography.fernet import Fernet
 try:
     from installer_constants import DEFAULT_TABLE_MODELS as _DEFAULT_TABLE_MODELS
     from installer_constants import DEFAULT_TABLE_RELEASES as _DEFAULT_TABLE_RELEASES
+    from installer_constants import DEFAULT_TABLE_ROSTER as _DEFAULT_TABLE_ROSTER
     from installer_constants import DEFAULT_BIZ_APP_TOKEN as _DEFAULT_BIZ_APP_TOKEN
     from installer_constants import DEFAULT_BIZ_TABLE_RECORDS as _DEFAULT_BIZ_TABLE_RECORDS
     from installer_constants import DEFAULT_TABLE_UNITS as _DEFAULT_TABLE_UNITS
@@ -59,6 +60,7 @@ try:
 except ImportError:      # 极端情况下常量模块不可用时不阻断安装，特性自动关闭
     _DEFAULT_TABLE_MODELS = ""
     _DEFAULT_TABLE_RELEASES = ""
+    _DEFAULT_TABLE_ROSTER = "tbljps5EtNkAqTnc"
     _DEFAULT_BIZ_APP_TOKEN = ""
     _DEFAULT_BIZ_TABLE_RECORDS = ""
     _DEFAULT_TABLE_UNITS = "tblzcmn03kwGznpY"
@@ -101,6 +103,8 @@ FEISHU_BASE_TABLES = {
     "models": _DEFAULT_TABLE_MODELS,
     # v2.7 版本发布表。留空 = 自动升级关闭。
     "releases": _DEFAULT_TABLE_RELEASES,
+    # v2.9 花名册：报警事件化取责任人。程序里也有同值兜底（老 config.yaml 没有这一项）
+    "roster": _DEFAULT_TABLE_ROSTER,
 }
 
 INSTALLER_VERSION = _APP_VERSION
@@ -128,6 +132,7 @@ def build_tables_dict(table_units: str, table_points: str, table_rules: str,
         "orders":   FEISHU_BASE_TABLES["orders"],
         "models":   FEISHU_BASE_TABLES["models"],
         "releases": FEISHU_BASE_TABLES["releases"],
+        "roster":   FEISHU_BASE_TABLES["roster"],
     }
 
 # 业务包路径 (开发模式: 相对 installer/ 上两级找; 打包模式: 在 _MEIPASS/ai_inspection)
@@ -1511,6 +1516,7 @@ def _patch_config_template(content: str, site: str, biz_token: str, biz_table: s
     for _key, _val in (
         ("models",        FEISHU_BASE_TABLES.get("models")),
         ("releases",      FEISHU_BASE_TABLES.get("releases")),
+        ("roster",        FEISHU_BASE_TABLES.get("roster")),
         ("records",       biz_table or _DEFAULT_BIZ_TABLE_RECORDS),
         ("biz_app_token", biz_token or _DEFAULT_BIZ_APP_TOKEN),
     ):

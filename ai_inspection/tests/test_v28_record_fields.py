@@ -1,5 +1,4 @@
 """v2.8 业务回填表两个新字段：摄像头场景分类 + 持续报警次数"""
-import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -8,93 +7,9 @@ import pytest
 import main as main_mod
 from src.config import AppConfig
 from src.feishu_constants import FIELDS
-from src.inspector import AlarmStreakCounter, Inspector
+from src.inspector import Inspector
 
 from tests.conftest import make_config  # noqa: E402
-
-
-# ─── 持续报警次数：进程内计数 + 本地持久化 ───────────────────
-
-@pytest.fixture
-def counter(tmp_path: Path) -> AlarmStreakCounter:
-    return AlarmStreakCounter(tmp_path / "config" / "alarm_counters.json")
-
-
-def test_violation_increments(counter: AlarmStreakCounter) -> None:
-    assert [counter.update("p1", "违规") for _ in range(3)] == [1, 2, 3]
-
-
-def test_normal_resets_to_zero(counter: AlarmStreakCounter) -> None:
-    for _ in range(3):
-        counter.update("p1", "违规")
-    assert counter.update("p1", "正常") == 0
-
-
-@pytest.mark.parametrize("status", ["无法判断", "无相关图像"])
-def test_uncertain_neither_counts_nor_resets(
-    counter: AlarmStreakCounter, status: str,
-) -> None:
-    """⭐ 「这一轮没看清」不是「恢复正常」——当成正常会把连续报警错误地打断"""
-    counter.update("p1", "违规")
-    counter.update("p1", "违规")
-    assert counter.update("p1", status) == 2
-    assert counter.update("p1", "违规") == 3
-
-
-def test_points_are_counted_independently(counter: AlarmStreakCounter) -> None:
-    counter.update("p1", "违规")
-    counter.update("p1", "违规")
-    counter.update("p2", "违规")
-    assert (counter.get("p1"), counter.get("p2")) == (2, 1)
-
-
-def test_survives_restart(tmp_path: Path) -> None:
-    """⭐ 选择持久化的理由：NSSM 崩溃自启、升级、断电重启都不算"恢复正常"，
-    一个连续违规三天的点位不该因为服务重启就从头数"""
-    f = tmp_path / "config" / "alarm_counters.json"
-    a = AlarmStreakCounter(f)
-    for _ in range(5):
-        a.update("p1", "违规")
-    assert AlarmStreakCounter(f).get("p1") == 5
-
-
-def test_corrupt_file_degrades_quietly(tmp_path: Path) -> None:
-    """断电写坏了也不该挡住巡检 —— 下个周期会把真实值重新数回来"""
-    f = tmp_path / "config" / "alarm_counters.json"
-    f.parent.mkdir(parents=True)
-    f.write_text('{"p1": 3', encoding="utf-8")      # 截断的 json
-    a = AlarmStreakCounter(f)
-    assert a.get("p1") == 0
-    assert a.update("p1", "违规") == 1
-
-
-def test_unwritable_path_still_counts_in_memory(tmp_path: Path) -> None:
-    """写盘失败只告警：内存计数照常用，只是重启后会丢"""
-    a = AlarmStreakCounter(tmp_path / "nonexistent\0bad" / "c.json")
-    assert a.update("p1", "违规") == 1
-
-
-def test_no_write_when_already_zero(tmp_path: Path) -> None:
-    f = tmp_path / "config" / "alarm_counters.json"
-    a = AlarmStreakCounter(f)
-    assert a.update("p1", "正常") == 0
-    assert not f.exists(), "本来就是 0，不该为此写盘"
-
-
-def test_prune_drops_deleted_points(counter: AlarmStreakCounter) -> None:
-    counter.update("p1", "违规")
-    counter.update("p2", "违规")
-    counter.prune({"p1"})
-    assert counter.get("p1") == 1
-    assert counter.get("p2") == 0
-
-
-def test_atomic_write_leaves_no_tmp(tmp_path: Path) -> None:
-    f = tmp_path / "config" / "alarm_counters.json"
-    a = AlarmStreakCounter(f)
-    a.update("p1", "违规")
-    assert json.loads(f.read_text(encoding="utf-8")) == {"p1": 1}
-    assert not list(f.parent.glob("*.tmp"))
 
 
 # ─── 记录字段构造 ───────────────────────────────────────────
@@ -144,11 +59,12 @@ def test_single_builder_no_duplicated_dicts() -> None:
     assert src.count("FIELDS.F_REC_POINT: point_auto") == 1
 
 
-def test_scene_comes_from_scene_class_field() -> None:
+@pytest.mark.parametrize("module", ["inspector.py", "event_writer.py", "owners.py"])
+def test_scene_comes_from_scene_class_field(module: str) -> None:
     """⭐ 取的必须是点位表的「摄像头场景分类」（单选，回 '环境类' 这种文字），
     **不是**「巡检场景选择」—— 后者是查找引用，回的是选项 ID（["optkNZ4KrE"]），
     写进记录就是一串 optXXXX。两个字段名字像、位置挨着，最容易取错。"""
-    src = (Path(__file__).resolve().parent.parent / "src" / "inspector.py").read_text(
+    src = (Path(__file__).resolve().parent.parent / "src" / module).read_text(
         encoding="utf-8")
     assert "FIELDS.F_POINTS_SCENE_CLASS" in src
     assert "FIELDS.F_POINTS_SCENE_SELECT" not in src, "选项 ID 字段不该被读"
@@ -171,14 +87,11 @@ def test_pipeline_reads_scene_from_point_fields() -> None:
     assert 'point.get("fields", {}).get(FIELDS.F_POINTS_SCENE_CLASS)' in src
 
 
-def test_streak_advances_before_noop_branch() -> None:
-    """⭐ 仅违规模式下 AI 正常不写记录，但计数照样要归零 ——
-    计数跟的是现实，不是写没写。所以推进必须在 NOOP 分支之前。"""
-    src = (Path(__file__).resolve().parent.parent / "src" / "inspector.py").read_text(
-        encoding="utf-8")
-    i_update = src.index("streak = self._alarm_streak.update(point_id, ai_result.status)")
-    i_noop = src.index("if action == Action.NOOP:", i_update - 4000)
-    assert i_update < i_noop
+def test_no_local_alarm_counter() -> None:
+    """v2.9 起持续报警次数以飞书记录为准，本地不再存计数（方案 1.4「本地不存状态」）"""
+    root = Path(__file__).resolve().parent.parent / "src"
+    for module in ("inspector.py", "event_writer.py"):
+        assert "alarm_counters" not in (root / module).read_text(encoding="utf-8")
 
 
 # ─── v2.8 业务表下发 ────────────────────────────────────────

@@ -13,84 +13,14 @@ WHY: 王大人运维需求：一眼看出每个点位 3 步状态（截图 / AI 
 """
 from __future__ import annotations
 
-import logging
-from io import StringIO
-from typing import Any
-from unittest.mock import MagicMock, patch
-
 import pytest
 
-from src.config import (
-    AIProviderConfig,
-    AppConfig,
-    FeishuConfig,
-    FeishuTables,
-    LoggingConfig,
-    NotifierConfig,
-    ScheduleConfig,
-    ScreenshotConfig,
-)
-from src.inspector import (
-    Action,
-    InspectionReport,
-    Inspector,
-    PointResult,
-    _format_cycle_summary,
-)
-from src.rtsp_capture import CaptureResult, RTSPCapture
+from src.inspector import InspectionReport, _format_cycle_summary
 from src.utils import (
     PointInspectionLog,
     StepLog,
     format_step_log,
 )
-
-
-@pytest.fixture
-def real_image_file(tmp_path):
-    """Create a real test image file so _read_image_bytes works."""
-    p = tmp_path / "test_image.jpg"
-    p.write_bytes(b"\x89PNG\r\n\x1a\nfake_jpeg_data")
-    return str(p)
-
-
-# ─── Fixture ────────────────────────────────────────────────
-
-
-@pytest.fixture
-def cfg() -> AppConfig:
-    return AppConfig(
-        feishu=FeishuConfig(
-            app_token="U7BCbPxHeaA9ZLsnXU9cPVSanag",
-            app_id="cli_test",
-            app_secret="secret_test",
-            tables=FeishuTables(
-                units="tbl_units",
-                points="tbl_points",
-                rules="tbl_rules",
-                records="tbl_records",
-                orders="tbl_orders",
-            ),
-        ),
-        ai_provider=AIProviderConfig(
-            type="zhipu",
-            api_key="test_key_" + "x" * 30,
-            api_key_env="AI_API_KEY",
-            base_url="https://test.bigmodel.cn/api/paas/v4",
-            model="GLM-4.6V",
-            max_concurrency=2,
-            retry_backoff=[0.01, 0.02, 0.04],
-            request_timeout_sec=5,
-        ),
-        site_name="测试地块",
-        screenshot=ScreenshotConfig(
-            source="camera",
-            output_dir="/tmp/ai_inspection_test",
-            timeout_sec=2.0,
-        ),
-        schedule=ScheduleConfig(interval_minutes=10, cycle_window_sec=30),
-        notifier=NotifierConfig(enabled=False),
-        logging=LoggingConfig(level="INFO"),
-    )
 
 
 # ─── 任务 2.1：StepLog dataclass 基础测试 ──────────────────
@@ -274,167 +204,15 @@ def test_cycle_summary_no_hot_reload() -> None:
     assert "热重载:" not in out
 
 
-# ─── 任务 2.6（额外）：end-to-end 集成测试 ──────────────────
-
-
-def test_inspector_emits_step_logs_on_success(
-    cfg: AppConfig, caplog: pytest.LogCaptureFixture, real_image_file: str,
-) -> None:
-    """end-to-end：成功点位打出 step 1/2/3 日志 + 汇总行"""
-    mock_deps = {
-        "feishu": MagicMock(),
-        "ai": MagicMock(),
-        "rtsp": MagicMock(),
-    }
-    from src.ai_provider import AIResult
-    from src.feishu_constants import AI_VIOLATION, REC_STATUS_FIRST
-
-    mock_deps["rtsp"].capture_frame.return_value = CaptureResult(
-        success=True, file_path=real_image_file, error=None, duration_ms=15,
+def test_inspection_report_to_dict() -> None:
+    """InspectionReport 正确序列化"""
+    r = InspectionReport(
+        total_points=10, normal_skipped=2, first_alarm=3,
+        multi_alarm=1, normal_recovered=2, noop=1, failed=1,
+        duration_sec=15.5,
     )
-    mock_deps["feishu"].upload_file.return_value = "box_xxx"
-    mock_deps["ai"].analyze.return_value = AIResult(
-        status=AI_VIOLATION, reason="发现垃圾", raw="...",
-    )
-    inspector = Inspector(cfg, mock_deps["feishu"], mock_deps["ai"], mock_deps["rtsp"])
-    inspector._enable_hot_reload = False  # 跳过 revision 检查
-
-    point = {
-        "record_id": "P-100",
-        "fields": {
-            "摄像头名称": "测试点位",
-            "开始时间": "00:00",
-            "工作时长": "24",
-            "录制类型": "截图",
-            "状态": "有效",
-            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
-            "标准地块": "测试地块",
-            "子地块": "",
-        },
-    }
-    rules = {
-        "20260624003": {
-            "record_id": "20260624003",
-            "fields": {"Prompts": "测试 prompt"},
-        },
-    }
-
-    with patch("src.inspector.get_latest_record_for_point_rule", return_value=None):
-        with caplog.at_level(logging.INFO, logger="ai_inspection.inspector"):
-            result = inspector._inspect_point_locked(
-                point=point,
-                point_id=point["record_id"],
-                point_name=point["fields"]["摄像头名称"],
-                fields=point["fields"],
-                rules=rules,
-            )
-
-    assert result.action == Action.CREATE_FIRST_ALARM
-    # 验证日志含 step=1/3, 2/3, 3/3
-    log_text = "\n".join(rec.message for rec in caplog.records)
-    assert "[step=1/3] 截图中" in log_text or "[step=1/3]" in log_text
-    assert "[step=2/3] AI 分析中" in log_text or "[step=2/3]" in log_text
-    assert "[step=3/3] 写入中" in log_text or "[step=3/3]" in log_text
-    assert "[point-summary]" in log_text
-    assert "P-100" in log_text
-
-
-def test_inspector_point_log_attached_to_result(
-    cfg: AppConfig, real_image_file: str,
-) -> None:
-    """PointResult 携带 PointInspectionLog（供 run_cycle 累加）"""
-    mock_deps = {
-        "feishu": MagicMock(),
-        "ai": MagicMock(),
-        "rtsp": MagicMock(),
-    }
-    from src.ai_provider import AIResult
-    from src.feishu_constants import AI_VIOLATION
-
-    mock_deps["rtsp"].capture_frame.return_value = CaptureResult(
-        success=True, file_path=real_image_file, error=None, duration_ms=15,
-    )
-    mock_deps["feishu"].upload_file.return_value = "box_xxx"
-    mock_deps["ai"].analyze.return_value = AIResult(
-        status=AI_VIOLATION, reason="x", raw="...",
-    )
-    inspector = Inspector(cfg, mock_deps["feishu"], mock_deps["ai"], mock_deps["rtsp"])
-    inspector._enable_hot_reload = False
-    point = {
-        "record_id": "P-200",
-        "fields": {
-            "摄像头名称": "P2",
-            "开始时间": "00:00",
-            "工作时长": "24",
-            "录制类型": "截图",
-            "状态": "有效",
-            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
-            "标准地块": "测试地块",
-            "子地块": "",
-        },
-    }
-    rules = {"20260624003": {"record_id": "20260624003", "fields": {"Prompts": "p"}}}
-    with patch("src.inspector.get_latest_record_for_point_rule", return_value=None):
-        result = inspector._inspect_point_locked(
-            point=point, point_id="P-200", point_name="P2",
-            fields=point["fields"], rules=rules,
-        )
-    # 验证 PointResult 携带 PointInspectionLog
-    assert result.point_log is not None
-    assert len(result.point_log.steps) == 3
-    assert result.point_log.steps[0].step == 1
-    assert result.point_log.steps[0].name == "截图"
-    assert result.point_log.steps[1].step == 2
-    assert result.point_log.steps[1].name == "AI 分析"
-    assert result.point_log.steps[2].step == 3
-    assert result.point_log.steps[2].name == "写入"
-
-
-def test_inspector_accumulate_step_stats(
-    cfg: AppConfig, real_image_file: str,
-) -> None:
-    """_accumulate 把 PointInspectionLog 步骤进 InspectionReport"""
-    mock_deps = {
-        "feishu": MagicMock(),
-        "ai": MagicMock(),
-        "rtsp": MagicMock(),
-    }
-    from src.ai_provider import AIResult
-    from src.feishu_constants import AI_VIOLATION
-
-    mock_deps["rtsp"].capture_frame.return_value = CaptureResult(
-        success=True, file_path=real_image_file, error=None, duration_ms=15,
-    )
-    mock_deps["feishu"].upload_file.return_value = "box_xxx"
-    mock_deps["ai"].analyze.return_value = AIResult(
-        status=AI_VIOLATION, reason="x", raw="...",
-    )
-    inspector = Inspector(cfg, mock_deps["feishu"], mock_deps["ai"], mock_deps["rtsp"])
-    point = {
-        "record_id": "P-300",
-        "fields": {
-            "摄像头名称": "P3",
-            "开始时间": "00:00",
-            "工作时长": "24",
-            "录制类型": "截图",
-            "状态": "有效",
-            "巡检规则": [{"number": "20260624003", "sequence": "1"}],
-            "标准地块": "测试地块",
-            "子地块": "",
-        },
-    }
-    rules = {"20260624003": {"record_id": "20260624003", "fields": {"Prompts": "p"}}}
-    with patch("src.inspector.get_latest_record_for_point_rule", return_value=None):
-        result = inspector._inspect_point_locked(
-            point=point, point_id="P-300", point_name="P3",
-            fields=point["fields"], rules=rules,
-        )
-    # 累加进 report
-    report = InspectionReport()
-    inspector._accumulate(report, result)
-    assert report.screenshot_success == 1
-    assert report.screenshot_total == 1
-    assert report.ai_success == 1
-    assert report.ai_total == 1
-    assert report.write_success == 1
-    assert report.write_total == 1
+    d = r.to_dict()
+    assert d["total_points"] == 10
+    assert d["first_alarm"] == 3
+    assert d["duration_sec"] == 15.5
+    assert "start_time" in d

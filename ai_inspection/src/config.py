@@ -23,6 +23,7 @@ from typing import Any
 
 import yaml
 
+from src.feishu_constants import ROSTER_TABLE_DEFAULT
 from src.utils import ConfigError, get_env, get_logger, require_env
 
 # validate() 跑在 setup_logging() 之前，这里的 warning 走 logging 的 lastResort
@@ -48,6 +49,7 @@ class FeishuTables:
     orders: str
     models: str = ""      # v2.6 大模型配置表（可选，留空则特性关闭）
     releases: str = ""    # v2.7 版本发布表（可选，留空则自动升级关闭）
+    roster: str = ROSTER_TABLE_DEFAULT   # v2.9 花名册（主 base）；老 config.yaml 没有这一项
     #: v2.7: units 表自 v2.7 起不再参与任何查询（点位改由「标准地块」直接匹配）。
     #: 字段保留只为兼容老 config.yaml 不报错。
 
@@ -425,6 +427,8 @@ class AppConfig:
             models=str(tables_raw.get("models") or "").strip(),
             # v2.7 可选：留空 = 关闭自动升级
             releases=str(tables_raw.get("releases") or "").strip(),
+            # v2.9：远程升级沿用现场的 config.yaml，里面没有这一项
+            roster=str(tables_raw.get("roster") or ROSTER_TABLE_DEFAULT).strip(),
         )
         # 凭证从环境变量注入（铁柱部署时补）
         app_id = require_env(feishu_raw.get("app_id_env", "FEISHU_APP_ID"))

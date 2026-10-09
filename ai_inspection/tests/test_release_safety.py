@@ -276,12 +276,15 @@ def test_rollback_reports_when_autostart_could_not_be_disabled(tmp_path):
 
 def test_self_check_never_publishes_service_health(tmp_path, monkeypatch):
     cfg = make_config()
+    cfg.feishu.tables.models = "tbl_models"
     monkeypatch.setattr(main, "_install_dir", lambda: tmp_path)
     with patch.object(sys, "argv", ["main.py", "--self-check"]), \
             patch.object(main.AppConfig, "load", return_value=cfg), \
             patch.object(main, "setup_logging"), \
             patch.object(main, "build_components", return_value=(MagicMock(), MagicMock(), MagicMock(), None)), \
             patch.object(main, "get_active_points_for_site", return_value=[make_point()]), \
+            patch.object(main, "check_feishu", return_value=[]), \
+            patch.object(main, "check_model", return_value=""), \
             patch.object(main, "run_scheduler") as scheduler, \
             patch.object(main, "_write_service_health") as health:
         assert main.main() == 0

@@ -75,8 +75,10 @@ def test_every_link_read_goes_through_link_text() -> None:
 
 
 def test_both_paths_exist() -> None:
-    """确保上面那条不是因为"一条都没找到"而空过"""
-    assert len(_both_capture_call_sites()) >= 2
+    """确保上面那条不是因为"一条都没找到"而空过
+
+    v2.9 起 --once 和常驻调度共用一条流水线，读 link 的地方只剩一处。"""
+    assert len(_both_capture_call_sites()) >= 1
 
 
 # ─── 边界兜底：非字符串必须被拦住并说清楚 ────────────────────

@@ -40,8 +40,7 @@ LEGACY_SERVICE_NAME = "AiInspection"
 #: 1) 本机独有的配置（新包里没有，也不该有）
 #:      config.yaml —— 本机地块/子地块/表 ID
 #:      .env        —— 飞书凭证（Fernet 密文）
-#:      config/     —— install_key.bin（解 .env 的密钥）、ai_provider.cache.json、
-#:                     alarm_counters.json（持续报警计数，跨升级要连续）
+#:      config/     —— install_key.bin（解 .env 的密钥）、ai_provider.cache.json
 #:
 #: 2) 机器级运行时（v2.7.1 补）
 #:      python/     —— 嵌入式 Python
@@ -82,6 +81,9 @@ HEALTH_CLOCK_SKEW_SEC = 300
 HEALTH_READ_MISS_LIMIT = 3
 # 停老服务前等原父进程号让出来的上限（ffmpeg 截图一次几秒到几十秒）
 PARENT_PID_WAIT_SEC = 90
+#: --self-check 的「还没就绪」退出码（与 src/readiness.NOT_READY_EXIT 一致）：飞书表没改好、
+#: 大模型暂时不通 —— 只中止这一次、不拉黑版本，老服务下一轮检查（30 分钟后）自动再试
+SELF_CHECK_NOT_READY = 3
 
 _log_path: Path | None = None
 
@@ -264,6 +266,16 @@ def _find_payload_root(payload: Path) -> Path | None:
         if (cand / "main.py").exists() and (cand / "src").is_dir():
             return cand
     return None
+
+
+class _NotReady(Exception):
+    """自检报「还没就绪」：中止但不拉黑"""
+
+
+def _self_check_problems(output: str) -> str:
+    """从自检输出里摘出「自检失败: …」那几行，写进飞书的升级结果"""
+    lines = [ln.split("自检失败:", 1)[1].strip() for ln in output.splitlines() if "自检失败:" in ln]
+    return "；".join(lines[:5])
 
 
 def relaunch_detached() -> bool:
@@ -483,10 +495,24 @@ def main() -> int:
             ("self-check", [python_exe, entry, "--self-check", *config_args], 300),
         ), start=3):
             log(f"[{step}/7] 配置闸门 {label}…")
-            proc = run(cmd, timeout=timeout, cwd=new_dir)
-            log((proc.stdout or "") + (proc.stderr or ""))
+            try:
+                proc = run(cmd, timeout=timeout, cwd=new_dir)
+            except subprocess.TimeoutExpired:
+                if label == "self-check":
+                    # 飞书或大模型网关慢，不是包坏了：中止这一次、不拉黑
+                    raise _NotReady(f"自检超过 {timeout} 秒没跑完") from None
+                raise
+            output = (proc.stdout or "") + (proc.stderr or "")
+            log(output)
+            if label == "self-check" and proc.returncode == SELF_CHECK_NOT_READY:
+                raise _NotReady(_self_check_problems(output) or "详见 update.log")
             if proc.returncode != 0:
                 raise RuntimeError(f"{label} 失败（exit={proc.returncode}）")
+    except _NotReady as e:
+        reason = f"飞书表或大模型还没就绪，本次不升级（不拉黑，下次检查自动再试）: {e}"
+        log(f"⏸ {reason}（老服务未受影响）")
+        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir)
+        return 1
     except Exception as e:
         reason = f"配置闸门失败: {e}"
         log(f"❌ {reason}（老服务未受影响）")

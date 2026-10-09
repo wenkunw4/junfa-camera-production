@@ -103,3 +103,27 @@ def test_missing_code_warns_but_does_not_raise(caplog: pytest.LogCaptureFixture)
         out = get_rules_by_codes(_api([_rule("20260624003")]), {"20260624003", "9999"})
     assert set(out) == {"20260624003"}
     assert "9999" in caplog.text
+
+
+# ─── 规则编码单元格形状（自 test_inspector 迁来）──────────────
+
+def test_extract_rule_code_lookup_shape() -> None:
+    """v2.7: 点位表「巡检规则」是查找引用，回的是编码文本而非 record_id"""
+    from src.feishu_business import extract_rule_code
+    assert extract_rule_code([{"number": "20260624003", "sequence": "3"}]) == "20260624003"
+    assert extract_rule_code([{"text": "20260624002"}]) == "20260624002"
+
+
+def test_extract_rule_code_scalar_shapes() -> None:
+    from src.feishu_business import extract_rule_code
+    assert extract_rule_code("20260624003") == "20260624003"
+    assert extract_rule_code(20260624003) == "20260624003"
+    # 飞书偶尔把自动编号回成浮点，不去尾就匹配不上规则表
+    assert extract_rule_code(20260624003.0) == "20260624003"
+
+
+def test_extract_rule_code_empty() -> None:
+    from src.feishu_business import extract_rule_code
+    assert extract_rule_code(None) == ""
+    assert extract_rule_code([]) == ""
+    assert extract_rule_code("") == ""

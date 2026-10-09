@@ -10,7 +10,7 @@ import re
 import time
 from typing import Any
 
-from src.feishu_api import FeishuAPI, FeishuClientError, FeishuError
+from src.feishu_api import FeishuAPI, FeishuError
 from src.feishu_constants import (
     FIELDS,
     MODEL_STATUS_ACTIVE,
@@ -18,26 +18,12 @@ from src.feishu_constants import (
     POINT_STATUS_INACTIVE,
     RECORD_TYPE_SCREENSHOT,
     RELEASE_ENABLED_YES,
+    REVIEW_TRACKING,
     RULE_STATUS_INACTIVE,
-    AI_VIOLATION,
 )
 from src.utils import get_logger
 
 log = get_logger("feishu.business")
-
-
-# ─── BUG 33 修法: get_latest 缓存层 + 飞书 filter 公式 ─────────
-# 王大人 2026-07-08 10:20 拍板: 14 个点位 get_latest 60s 超时 → 拉整个 records 表
-# 慢 (200-290s/单调用)。新策略:
-#   1) 飞书 filter 公式精确过滤 (point_auto + rule_auto + AI判定结果=违规)
-#   2) sort 倒序 + page_size=1 (只拿最新一条)
-#   3) 5 分钟 TTL 跨周期缓存 (同点位短期内历史不变)
-#   4) filter 失败 fallback 全表扫描 (降级, 不丢工单)
-# 复现: 14 个点位 × 60s 超时 = 14 分钟 NOOP, 所有工单丢失
-_HISTORY_CACHE_TTL_SEC = 300  # 5 分钟跨周期
-_history_cache: dict[tuple[str, str], tuple[float, dict | None]] = {}
-# sort 失败时的飞书错误码 (v1 API InvalidSort)
-_SORT_INVALID_CODE = "1254016"
 
 
 def _quote(value: str) -> str:
@@ -53,48 +39,6 @@ def _quote(value: str) -> str:
     if '"' in v or "\\" in v:
         return ""
     return f'"{v}"'
-
-
-def _build_history_filter_expr(point_auto: str, rule_auto: str) -> str:
-    """BUG 33 修法: 构造飞书 filter 公式精确过滤 records 表
-
-    新 records 表 F_REC_POINT / F_REC_RULE 是文本字段 (存 points.自动编号 /
-    rules.规则编码)。AI 判定结果=违规 是 v2.5.7 王大人拍板。
-    """
-    parts: list[str] = []
-    if point_auto:
-        q = _quote(point_auto)
-        if not q:
-            return ""      # 含引号 → 放弃 filter，调用方降级全表扫
-        parts.append(f"CurrentValue.[巡检点位]={q}")
-    if rule_auto:
-        q = _quote(rule_auto)
-        if not q:
-            return ""
-        parts.append(f"CurrentValue.[巡检规则]={q}")
-    parts.append('CurrentValue.[AI判定结果]="违规"')
-    return f"AND({','.join(parts)})"
-
-
-def invalidate_history_cache(point_id: str = "", rule_id: str = "") -> None:
-    """BUG 33 修法: 显式失效缓存
-
-    写入新 records 后调用, 让下一次 get_latest 重新查飞书。
-    - point_id="" + rule_id="" → 失效全部
-    - point_id="X" + rule_id="" → 失效该点位全部规则
-    - point_id="X" + rule_id="Y" → 失效该点位+该规则
-
-    注: 5 分钟 TTL 也会自然失效; 显式失效用于 "刚写完就查" 的场景。
-    """
-    if not point_id:
-        _history_cache.clear()
-        return
-    if not rule_id:
-        keys_to_del = [k for k in _history_cache if k[0] == point_id]
-        for k in keys_to_del:
-            _history_cache.pop(k, None)
-        return
-    _history_cache.pop((point_id, rule_id), None)
 
 
 # ─── 业务方法（直接绑定到 FeishuAPI 类）─────────────────────
@@ -270,121 +214,6 @@ def get_rules_by_codes(api: FeishuAPI, codes: set[str]) -> dict[str, dict]:
             sorted(missing), len(all_rules),
         )
     return out
-
-
-def get_latest_record_for_point_rule(
-    api: FeishuAPI, point_id: str, rule_id: str,
-    point_auto: str = "",
-    rule_auto: str = "",
-) -> dict | None:
-    """查同点位+同规则的最新一条历史记录
-
-    v2.5.24+ 王大人 BUG 33 拍板 (2026-07-08 10:20):
-    1) 飞书 filter 公式精确过滤 (point_auto + rule_auto + AI判定结果=违规)
-       - 代替 v2.4.38 拉整个 records 表 (200-290s/单调用 → 60s 超时不够)
-       - 精确过滤后单调用 200-500ms
-    2) sort 倒序 + page_size=1 (只拿最新一条)
-       - 代替 v2.4.38 page_sizes=[1,10,50,500] 4 次循环
-       - 1254016 InvalidSort 时 fallback 不带 sort
-    3) 5 分钟 TTL 跨周期缓存
-       - 同点位短期内历史不变, 缓存避免重复查
-       - key = (point_id, rule_id), value = (timestamp, history_dict)
-    4) 降级保留
-       - filter 失败时 fallback 全表扫描 (v2.4.38 老逻辑)
-       - 保证不丢工单
-
-    v2.5.5+ 王大人: 新小区 records 表 F_REC_POINT/F_REC_RULE 是文本字段,
-    存的是 points.自动编号 / rules.规则编码, 不是 record_id.
-    所以匹配时要兼容两种格式:
-    - 老 records 表 (type=18 link 字段): 用 _extract_link_ids 拿 record_ids
-    - 新 records 表 (type=1 文本): 直接用 point_auto / rule_auto 字符串匹配
-
-    :param point_auto: points.自动编号 (新表匹配用)
-    :param rule_auto:  rules.规则编码 (新表匹配用)
-    """
-    # BUG 33 修法: 缓存层 (5 分钟 TTL 跨周期)
-    cache_key = (point_id, rule_id)
-    cached = _history_cache.get(cache_key)
-    if cached is not None and time.monotonic() - cached[0] < _HISTORY_CACHE_TTL_SEC:
-        log.debug("BUG 33: get_latest 缓存命中 point=%s rule=%s", point_id, rule_id)
-        return cached[1]
-
-    records: list[dict] = []
-    # BUG 33 修法: 飞书 filter 公式精确过滤
-    filter_expr = _build_history_filter_expr(point_auto, rule_auto)
-    sort_expr = '[{"field_name":"AI判定结果","desc":false}]'
-    if not filter_expr:
-        # v2.7: 编号里含引号，公式没法安全内联 → 直接全表扫。
-        # 下面的 Python 侧兜底本来就会再筛一遍，结果一致，只是慢。
-        # ⚠️ 不能带着空 filter 走 page_size=1 —— 那会只拿回 1 条随机记录，
-        #    然后"查无历史"，静默丢工单。
-        log.warning(
-            "点位编号 %r / 规则编码 %r 含引号，无法构造 filter 公式，降级全表扫描",
-            point_auto, rule_auto,
-        )
-        records = api.list_records(api._cfg.tables.records, page_size=500)
-    else:
-        try:
-            records = api.list_records(
-                api._cfg.tables.records,
-                filter_expr=filter_expr,
-                sort=sort_expr,
-                page_size=1,  # BUG 33: 倒序只拿最新一条
-            )
-        except FeishuClientError as e:
-            # BUG 33 修法: 1254016 InvalidSort → fallback 不带 sort
-            if _SORT_INVALID_CODE in str(e):
-                log.debug("BUG 33: sort 1254016 不支持, fallback 无 sort")
-                records = api.list_records(
-                    api._cfg.tables.records,
-                    filter_expr=filter_expr,
-                    page_size=1,
-                )
-            else:
-                # 降级: filter 失败, fallback 全表扫描
-                log.warning("BUG 33: get_latest filter 失败, fallback 全表扫描: %s", e)
-                records = api.list_records(api._cfg.tables.records, page_size=500)
-        except Exception as e:
-            # 降级: filter 失败, fallback 全表扫描
-            log.warning("BUG 33: get_latest filter 失败, fallback 全表扫描: %s", e)
-            records = api.list_records(api._cfg.tables.records, page_size=500)
-
-    # Python 侧兑底: 兼容老 records 表 (link 字段) + 过滤其他点位
-    result: dict | None = None
-    for r in reversed(records):
-        fields = r.get("fields", {})
-        # 老 records 表 (link 字段): 拿 record_ids 数组
-        point_ids = _extract_link_ids(fields.get(FIELDS.F_REC_POINT))
-        rule_ids = _extract_link_ids(fields.get(FIELDS.F_REC_RULE))
-
-        # point 匹配: 老 link (record_id) 或 新文本 (point_auto) 任一命中
-        point_match = point_id in point_ids
-        if not point_match and point_auto:
-            point_match = fields.get(FIELDS.F_REC_POINT, "") == point_auto
-        # rule 匹配: 老 link (record_id) 或 新文本 (rule_auto) 任一命中
-        rule_match = rule_id in rule_ids
-        if not rule_match and rule_auto:
-            rule_match = fields.get(FIELDS.F_REC_RULE, "") == rule_auto
-
-        if point_match and rule_match:
-            result = r
-            break
-
-    # BUG 33 修法: 写入缓存 (含 None 结果, 避免重复查不存在的历史)
-    _history_cache[cache_key] = (time.monotonic(), result)
-    if result is None:
-        log.debug(
-            "BUG 33: 点位 %s + 规则 %s 未找到违规历史 (point_auto=%s, rule_auto=%s)",
-            point_id, rule_id, point_auto, rule_auto,
-        )
-    else:
-        log.debug(
-            "BUG 33: 点位 %s + 规则 %s 最新违规记录=%s (point_auto=%s, rule_auto=%s)",
-            point_id, rule_id, result.get("record_id"), point_auto, rule_auto,
-        )
-    return result
-
-
 
 
 # ─── v2.6 大模型配置远端化 ──────────────────────────────────
@@ -596,37 +425,6 @@ def get_table_revision(api: FeishuAPI, table_id: str) -> int:
     :raises FeishuError: API 调用失败
     """
     return api.get_table_revision(table_id)
-
-
-def _extract_link_ids(link: Any) -> list[str]:
-    """从飞书 link 字段中提取所有 record_id 列表
-
-    飞书 list/get 接口的 link 字段返回结构:
-    - [{'record_ids': ['xxx'], 'text_arr': ['name'], 'table_id': '...'}]
-    """
-    if not link:
-        return []
-    if isinstance(link, list):
-        ids = []
-        for item in link:
-            if isinstance(item, dict):
-                rids = item.get("record_ids")
-                if isinstance(rids, list):
-                    ids.extend(rids)
-                elif item.get("record_id"):
-                    ids.append(item["record_id"])
-            elif isinstance(item, str):
-                ids.append(item)
-        return ids
-    if isinstance(link, dict):
-        rids = link.get("record_ids")
-        if isinstance(rids, list):
-            return rids
-        if link.get("record_id"):
-            return [link["record_id"]]
-    if isinstance(link, str):
-        return [link]
-    return []
 
 
 # ─── v2.7 远程升级：版本发布表 ──────────────────────────────
@@ -857,3 +655,60 @@ def report_upgrade_result(
         return False
     log.info("v2.7: 升级结果已回写飞书: %s", result)
     return True
+
+
+# ─── v2.9 报警事件化 ─────────────────────────────────────────
+
+def list_open_records(api: FeishuAPI, point_key: str) -> list[dict]:
+    """点位的未关闭记录：巡检点位 = 本点位 且 复核员判定结果 = AI跟踪中（方案 3.1）
+
+    带 created_time（automatic_fields）。查询失败直接抛 —— 调用方这一轮不写：
+    宁可晚一轮，也不能把老事件当新问题重复派单。
+
+    :param point_key: 写进记录「巡检点位」的值（点位自动编号，没有时是摄像头名称）
+    """
+    table = api._cfg.tables.records
+    q = _quote(point_key)
+    if q:
+        flt = (f"AND(CurrentValue.[{FIELDS.F_REC_POINT}]={q},"
+               f'CurrentValue.[{FIELDS.F_REC_REVIEW}]="{REVIEW_TRACKING}")')
+        rows = api.list_records(table, filter_expr=flt, page_size=100, with_automatic=True)
+    else:
+        # 编号里含引号，公式没法安全内联 → 全表扫，下面 Python 侧同样能筛对
+        rows = api.list_records(table, page_size=500, with_automatic=True)
+    # Python 侧再筛一遍：全表扫时必须，filter 正常时也不多花什么
+    return [
+        r for r in rows
+        if _cell_text(r.get("fields", {}), FIELDS.F_REC_POINT) == point_key
+        and _cell_text(r.get("fields", {}), FIELDS.F_REC_REVIEW) == REVIEW_TRACKING
+    ]
+
+
+def get_roster_rows(api: FeishuAPI) -> dict[str, dict]:
+    """花名册整表 → {标准地块: fields}
+
+    **读整表、不按视图**：唯一的视图被人筛成只剩 1 行（2026-09-30 实测）。
+    """
+    rows = api.list_records(api._cfg.tables.roster, page_size=500)
+    out: dict[str, dict] = {}
+    for r in rows:
+        fields = r.get("fields", {})
+        plot = _cell_text(fields, FIELDS.F_ROSTER_PLOT)
+        if plot and plot not in out:
+            out[plot] = fields
+    return out
+
+
+def get_site_push_group(api: FeishuAPI, site_name: str, sub_plot: str = "") -> Any:
+    """模型配置表本地块那一行的「推送群」原值；没有这一行 / 没配置返回 None"""
+    table = api._cfg.tables.models
+    if not table or not site_name:
+        return None
+    sub_plot = str(sub_plot or "").strip()
+    for r in api.list_records(table, page_size=500):
+        fields = r.get("fields", {})
+        if (_cell_text(fields, FIELDS.F_MODEL_PLOT) == site_name
+                and _cell_text(fields, FIELDS.F_MODEL_SUBPLOT) == sub_plot):
+            return fields.get(FIELDS.F_MODEL_PUSH_GROUP)
+    return None
+

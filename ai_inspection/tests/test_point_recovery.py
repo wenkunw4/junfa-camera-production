@@ -10,7 +10,7 @@ import main
 from src.ai_provider.base import AIResult
 from src.feishu_business import get_active_points_for_site, mark_point_active
 from src.feishu_constants import FIELDS
-from src.inspector import AlarmStreakCounter, Inspector
+from src.inspector import Inspector
 from src.rtsp_capture import RTSPCapture
 from src.utils import FeishuError
 from tests.conftest import make_config, make_point, make_rule
@@ -31,7 +31,7 @@ def site(tmp_path):
     ai = MagicMock()
     ai.analyze.return_value = AIResult(status="违规", reason="test", raw="{}")
     inspector = Inspector(cfg, api, ai, cap)
-    inspector._alarm_streak = AlarmStreakCounter(tmp_path / "alarm_counters.json")
+    inspector._enable_hot_reload = False
     return cfg, record, api, cap, ai, inspector
 
 
@@ -73,11 +73,13 @@ def test_recovery_on_same_image_continues_ai_inspection(site):
 
 
 def test_once_path_also_passes_inactive_status_and_recovers(site):
-    _, record, api, _, ai, inspector = site
-    with patch("src.rtsp_capture.subprocess.run", side_effect=ffmpeg_success), \
-            patch("src.inspector.get_latest_record_for_point_rule", return_value=None):
-        result = inspector._inspect_point(record, {"20260624003": make_rule()})
-    assert result.error is None
+    """--once（run_cycle）与常驻调度走同一条流水线"""
+    cfg, record, api, _, ai, inspector = site
+    inspector._points_cache = get_active_points_for_site(api, *cfg.plot_key())
+    inspector._rules_cache = {"20260624003": make_rule()}
+    with patch("src.rtsp_capture.subprocess.run", side_effect=ffmpeg_success):
+        report = inspector.run_cycle()
+    assert report.failed == 0 and report.first_alarm == 1
     assert record["fields"][FIELDS.F_POINTS_STATUS] == "有效"
     ai.analyze.assert_called_once()
 

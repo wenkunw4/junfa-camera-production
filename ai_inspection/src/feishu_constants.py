@@ -93,6 +93,7 @@ class FieldNames:
     F_RULES_RECORD_MODE = "记录方式"
     F_RULES_STATUS = "状态"
     F_RULES_REVIEWER = "复核人员"
+    F_RULES_FUNC_OWNER = "职能负责人"   # v2.9 新增列（人员），写进巡检记录
 
     # 巡检记录
     F_REC_AUTO = "记录编号"
@@ -111,6 +112,14 @@ class FieldNames:
     F_REC_SCENE = "摄像头场景分类"
     #: 持续报警次数：按点位计数，违规 +1、正常归零。数字字段。
     F_REC_ALARM_STREAK = "持续报警次数"
+    # v2.9 报警事件化：责任人写进巡检记录，推送只读这一张表
+    F_REC_RECOVERY_PHOTO = "恢复照片"
+    F_REC_OWNER = "责任人"              # 查找引用 → 人员（接口原地改类型）
+    F_REC_PUSH_GROUP = "推送群组"        # 查找引用 → 群组
+    F_REC_PROJECT_OWNER = "项目责任人"
+    F_REC_PLOT_DIRECTOR = "地块主任"
+    F_REC_PROJECT_HEAD = "项目总"
+    F_REC_FUNC_OWNER = "职能负责人"
 
     # 模型配置 (v2.6 新增, tblsq0qKGr9gh2Iu)
     # 一个地块一行; 「标准地块」是主字段(单选), 必填, 不允许空行做全局默认
@@ -128,6 +137,15 @@ class FieldNames:
     F_MODEL_QPM = "每分钟配额"
     F_MODEL_CONCURRENCY = "并发上限"
     F_MODEL_NOTE = "备注"
+    F_MODEL_PUSH_GROUP = "推送群"       # v2.9 新增列（群组）
+    # 花名册 (tbljps5EtNkAqTnc)：按标准地块一行，人员列名照抄表里的写法（不统一）
+    F_ROSTER_PLOT = "标准地块"
+    F_ROSTER_ENV_SUPERVISOR = "地块环境主管姓名 (人员 )"
+    F_ROSTER_ORDER_SUPERVISOR = "地块秩序主管"
+    F_ROSTER_PROJECT_ENV = "项目环境负责人姓名 (人员 )"
+    F_ROSTER_PROJECT_ORDER = "项目秩序负责人姓名 (人员 )"
+    F_ROSTER_DIRECTOR = "地块主任姓名 (人员 )"
+    F_ROSTER_PROJECT_HEAD = "项目总姓名 (人员 )"
 
     # 版本发布 (v2.7 新增)
     # 一个（标准地块, 子地块）一行；「是否升级」是运维的开关，客户端只读不写
@@ -246,6 +264,13 @@ REC_STATUS_NORMAL = "AI判断正常"
 REC_STATUS_RECOVERED = "AI判断恢复正常"  # v2.4.34+ 王大人：违规后 AI 恢复 = 变这个状态
 REVIEW_RECOVERED = "AI判断恢复正常"      # v2.4.34+ 复核员判定结果 - AI 恢复
 REVIEW_ORDER = "工单"                      # v2.4.34+ 复核员判定结果 - 已派单
+#: v2.9 报警事件化：程序新建事件时写这个值；复核员判定结果 = AI跟踪中 即「未关闭记录」。
+#: 这个字段归程序管，飞书流程不得修改（改了记录就被移出跟踪，下一轮重复新建）。
+REVIEW_TRACKING = "AI跟踪中"
+#: 摄像头场景分类里只有这一类取花名册的环境列，其余一律取秩序列
+SCENE_ENV = "环境类"
+#: 花名册在主 base，表 ID 固定；config.yaml 可覆盖
+ROSTER_TABLE_DEFAULT = "tbljps5EtNkAqTnc"
 AI_NORMAL = "正常"
 AI_VIOLATION = "违规"
 AI_UNCERTAIN = "无法判断"

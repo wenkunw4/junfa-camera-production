@@ -422,7 +422,7 @@ def test_manual_trigger_after_add(
     # 验证 _inspect_point_phased 被调用 1 次 (代替 BUG 24 的 _inspect_single_point×14)
     with patch.object(inspector._rtsp, "capture_frame", side_effect=slow_capture):
         with patch.object(inspector._ai, "analyze", side_effect=slow_analyze):
-            with patch.object(inspector, "_execute_action", side_effect=slow_write):
+            with patch.object(inspector, "_write_point", side_effect=slow_write):
                 # 拦截 _inspect_point_phased 以保证它被调用 1 次, 仍让真实函数跑 (wraps)
                 original_phased = inspector._inspect_point_phased
                 with patch.object(
@@ -738,7 +738,7 @@ def test_build_per_point_scheduler_logs_manual_trigger(
     # Mock _execute_action 返回 True, 让 _inspect_point_phased 算出 triggered=14
     with caplog.at_level(logging.INFO, logger="ai_inspection.main"):
         with patch.object(inspector._rtsp, "capture_frame", side_effect=fake_capture):
-            with patch.object(inspector, "_execute_action", return_value=True):
+            with patch.object(inspector, "_write_point", return_value=True):
                 with patch.object(inspector, "_inspect_point_phased", wraps=inspector._inspect_point_phased):
                     new_scheduler = build_per_point_scheduler(inspector, points)
             try:
@@ -866,7 +866,7 @@ def test_build_per_point_scheduler_logs_bug29_marker(
 
     with caplog.at_level(logging.INFO, logger="ai_inspection.main"):
         with patch.object(inspector._rtsp, "capture_frame", side_effect=fake_capture):
-            with patch.object(inspector, "_execute_action", return_value=True):
+            with patch.object(inspector, "_write_point", return_value=True):
                 with patch.object(
                     inspector, "_inspect_point_phased",
                     wraps=inspector._inspect_point_phased,
@@ -908,12 +908,8 @@ def test_build_per_point_scheduler_logs_bug29_marker(
 def test_build_per_point_scheduler_bug29_phase2_pure_ai(
     cfg: AppConfig, inspector: Inspector, scheduler: BlockingScheduler,
 ) -> None:
-    """BUG 29 验证: build_per_point_scheduler 调 _inspect_point_phased, 阶段 2 纯 AI
-
-    验证 14 个点位跑完后:
-      - 阶段 2 期间 (AI 期间) _feishu.upload_file 0 调用 (纯 AI)
-      - 阶段 3 期间 (write 期间) _feishu.upload_file 14 次 (每个点位一次)
-    """
+    """BUG 29 验证: build_per_point_scheduler 调 _inspect_point_phased，阶段 2 纯 AI 不碰飞书，
+    14 个点位都进阶段 3 写飞书（v2.9 起收敛到 _write_point，上传按需在里面做）"""
     from main import build_per_point_scheduler
 
     points = [
@@ -936,14 +932,11 @@ def test_build_per_point_scheduler_bug29_phase2_pure_ai(
 
     with patch.object(inspector._rtsp, "capture_frame", side_effect=fake_capture):
         with patch.object(inspector._feishu, "upload_file", side_effect=fake_upload):
-            with patch.object(inspector, "_execute_action", return_value=True):
+            with patch.object(inspector, "_write_point", return_value=True) as write:
                 new_scheduler = build_per_point_scheduler(inspector, points)
                 try:
-                    # 阶段 3 step a: 14 个点位都调一次 upload_file
-                    assert phase3_uploads["n"] == 14, (
-                        f"BUG 29 验证失败: 阶段 3 step a 应调 14 次 upload_file, "
-                        f"实际 {phase3_uploads['n']} 次"
-                    )
+                    assert phase3_uploads["n"] == 0, "阶段 2 不该上传飞书"
+                    assert write.call_count == 14
                 finally:
                     try:
                         new_scheduler.shutdown(wait=False)

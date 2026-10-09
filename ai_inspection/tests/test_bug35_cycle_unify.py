@@ -187,7 +187,7 @@ def test_inspect_single_point_calls_phased_not_legacy(
     from main import _inspect_single_point
 
     with patch.object(inspector, "_inspect_point_phased", return_value=1) as mock_phased:
-        with patch.object(inspector, "_inspect_point") as mock_legacy:
+        with patch.object(inspector, "_inspect_point", create=True) as mock_legacy:
             # 触发 per-point 调度器回调: 跑 1 个点位
             _inspect_single_point(inspector, "pt_000")
 
@@ -263,8 +263,8 @@ def test_per_point_callback_uses_pipeline_path(
     from main import _inspect_single_point
 
     with patch.object(inspector, "_inspect_point_phased", return_value=1) as mock_phased:
-        with patch.object(inspector, "_inspect_point") as mock_legacy:
-            with patch.object(inspector, "_inspect_point_locked") as mock_locked:
+        with patch.object(inspector, "_inspect_point", create=True) as mock_legacy:
+            with patch.object(inspector, "_inspect_point_locked", create=True) as mock_locked:
                 # 模拟 per-point 调度器触发
                 _inspect_single_point(inspector, "pt_000")
                 _inspect_single_point(inspector, "pt_001")
@@ -313,7 +313,7 @@ def test_first_and_subsequent_cycles_use_same_code_path(
     inspector._points_cache_by_id = {p["record_id"]: p for p in points}
 
     with patch.object(inspector, "_inspect_point_phased", return_value=1) as mock_phased:
-        with patch.object(inspector, "_inspect_point") as mock_legacy:
+        with patch.object(inspector, "_inspect_point", create=True) as mock_legacy:
             # 1) 首次启动: build_per_point_scheduler 应调 _inspect_point_phased
             new_scheduler = build_per_point_scheduler(inspector, points)
             try:
@@ -374,7 +374,7 @@ def test_per_point_scheduler_triggers_pipeline_callbacks(
     inspector._points_cache_by_id = {p["record_id"]: p for p in points}
 
     with patch.object(inspector, "_inspect_point_phased", return_value=1) as mock_phased:
-        with patch.object(inspector, "_inspect_point") as mock_legacy:
+        with patch.object(inspector, "_inspect_point", create=True) as mock_legacy:
             new_scheduler = build_per_point_scheduler(inspector, points)
             try:
                 # build_per_point_scheduler 自身已调 1 次 (首次触发全量点位)
@@ -477,7 +477,7 @@ def test_point_not_in_cache_skips_silently(
     from main import _inspect_single_point
 
     with patch.object(inspector, "_inspect_point_phased") as mock_phased:
-        with patch.object(inspector, "_inspect_point") as mock_legacy:
+        with patch.object(inspector, "_inspect_point", create=True) as mock_legacy:
             # 调一个不存在的点位
             _inspect_single_point(inspector, "pt_does_not_exist")
 

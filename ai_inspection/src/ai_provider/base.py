@@ -143,6 +143,13 @@ class AIProvider(ABC):
         :raises ZhipuAuthError: 401 不可重试
         """
 
+    def ask(self, image_bytes: bytes, prompt: str, point_id: str = "") -> str:
+        """发一张图 + 提示词，原样返回模型输出（回答格式由调用方自己解析）
+
+        报警事件化的裁局部比对用：它问的是「上次的问题还在吗」，回答不是 status/reason 格式。
+        """
+        raise NotImplementedError(f"{type(self).__name__} 不支持 ask()")
+
 
 # ─── 通用实现（4 家厂商共用）────────────────────────────────
 
@@ -255,6 +262,13 @@ class BaseAIProvider(AIProvider):
 
         v2.4：失败 429/5xx 切下个 KEY 重试；所有 KEY 都失败 → AllKeysExhaustedError
         """
+        return self._guarded_call(image_bytes, prompt, point_id, self._parse_response)
+
+    def ask(self, image_bytes: bytes, prompt: str, point_id: str = "") -> str:
+        """与 analyze 同一套限流、重试、切 KEY，只是不解析、原样返回模型输出"""
+        return self._guarded_call(image_bytes, prompt, point_id, str)
+
+    def _guarded_call(self, image_bytes: bytes, prompt: str, point_id: str, parse) -> Any:
         timeout = self._cfg.request_timeout_sec
         # 限流 + 并发：使用当前 KEY 的资源
         key = self._current_key()
@@ -265,7 +279,8 @@ class BaseAIProvider(AIProvider):
         if not semaphore.acquire(blocking=True, timeout=timeout):
             raise ZhipuRateLimitError(f"KEY {key[:8]} 并发信号量超时")
         try:
-            return self._call_with_retry(image_bytes, prompt, timeout, point_id=point_id)
+            return self._call_with_retry(image_bytes, prompt, timeout,
+                                         point_id=point_id, parse=parse)
         finally:
             semaphore.release()
 
@@ -299,6 +314,7 @@ class BaseAIProvider(AIProvider):
 
     def _call_with_retry(
         self, image_bytes: bytes, prompt: str, timeout: float, point_id: str = "",
+        parse=None,
     ) -> AIResult:
         """带重试的实际 API 调用（重试 5xx / 429 / 超时）
 
@@ -313,6 +329,7 @@ class BaseAIProvider(AIProvider):
         v2.4 铁柱修复：每 KEY 独立 attempt 计数（切换 KEY 时重置），
         避免切 KEY 后多走一次重试导致 side_effects 耗尽。
         """
+        parse = parse or self._parse_response
         image_b64 = base64.b64encode(image_bytes).decode("ascii")
         backoff_seq = self._cfg.retry_backoff
         last_err: Exception | None = None
@@ -328,11 +345,11 @@ class BaseAIProvider(AIProvider):
             try:
                 content = self._openai_compatible_analyze(image_b64, prompt, timeout)
                 latency_ms = int((time.monotonic() - t0) * 1000)
-                result = self._parse_response(content)
+                result = parse(content)
                 self._stats.record(success=True, latency_ms=latency_ms)
                 log.info(
                     "[step=2/3] AI 分析成功: point=%s key=%s status=%s dur=%dms",
-                    point_id, current_key[:8], result.status, latency_ms,
+                    point_id, current_key[:8], getattr(result, "status", "原文"), latency_ms,
                 )
                 return result
             except AIJSONError:

@@ -127,6 +127,8 @@ DEFAULT_TABLE_MODELS = "tblsq0qKGr9gh2Iu"
 # v2.7 版本发布表：一个地块一行，「是否升级」=是 才触发自动升级。
 # 留空 = 关闭自动升级（现场先手工升到 v2.7，把表建好再填这里）。
 DEFAULT_TABLE_RELEASES = "tblLoH8sXqiQCRsY"
+# v2.9 花名册（主 base）：报警事件化按标准地块取责任人写进巡检记录
+DEFAULT_TABLE_ROSTER = "tbljps5EtNkAqTnc"
 
 # v2.8.4 业务表（异常记录）的兜底值。
 # v2.8 起安装界面不再收这两项 —— 运行时由「模型配置」表按地块下发。

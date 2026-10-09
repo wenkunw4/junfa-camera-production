@@ -53,7 +53,7 @@ class _TokenState:
 class FeishuAPI:
     """飞书多维表 API 适配器（核心 CRUD + 鉴权 + 重试）
 
-    业务封装方法（get_latest_record_for_point_rule 等）见 feishu_business.py。
+    业务封装方法（get_active_points_for_site、list_open_records 等）见 feishu_business.py。
     """
 
     def __init__(self, cfg: FeishuConfig):
@@ -244,14 +244,19 @@ class FeishuAPI:
         data = self._request("GET", url, params={"with_shared_url": "false"})
         return data.get("record", {})
 
-    def create_record(self, table_id: str, fields: dict) -> str:
-        """创建单条记录"""
+    def create_record(self, table_id: str, fields: dict, client_token: str | None = None) -> str:
+        """创建单条记录
+
+        :param client_token: 幂等标识（uuid4）。超时、5xx 后重试时飞书其实可能已经建好了，
+            带同一个 client_token 重发不会再建第二条 —— 报警事件化里多建一条就是多派一张单。
+        """
         with self._write_lock:
             url = (
                 f"{_BASE}/bitable/v1/apps/{self._cfg.get_app_token(table_id)}"
                 f"/tables/{table_id}/records"
             )
-            data = self._request("POST", url, json_body={"fields": fields})
+            params = {"client_token": client_token} if client_token else None
+            data = self._request("POST", url, json_body={"fields": fields}, params=params)
             rec = data.get("record", {})
             rec_id = rec.get("record_id", "")
             if not rec_id:
@@ -341,12 +346,15 @@ class FeishuAPI:
         record_fp = f"{count}|{max_mtime}"
         return hash(f"{schema_fp}::{record_fp}")
 
-    def upload_file(self, table_id: str, file_path: str) -> str:
+    def upload_file(self, table_id: str, file_path: str, file_name: str | None = None) -> str:
         """上传文件到多维表附件字段
 
         WHY: 飞书官方“附件上传”接口是 `drive/v1/medias/upload_all`，
              不是 `bitable/v1/apps/.../tables/.../attachments/upload`（后者 404）。
              参敶：parent_type=bitable_file, parent_node=app_token。
+
+        :param file_name: 附件在飞书里的文件名，默认用本地文件名。v2.9 照片文件名里带框坐标，
+            比本地路径长得多，本地文件用短名、上传时再给长名（Windows 路径有 260 字符上限）。
         """
         from pathlib import Path
         p = Path(file_path)
@@ -358,12 +366,13 @@ class FeishuAPI:
         with self._write_lock:
             # 飞书官方 API：上传素材到多维表
             url = "https://open.feishu.cn/open-apis/drive/v1/medias/upload_all"
+            name = file_name or p.name
             with p.open("rb") as f:
                 data = self._request(
                     "POST", url,
-                    files={"file": (p.name, f, "application/octet-stream")},
+                    files={"file": (name, f, "application/octet-stream")},
                     data={
-                        "file_name": p.name,
+                        "file_name": name,
                         "parent_type": "bitable_file",
                         "parent_node": self._cfg.get_app_token(table_id),
                         "size": str(p.stat().st_size),
@@ -372,5 +381,37 @@ class FeishuAPI:
             token = data.get("file_token", "")
             if not token:
                 raise FeishuError(f"飞书上传附件未返回 file_token: {data}")
-            log.debug("飞书上传附件成功: %s -> %s", p.name, token)
+            log.debug("飞书上传附件成功: %s -> %s", name, token)
             return token
+
+    def download_media(self, file_token: str) -> bytes:
+        """下载多维表附件原文件（v2.9 比对上次的照片用）
+
+        附件是本应用自己上传的，tenant token 就有权限。成功时返回的是文件本身；
+        返回 JSON 说明出错了（权限、token 失效），按失败处理。
+        """
+        url = f"{_BASE}/drive/v1/medias/{file_token}/download"
+        last_err: Exception | None = None
+        for attempt in range(self._cfg.max_retries + 1):
+            try:
+                resp = self._session.get(
+                    url, headers={"Authorization": f"Bearer {self._get_token()}"},
+                    timeout=max(self._cfg.http_timeout_sec, 30),
+                )
+            except requests.RequestException as e:
+                last_err = FeishuServerError(f"下载附件网络错误: {e}")
+            else:
+                ctype = resp.headers.get("Content-Type", "")
+                if resp.status_code == 200 and resp.content and not ctype.startswith("application/json"):
+                    return resp.content
+                if resp.status_code == 401:
+                    with self._token_state.lock:
+                        self._token_state.token = ""
+                        self._token_state.expires_at = 0.0
+                last_err = FeishuError(
+                    f"下载附件失败 HTTP {resp.status_code}: {resp.text[:200]}"
+                )
+            if attempt < self._cfg.max_retries:
+                time.sleep(compute_backoff(attempt))
+        raise last_err or FeishuError("下载附件失败：未知原因")
+

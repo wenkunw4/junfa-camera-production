@@ -77,31 +77,16 @@ from src.inspector import Inspector
 from src.rtsp_capture import CaptureResult
 
 
-# ─── BUG 34 补丁: 写入阶段兼容补丁 ───────────────────────────
-# WHY: BUG 34 (王大人 7/8 拍板) 简化了阶段 3 写飞书逻辑: 不再调 _execute_action
-#      改为直接调 _create_normal_record / _create_first_alarm_record。
-#      现有测试用 patch.object(inspector, "_execute_action", side_effect=...) 跟踪
-#      写入完成计数, BUG 34 之后 _execute_action 不会被调用, 计数会全 0。
-# 修法: 提供 _patched_write_phase 上下文管理器, 同时补丁这三个方法。
-#      这样现有测试不用改, 旧补丁路径仍生效 (即使不被调用), 新补丁路径也跟踪。
+# ─── 写入阶段补丁 ───────────────────────────────────────
+# v2.9 起每个点位的写飞书收敛到 Inspector._write_point（报警事件化），
+# 这里只关心流水线的并发和耗时，把它整个换成计数用的假写入。
 def _patched_write_phase(inspector: Inspector, write_mock: Any) -> ExitStack:
-    """BUG 34 兼容: 同时补丁 _execute_action (旧路径) + _create_normal_record + _create_first_alarm_record (新路径)
-
-    使用 ExitStack 让现有测试可以继续 with patch.object(inspector, "_execute_action", ...) 风格
-    调用: ``with _patched_write_phase(inspector, mocks["write"]): ...``
-
-    :return: ExitStack 实例 (用作上下文管理器)
-    """
+    """把 _write_point 换成 write_mock(point_id=...)：``with _patched_write_phase(inspector, mocks["write"]): ...``"""
     stack = ExitStack()
-    stack.enter_context(
-        patch.object(inspector, "_execute_action", side_effect=write_mock),
-    )
-    stack.enter_context(
-        patch.object(inspector, "_create_normal_record", side_effect=write_mock),
-    )
-    stack.enter_context(
-        patch.object(inspector, "_create_first_alarm_record", side_effect=write_mock),
-    )
+    stack.enter_context(patch.object(
+        inspector, "_write_point",
+        side_effect=lambda point, *a, **k: write_mock(point_id=point["record_id"]),
+    ))
     return stack
 
 
@@ -1114,68 +1099,32 @@ def test_phase3_5_concurrent_with_real_feishu_mock(
 def test_phase2_pure_ai_no_feishu_call(
     cfg: AppConfig, inspector: Inspector, scheduler: BlockingScheduler,
 ) -> None:
-    """BUG 29 核心: 阶段 2 纯 AI, 不调飞书 (王大人 7/7 15:01 拍板)
-
-    验证 2 件事:
-      1) _feishu.upload_file 总调用次数 == 14 (只在阶段 3 step a 调, 不在阶段 2 调)
-         - 如果阶段 2 也调, 应该是 14 (阶段 2) + 14 (阶段 3) = 28
-      2) 通过时间窗口验证: 阶段 2 跑 AI 时, 0 飞书调用
-         - 用 mock 的 call_count 跟踪, 在 _ai.analyze 期间 _feishu 0 调用
-    阶段 2 只调 _ai.analyze, AI 是 5 并发, 不受飞书 1254607 影响。
-    """
+    """BUG 29 核心: 阶段 2 纯 AI，跑大模型期间不碰飞书（飞书只在阶段 3 一路调用，不撞限流）"""
     from main import build_per_point_scheduler
 
     points = _make_points(14)
     tracker = PhasedTracker()
     mocks = _make_phase_mocks(tracker)
+    feishu_calls_during_ai = []
 
-    # 时间窗口记录: 阶段 2 (AI 期间) 阶段 3 (write 期间) 各调用几次飞书
-    phase_window = {"phase3_feishu": 0}
-    current_phase = {"p": "idle"}
-
-    def fake_ai_with_phase_track(image_bytes, prompt, point_id=""):
-        current_phase["p"] = "phase2"
+    def fake_ai_with_feishu_check(image_bytes, prompt, point_id=""):
+        before = len(inspector._feishu.method_calls)
         result = mocks["analyze"](image_bytes, prompt, point_id=point_id)
+        feishu_calls_during_ai.append(len(inspector._feishu.method_calls) - before)
         return result
-
-    def fake_write_with_phase_track(*args, **kwargs):
-        current_phase["p"] = "phase3"
-        result = mocks["write"](*args, **kwargs)
-        return result
-
-    def fake_upload_track(table_id, file_path, *args, **kwargs):
-        # upload_file 在 _inspect_point_phased_step3 调 (阶段 3),
-        # 但时序上先于 fake_write_with_phase_track (因为 upload 在 step a, write 在 step e)
-        # 所以在 upload 时直接标记 phase3 (不是看 current_phase)
-        phase_window["phase3_feishu"] += 1
-        return f"file_token_{phase_window['phase3_feishu']}"
 
     with patch.object(inspector._rtsp, "capture_frame", side_effect=mocks["capture"]):
-        with patch.object(inspector._ai, "analyze", side_effect=fake_ai_with_phase_track):
-            with patch.object(inspector._feishu, "upload_file", side_effect=fake_upload_track):
-                with _patched_write_phase(inspector, fake_write_with_phase_track):
-                    new_scheduler = build_per_point_scheduler(inspector, points)
+        with patch.object(inspector._ai, "analyze", side_effect=fake_ai_with_feishu_check):
+            with _patched_write_phase(inspector, mocks["write"]):
+                new_scheduler = build_per_point_scheduler(inspector, points)
+                try:
+                    assert len(tracker.completed) == 14
+                    assert feishu_calls_during_ai == [0] * 14
+                finally:
                     try:
-                        # 14 个点都完成
-                        assert len(tracker.completed) == 14
-                        # 关键断言 1: 阶段 2 0 飞书调用 (用 _feishu mock 检查)
-                        # 阶段 2 是纯 AI, 阶段 2 期间 0 飞书调用
-                        # 通过 mock 验证: total call count = 阶段 3 (14) + 0 (阶段 2) = 14
-                        total_feishu_calls = phase_window["phase3_feishu"]
-                        assert total_feishu_calls == 14, (
-                            f"BUG 29 复现: 阶段 2 纯 AI, 阶段 2 期间 0 飞书调用, "
-                            f"总飞书 upload 应为 14 (只在阶段 3 调), 实际 {total_feishu_calls}"
-                        )
-                        # 关键断言 2: 阶段 3 (write 期间) 调 14 次 upload_file (每个点位 step a)
-                        assert phase_window["phase3_feishu"] == 14, (
-                            f"BUG 29 复现: 阶段 3 step a 应调 14 次 upload_file, "
-                            f"实际阶段 3 调了 {phase_window['phase3_feishu']} 次"
-                        )
-                    finally:
-                        try:
-                            new_scheduler.shutdown(wait=False)
-                        except Exception:
-                            pass
+                        new_scheduler.shutdown(wait=False)
+                    except Exception:
+                        pass
 
 
 # ─── BUG 29 新增: 阶段 3 调飞书 ─────────────────
@@ -1184,38 +1133,30 @@ def test_phase2_pure_ai_no_feishu_call(
 def test_phase3_does_feishu_calls(
     cfg: AppConfig, inspector: Inspector, scheduler: BlockingScheduler,
 ) -> None:
-    """BUG 29 核心: 阶段 3 调飞书 (upload + 查历史 + _execute_action)
-
-    阶段 3 调 3 个飞书接口:
-      - upload_file (阶段 3 step a)
-      - get_latest_record_for_point_rule (阶段 3 step b)
-      - _execute_action (阶段 3 step e, 通过 feishu API 写 record)
-    验证: 14 个点位都跑了 14 次 upload_file + 14 次 _execute_action
-    """
+    """BUG 29 核心: 每个点位都进阶段 3 写飞书一次（v2.9 起写飞书收敛到 _write_point）"""
     from main import build_per_point_scheduler
 
     points = _make_points(14)
     tracker = PhasedTracker()
     mocks = _make_phase_mocks(tracker)
+    written = []
+
+    def fake_write(point_id="?"):
+        written.append(point_id)
+        return mocks["write"](point_id=point_id)
 
     with patch.object(inspector._rtsp, "capture_frame", side_effect=mocks["capture"]):
         with patch.object(inspector._ai, "analyze", side_effect=mocks["analyze"]):
-            with patch.object(inspector, "_feishu", wraps=inspector._feishu) as mock_feishu:
-                with _patched_write_phase(inspector, mocks["write"]):
-                    new_scheduler = build_per_point_scheduler(inspector, points)
+            with _patched_write_phase(inspector, fake_write):
+                new_scheduler = build_per_point_scheduler(inspector, points)
+                try:
+                    assert len(tracker.completed) == 14
+                    assert sorted(written) == sorted(p["record_id"] for p in points)
+                finally:
                     try:
-                        # 14 个点都完成
-                        assert len(tracker.completed) == 14
-                        # 阶段 3 step a: upload_file 14 次
-                        assert mock_feishu.upload_file.call_count == 14, (
-                            f"BUG 29 复现: 阶段 3 step a 应调 14 次 upload_file, "
-                            f"实际 {mock_feishu.upload_file.call_count} 次"
-                        )
-                    finally:
-                        try:
-                            new_scheduler.shutdown(wait=False)
-                        except Exception:
-                            pass
+                        new_scheduler.shutdown(wait=False)
+                    except Exception:
+                        pass
 
 
 # ─── BUG 29 新增: 飞书 1254607 Data not ready 5s 退避重试 3 次 ─────────

@@ -319,13 +319,7 @@ def test_inspector_passes_detect_regions_to_rtsp(tmp_path) -> None:
         },
     }
 
-    inspector._inspect_point_locked(
-        point=point,
-        point_id="rec_p1",
-        point_name="点位1",
-        fields=point["fields"],
-        rules=rules,
-    )
+    inspector._inspect_point_phased([point], rules)
 
     # 验证：rtsp.capture_frame 被调用时传了 detect_regions
     call_args = rtsp.capture_frame.call_args
@@ -415,13 +409,7 @@ def test_inspector_no_detect_regions_passes_none(tmp_path) -> None:
         },
     }
 
-    inspector._inspect_point_locked(
-        point=point,
-        point_id="rec_p1",
-        point_name="点位1",
-        fields=point["fields"],
-        rules=rules,
-    )
+    inspector._inspect_point_phased([point], rules)
 
     # 验证：detect_regions=None（向后兼容）
     call_args = rtsp.capture_frame.call_args

@@ -367,3 +367,51 @@ def test_relaunch_failure_aborts_before_touching_old_service(tmp_path: Path, mon
     assert rc == 1
     run_mock.assert_not_called()
     assert not (old / "updates" / "BLOCKED_2.7.1").exists()   # 可重试的故障，不拉黑
+
+
+
+def test_self_check_not_ready_aborts_without_blacklisting(tmp_path: Path) -> None:
+    """⭐ 飞书表没改好 / 网关抖了一下：只中止这一次，不拉黑 —— 改好后下一轮自动再升"""
+    old, _ = _stage(tmp_path)
+
+    def fake_run(cmd, timeout=120, *, cwd=None):
+        text = " ".join(str(c) for c in cmd)
+        if "--self-check" in text:
+            return MagicMock(returncode=au.SELF_CHECK_NOT_READY, stderr="",
+                             stdout="2026-10-09 ERROR 自检失败: 巡检记录表缺字段「恢复照片」\n")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1", "--detached"]
+    with patch.object(sys, "argv", argv), patch.object(au, "run", side_effect=fake_run) as run_mock:
+        rc = au.main()
+    assert rc == 1
+    assert not (old / "updates" / "BLOCKED_2.7.1").exists()
+    issued = " ".join(" ".join(str(c) for c in call.args[0]) for call in run_mock.call_args_list)
+    assert " stop " not in issued, "没就绪却停了老服务"
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text(encoding="utf-8"))
+    assert result["ok"] is False and "巡检记录表缺字段「恢复照片」" in result["reason"]
+
+
+def test_other_self_check_failures_still_blacklist(tmp_path: Path) -> None:
+    old, _ = _stage(tmp_path)
+    rc, _ = _run_main(old, {"--self-check": 1})
+    assert rc == 1 and (old / "updates" / "BLOCKED_2.7.1").exists()
+
+
+
+def test_self_check_timeout_is_not_ready(tmp_path: Path) -> None:
+    """飞书 / 网关慢到自检跑不完，不是包坏了：中止、不拉黑"""
+    import subprocess
+    old, _ = _stage(tmp_path)
+
+    def fake_run(cmd, timeout=120, *, cwd=None):
+        if "--self-check" in " ".join(str(c) for c in cmd):
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1", "--detached"]
+    with patch.object(sys, "argv", argv), patch.object(au, "run", side_effect=fake_run):
+        assert au.main() == 1
+    assert not (old / "updates" / "BLOCKED_2.7.1").exists()
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text(encoding="utf-8"))
+    assert "300 秒" in result["reason"]

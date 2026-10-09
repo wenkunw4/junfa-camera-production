@@ -52,6 +52,7 @@ from src.feishu_business import (
 )
 from src.feishu_constants import FIELDS
 from src.inspector import Inspector
+from src.readiness import NOT_READY_EXIT, check_feishu, check_model
 from src.notifier import Notifier
 from src.rtsp_capture import RTSPCapture
 from src.utils import (
@@ -554,16 +555,7 @@ def _inspect_single_point(inspector: Inspector, point_id: str) -> None:
                 log.error("加载规则失败，跳过点位 %s: %s", point_id, e)
                 return
         # v2.4.50+ 王大人: 删了工单缓存 (工单表由王大人在多维表格里用自动化生成)
-        # BUG 35 修法 (王大人 2026-07-08 11:25 拍板): 后续周期也走 BUG 32+34 pipeline 模式
-        # 之前 _inspect_point 走 get_latest + _sm.decide + _execute_action 旧状态机,
-        # 与 build_per_point_scheduler 首次触发的 _inspect_point_phased 行为不一致
-        # (首次走 BUG 32 pipeline + BUG 34 简化覆盖, 后续走旧 3 步 + 状态机 + NOOP 旧措辞)。
-        # 统一改为 _inspect_point_phased([point], rules), 单点位走 3 阶段流水线,
-        # 行为与首次启动完全一致:
-        #   - 不查 get_latest_record_for_point_rule
-        #   - 不调 _sm.decide
-        #   - 不调 _execute_action
-        #   - 阶段 3 走 BUG 34 简化: upload → inline decide_simple → atomic create_record
+        # 单点位也走三段流水线，与首次启动、--once 同一条路径（v2.9 起写飞书是报警事件化）
         triggered = inspector._inspect_point_phased(
             [point], inspector._rules_cache,
         )
@@ -1390,7 +1382,7 @@ def main() -> int:
 
 
 def _self_check(inspector: Inspector) -> int:
-    """升级前置自检：配置能加载、飞书能连、点位能拉、大模型配置能解析
+    """升级前置自检：配置能加载、飞书能连、点位能拉、报警事件化的表结构和大模型都就绪
 
     比 deploy/check_config.py 多一步"真的连一次飞书"。check_config 只做
     静态校验（YAML 合法、字段齐全、路径可写），而升级最怕的恰恰是
@@ -1419,7 +1411,21 @@ def _self_check(inspector: Inspector) -> int:
         extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
         for p in points
     } - {""}
-    log.info("自检通过: %d 个点位, %d 条规则编码", len(points), len(rule_codes))
+    # v2.9 报警事件化：飞书表结构、推送群、大模型都到位才允许切换
+    if not cfg.feishu.tables.models:
+        # 只能现场改 config.yaml，远程改表修不好 —— 按硬失败处理（拉黑），别每 30 分钟重下一次包
+        log.error("自检失败: config.yaml 没有配置模型配置表（tables.models），取不到推送群和业务表")
+        return 1
+    problems = check_feishu(inspector._feishu, cfg)
+    model_problem = check_model(cfg.ai_provider)
+    if model_problem:
+        problems.append(model_problem)
+    if problems:
+        for p in problems:
+            log.error("自检失败: %s", p)
+        # 没就绪 ≠ 包有问题：更新器见到这个退出码只中止这一次、不拉黑，改好后下一轮自动再升
+        return NOT_READY_EXIT
+    log.info("自检通过: %d 个点位, %d 条规则编码, 飞书表与大模型就绪", len(points), len(rule_codes))
     return 0
 
 

@@ -648,39 +648,12 @@ def test_bug30_31_full_integration(  # BUG 32: 断言峰值 2→5
 
 
 def test_bug30_31_dont_break_core_signatures(cfg: AppConfig) -> None:
-    """BUG 30/31 严守铁律 (王大人 7/7 13:50 拍板):
-    核心方法签名/行为不变:
-      - _inspect_point
-      - _inspect_point_locked
-      - _execute_action
-      - _cycle_locks_guard (实例属性, 模块级 setdefault 保护)
-    """
-    # 验证 _inspect_point / _inspect_point_locked / _execute_action 都是类方法
-    assert hasattr(Inspector, "_inspect_point"), "BUG 30/31 破坏: _inspect_point 不见了"
-    assert hasattr(Inspector, "_inspect_point_locked"), "BUG 30/31 破坏: _inspect_point_locked 不见了"
-    assert hasattr(Inspector, "_execute_action"), "BUG 30/31 破坏: _execute_action 不见了"
-    # 验证 _inspect_point_phased (BUG 27 新增) 仍然在
-    assert hasattr(Inspector, "_inspect_point_phased"), (
-        "BUG 30/31 破坏: _inspect_point_phased 不见了 (BUG 27 修法)"
-    )
-    # 验证 _feishu_with_retry (BUG 29 新增) 仍然在
-    assert hasattr(Inspector, "_feishu_with_retry"), (
-        "BUG 30/31 破坏: _feishu_with_retry 不见了 (BUG 29 修法)"
-    )
-    # 验证 _cycle_locks_guard 是实例属性 (在 __init__ 里初始化, 模块级用 setdefault 保护)
-    from src.inspector import Inspector as _I
-    feishu = MagicMock(); ai = MagicMock(); rtsp = MagicMock()
-    ins = _I(cfg, feishu, ai, rtsp)
-    assert hasattr(ins, "_cycle_locks_guard"), (
-        "BUG 30/31 破坏: _cycle_locks_guard 实例属性不见了"
-    )
-    # 类型检查: 应该是 lock 对象 (class name 包含 lock / Lock)
-    lock_class_name = type(ins._cycle_locks_guard).__name__.lower()
-    assert "lock" in lock_class_name, (
-        f"BUG 30/31 破坏: _cycle_locks_guard 类型变了, class name 应含 'lock', "
-        f"实际 {lock_class_name}"
-    )
-    print("BUG 30/31 严守铁律验证通过: 核心方法签名未变")
+    """流水线（BUG 27/32）和飞书退避重试（BUG 29~31）仍在；v2.9 起旧的逐点位路径已删除，
+    --once 与常驻调度共用 _inspect_point_phased，写飞书收敛到 _write_point（报警事件化）"""
+    for name in ("_inspect_point_phased", "_write_point", "_feishu_with_retry"):
+        assert hasattr(Inspector, name), f"{name} 不见了"
+    for legacy in ("_inspect_point", "_inspect_point_locked", "_execute_action"):
+        assert not hasattr(Inspector, legacy), f"旧路径 {legacy} 又回来了"
 
 
 # ─── 测试 9: BUG 30/31 退避重试默认值 ────
