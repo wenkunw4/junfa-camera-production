@@ -250,8 +250,8 @@ class FeishuAPI:
             if with_automatic:
                 params["automatic_fields"] = "true"
             data = self._request("GET", url, params=params)
-            items = data.get("items", [])
-            results.extend(items)
+            # 筛选结果为空时飞书回的是 "items": null，不是空列表
+            results.extend(data.get("items") or [])
             if not data.get("has_more"):
                 break
             page_token = data.get("page_token")
@@ -339,7 +339,7 @@ class FeishuAPI:
             f"/tables/{table_id}/fields"
         )
         data = self._request("GET", url)
-        return data.get("items", [])
+        return data.get("items") or []
 
     def get_table_revision(self, table_id: str) -> int:
         """查表的 revision (schema + record 联合 fingerprint)

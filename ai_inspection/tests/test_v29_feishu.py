@@ -107,6 +107,16 @@ def test_list_open_records_filters_point_and_tracking() -> None:
     assert kw["with_automatic"] is True                 # 要 created_time 算事件时长
 
 
+def test_list_records_null_items_is_empty(api) -> None:
+    """2026-10-10 观云海：筛选查不到时飞书回 "items": null，曾抛 TypeError，
+    每个点位每轮都按「查未关闭记录失败」跳过，第一条记录永远建不出来"""
+    empty = _json_resp(200, {"code": 0, "data": {"has_more": False, "items": None, "total": 0}})
+    with patch.object(api, "_get_token", return_value="t"), \
+            patch.object(api._session, "request", return_value=empty):
+        assert api.list_records("tbl_records", filter_expr='CurrentValue.[巡检点位]="1"') == []
+        assert api.list_fields("tbl_records") == []
+
+
 def test_list_open_records_quote_in_key_falls_back_to_scan() -> None:
     api = MagicMock()
     api._cfg.tables.records = "tbl_records"
