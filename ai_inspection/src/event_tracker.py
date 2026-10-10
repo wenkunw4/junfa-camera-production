@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -82,8 +83,10 @@ def boxes_from_ai(bboxes: list, img_w: int, img_h: int) -> list[Box]:
             continue
         try:
             x1, y1, x2, y2 = (float(v) for v in raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # 超长整数转 float 会溢出
             continue
+        if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+            continue                                       # json 认 NaN / Infinity，取整会抛异常
         if max(x1, y1, x2, y2) > _SCALE:
             if img_w <= 0 or img_h <= 0:
                 continue

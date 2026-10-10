@@ -29,6 +29,7 @@ from src.feishu_business import (
 from src.feishu_constants import (
     AI_NORMAL,
     AI_UNCERTAIN,
+    AI_VIOLATION,
     FIELDS,
     REC_STATUS_NORMAL,
     RECORD_MODE_BOTH,
@@ -44,6 +45,7 @@ from src.utils import (
     parse_work_start,
     utcnow_iso,
 )
+from src.violation_check import check as check_violation
 
 log = get_logger("inspector")
 
@@ -385,7 +387,6 @@ class Inspector:
                 _count(screenshot_total=1, screenshot_success=int(cap.success))
                 q_ai_in.put((point, cap, rule_code, rule, point_name,
                              record_mode, point_auto, rule_auto))
-            q_ai_in.put(None)
 
         def _ai_worker() -> None:
             for item in iter(q_ai_in.get, None):
@@ -418,14 +419,20 @@ class Inspector:
                         self._delete_screenshot(cap.file_path, point_id)
                     continue
                 self._ai_fail_streak = 0
+                log.info("点位 %s 大模型 dur=%dms status=%s", point_id,
+                         int((time.monotonic() - t_ai) * 1000), ai_result.status)
+                if ai_result.status == AI_VIOLATION and ai_result.bboxes:
+                    # v2.9.2: 逐个框裁局部再问一次，否定的框丢掉，全否定按正常（试点首批误报）
+                    try:
+                        ai_result = check_violation(self._ai, cap.file_path, ai_result, point_id=point_id)
+                    except Exception as e:  # noqa: BLE001 - 复核出错按原判断走，不能拖死流水线
+                        log.exception("点位 %s 违规复核异常，按原判断: %s", point_id, e)
                 ai_ms = int((time.monotonic() - t_ai) * 1000)
                 _count(ai_total=1, ai_success=1)
-                log.info("点位 %s 大模型 dur=%dms status=%s", point_id, ai_ms, ai_result.status)
                 q_write_in.put((
                     point, cap, ai_result, rule, point_name, record_mode, point_auto, rule_auto,
                     self._resolve_unit_name(point.get("fields", {})), cap.duration_ms + ai_ms,
                 ))
-            q_write_in.put(None)
 
         def _write_worker() -> None:
             for item in iter(q_write_in.get, None):
@@ -446,9 +453,20 @@ class Inspector:
                     if cap.file_path:
                         self._delete_screenshot(cap.file_path, point_id)
 
+        def _then_close(worker, q_out: queue.Queue):
+            """线程无论正常结束还是异常退出，都给下游放结束信号（否则下游一直等、整条流水线卡死）"""
+            def run() -> None:
+                try:
+                    worker()
+                except Exception as e:  # noqa: BLE001
+                    log.exception("流水线线程异常退出，这一批剩下的点位不再处理: %s", e)
+                finally:
+                    q_out.put(None)
+            return run
+
         workers = [
-            threading.Thread(target=_capture_worker, name="pipeline-capture", daemon=True),
-            threading.Thread(target=_ai_worker, name="pipeline-ai", daemon=True),
+            threading.Thread(target=_then_close(_capture_worker, q_ai_in), name="pipeline-capture", daemon=True),
+            threading.Thread(target=_then_close(_ai_worker, q_write_in), name="pipeline-ai", daemon=True),
             threading.Thread(target=_write_worker, name="pipeline-write", daemon=True),
         ]
         for t in workers:
@@ -469,6 +487,15 @@ class Inspector:
         q_capture_in.put(None)
         for t in workers:
             t.join()
+        # 中间某个线程异常退出时，排在它后面的截图没人处理：本地不存图，删掉
+        for q in (q_ai_in, q_write_in):
+            while True:
+                try:
+                    item = q.get_nowait()
+                except queue.Empty:
+                    break
+                if item is not None and item[1].file_path:
+                    self._delete_screenshot(item[1].file_path, item[0]["record_id"])
         log.info(
             "流水线完成: %d 个点位, 写了飞书 %d, 失败 %d, 总耗时 %ds",
             len(valid_points), totals["triggered"], totals["failed"], int(time.monotonic() - t0),

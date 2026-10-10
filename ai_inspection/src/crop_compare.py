@@ -51,7 +51,7 @@ def crop_region(boxes: list[Box], width: int, height: int) -> tuple[int, int, in
             int(min(width, x1 + m)), int(min(height, y1 + m)))
 
 
-def _fit(img, width: int = PANEL_W, height: int = PANEL_H):
+def fit_panel(img, width: int = PANEL_W, height: int = PANEL_H):
     """等比缩放进 width×height，空白处灰色填充"""
     from PIL import Image
     w, h = img.size
@@ -77,8 +77,8 @@ def build_pair(prev_bytes: bytes, now_bytes: bytes, boxes: list[Box]) -> bytes:
     left = prev.crop((x0, y0, x1, y1))
     right = now.crop((int(x0 * sx), int(y0 * sy), int(x1 * sx), int(y1 * sy)))
     canvas = Image.new("RGB", (PANEL_W * 2 + GAP, PANEL_H), (255, 255, 255))
-    canvas.paste(_fit(left), (0, 0))
-    canvas.paste(_fit(right), (PANEL_W + GAP, 0))
+    canvas.paste(fit_panel(left), (0, 0))
+    canvas.paste(fit_panel(right), (PANEL_W + GAP, 0))
     buf = io.BytesIO()
     canvas.save(buf, "JPEG", quality=90)
     return buf.getvalue()

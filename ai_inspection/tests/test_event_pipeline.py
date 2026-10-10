@@ -149,7 +149,9 @@ class FakeAI:
     def __init__(self):
         self.result: AIResult | Exception = AIResult("正常", "画面正常", "{}")
         self.answers: list[str] = []
-        self.asked: list[tuple[bytes, str]] = []
+        self.asked: list[tuple[bytes, str]] = []          # 裁局部比对
+        self.verify_answer = "是"                          # 违规复核默认确认，不改变原有用例的结论
+        self.verified: list[tuple[bytes, str]] = []
 
     def analyze(self, image_bytes, prompt, point_id=""):
         if isinstance(self.result, Exception):
@@ -157,6 +159,10 @@ class FakeAI:
         return deepcopy(self.result)
 
     def ask(self, image_bytes, prompt, point_id=""):
+        if '"违规"' in prompt:
+            self.verified.append((image_bytes, prompt))
+            a = self.verify_answer.pop(0) if isinstance(self.verify_answer, list) else self.verify_answer
+            return json.dumps({"违规": a, "理由": ""}, ensure_ascii=False)
         self.asked.append((image_bytes, prompt))
         return json.dumps({"上次问题": self.answers.pop(0), "理由": ""}, ensure_ascii=False)
 
@@ -572,3 +578,108 @@ def test_points_without_rule_or_prompt_are_skipped(site) -> None:
     assert ins._inspect_point_phased([no_rule, other_rule], {TEST_RULE_CODE: make_rule()}) == 0
     assert ins._inspect_point_phased([make_point()], empty_prompt_rules) == 0
     assert feishu.records == {}
+
+
+# ─── v2.9.2 违规复核（试点首批误报）─────────────────────────────
+
+def test_rejected_violation_creates_nothing(site) -> None:
+    """模型判违规、复核答「否」：不建记录（观云海 10-10：框在树冠上判「垃圾桶满溢」）"""
+    feishu, _, ai, _, round_ = site
+    ai.verify_answer = "否"
+    assert round_(violation(TRASH), [TRASH]) == 0
+    assert feishu.records == {}
+    [(crop, prompt)] = ai.verified
+    assert Image.open(__import__("io").BytesIO(crop)).size == (960, 720)   # 只送框所在的一块
+    assert "散落废弃物" in prompt                                            # 按「垃圾」标签问
+
+
+def test_confirmed_violation_creates_record(site) -> None:
+    feishu, _, ai, _, round_ = site
+    assert round_(violation(TRASH), [TRASH]) == 1
+    assert len(feishu.tracking()) == 1 and len(ai.verified) == 1
+
+
+def test_rejected_violation_counts_as_normal_for_open_records(site) -> None:
+    """复核全否定 = 本轮正常：已有记录照常比对，连续两轮不在就关"""
+    feishu, _, ai, _, round_ = site
+    round_(violation(TRASH), [TRASH])
+    ai.verify_answer = "否"
+    ai.answers = ["不在", "不在"]
+    round_(violation(CAR), [])
+    round_(violation(CAR), [])
+    assert feishu.tracking() == [] and len(ai.asked) == 2
+    assert len(feishu.records) == 1                            # 被否定的 CAR 没建记录
+
+
+def test_violation_without_boxes_is_not_verified(site) -> None:
+    feishu, _, ai, _, round_ = site
+    ai.verify_answer = "否"
+    round_(violation(), [])
+    assert ai.verified == [] and len(feishu.tracking()) == 1    # 没框没法复核，照旧建
+
+
+def test_both_mode_rejected_violation_records_normal(site) -> None:
+    """「正常+违规」规则：复核否定后按正常另记一条，结论注明复核否定"""
+    feishu, _, ai, ins, _ = site
+    ai.result, ai.verify_answer = violation(TRASH), "否"
+    ins._inspect_point_phased([make_point()], {TEST_RULE_CODE: make_rule(record_mode="正常+违规")})
+    [rec] = [r["fields"] for r in feishu.records.values()]
+    assert rec[FIELDS.F_REC_STATUS] == REC_STATUS_NORMAL
+    assert rec[FIELDS.F_REC_AI_REASON].startswith("复核否定：")
+
+
+def _finishes(fn, timeout=10.0):
+    """流水线卡死时测试不能跟着挂住：放到线程里跑，超时算失败"""
+    import threading
+    out: dict = {}
+    t = threading.Thread(target=lambda: out.setdefault("v", fn()), daemon=True)
+    t.start()
+    t.join(timeout)
+    assert not t.is_alive(), "流水线卡死了"
+    return out.get("v")
+
+
+def test_partial_rejection_draws_only_confirmed_box(site) -> None:
+    feishu, _, ai, _, round_ = site
+    ai.verify_answer = ["否", "是"]
+    round_(violation(TRASH, CAR, reason="有垃圾，有违停"), [TRASH, CAR])
+    [rec] = feishu.tracking()
+    [name] = feishu.photo_names(rec)
+    assert boxes_from_name(name) == [Box(*CAR)]
+    assert rec[FIELDS.F_REC_AI_REASON] == "有垃圾，有违停（复核排除：垃圾）"
+
+
+def test_nan_box_does_not_hang_pipeline(site) -> None:
+    """模型给 NaN 坐标：以前在写飞书线程里被兜住，复核挪到大模型线程后不能把它拖死"""
+    feishu, _, ai, ins, round_ = site
+    ai.result = AIResult("违规", "有垃圾", "{}", [{"label": "垃圾", "box_2d": [float("nan"), 1, 2, 3]}])
+    _finishes(lambda: round_())
+    assert ai.verified == [] and len(feishu.tracking()) == 1      # 定位不了 = 违规没给框，照旧
+
+
+def test_check_error_falls_back_to_original_result(site, monkeypatch) -> None:
+    import src.inspector as inspector_mod
+    feishu, _, _, _, round_ = site
+
+    def boom(*a, **k):
+        raise RuntimeError("复核模块出 bug")
+    monkeypatch.setattr(inspector_mod, "check_violation", boom)
+    assert _finishes(lambda: round_(violation(TRASH), [TRASH])) == 1
+    assert len(feishu.tracking()) == 1
+
+
+def test_dead_ai_thread_does_not_hang_pipeline(site, monkeypatch) -> None:
+    """大模型线程在 try 之外出异常退出：下游照样收到结束信号，这一批结束、不卡死"""
+    feishu, _, _, ins, round_ = site
+    monkeypatch.setattr(ins, "_resolve_unit_name", lambda fields: 1 / 0)
+    assert _finishes(lambda: round_(violation(TRASH), [TRASH])) == 0
+    assert feishu.records == {}
+
+
+def test_dead_ai_thread_leftover_screenshots_deleted(site, monkeypatch, tmp_path) -> None:
+    """大模型线程死了，排在后面的点位截图没人处理：这一批结束时删掉（本地不存图）"""
+    _, _, _, ins, _ = site
+    monkeypatch.setattr(ins, "_resolve_unit_name", lambda fields: 1 / 0)
+    points = [make_point(f"rec_point_{i}") for i in range(4)]
+    _finishes(lambda: ins._inspect_point_phased(points, {TEST_RULE_CODE: make_rule()}))
+    assert len(list((tmp_path / "shots").glob("*.jpg"))) <= 1      # 只有死的那一刻手上那张

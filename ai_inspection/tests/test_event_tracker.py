@@ -290,3 +290,12 @@ def test_far_apart_boxes_are_dropped_not_merged() -> None:
     assert len(boxes) > MAX_NAME_BOXES
     got = compact_boxes(boxes)
     assert len(got) == MAX_NAME_BOXES and all(b in boxes for b in got)
+
+
+@pytest.mark.parametrize("raw", [
+    [float("nan"), 100, 200, 300], [100, float("inf"), 200, 300], [10 ** 400, 100, 200, 300],
+])
+def test_non_finite_or_huge_coordinates_dropped(raw) -> None:
+    """json 认 NaN / Infinity，小模型偶尔吐出超长整数：丢掉这个框，不能抛异常"""
+    assert boxes_from_ai([{"label": "垃圾", "box_2d": raw}, {"label": "垃圾", "box_2d": [1, 2, 30, 40]}],
+                         1920, 1080) == [Box(1, 2, 30, 40, "垃圾")]
