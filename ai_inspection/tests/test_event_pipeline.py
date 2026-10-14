@@ -588,9 +588,11 @@ def test_rejected_violation_creates_nothing(site) -> None:
     ai.verify_answer = "否"
     assert round_(violation(TRASH), [TRASH]) == 0
     assert feishu.records == {}
-    [(crop, prompt)] = ai.verified
-    assert Image.open(__import__("io").BytesIO(crop)).size == (960, 720)   # 只送框所在的一块
+    [(crop, prompt), (whole, whole_prompt)] = ai.verified                   # 局部否 → 整图再问一次
+    assert Image.open(__import__("io").BytesIO(crop)).size == (960, 720)   # 先送框所在的一块
     assert "散落废弃物" in prompt                                            # 按「垃圾」标签问
+    assert Image.open(__import__("io").BytesIO(whole)).size == (1000, 600)  # 再送整张原图
+    assert whole_prompt.startswith("这是一张监控画面。")
 
 
 def test_confirmed_violation_creates_record(site) -> None:
@@ -641,7 +643,7 @@ def _finishes(fn, timeout=10.0):
 
 def test_partial_rejection_draws_only_confirmed_box(site) -> None:
     feishu, _, ai, _, round_ = site
-    ai.verify_answer = ["否", "是"]
+    ai.verify_answer = ["否", "否", "是"]                       # 垃圾：局部否、整图否；违停：局部是
     round_(violation(TRASH, CAR, reason="有垃圾，有违停"), [TRASH, CAR])
     [rec] = feishu.tracking()
     [name] = feishu.photo_names(rec)
@@ -683,3 +685,12 @@ def test_dead_ai_thread_leftover_screenshots_deleted(site, monkeypatch, tmp_path
     points = [make_point(f"rec_point_{i}") for i in range(4)]
     _finishes(lambda: ins._inspect_point_phased(points, {TEST_RULE_CODE: make_rule()}))
     assert len(list((tmp_path / "shots").glob("*.jpg"))) <= 1      # 只有死的那一刻手上那张
+
+
+
+def test_drifted_box_rescued_by_whole_image(site) -> None:
+    """框画偏了：局部否、整图是 → 照常建记录（10-14 空港「监控室门口」）"""
+    feishu, _, ai, _, round_ = site
+    ai.verify_answer = ["否", "是"]
+    assert round_(violation(TRASH), [TRASH]) == 1
+    assert len(feishu.tracking()) == 1 and len(ai.verified) == 2

@@ -5,7 +5,10 @@
 同一批图裁出框所在的一块、只问一个问题，10 张照片里 7 张误报全部挡掉、真积水保留，
 另有 4 条旧的真问题也都保留。
 
-- 答「否」的框丢掉；能定位的框全被否定 → 本轮按「正常」处理（不建记录，已有记录照常比对）
+- 局部答「否」时再拿整张图按同一类别问一次，两次都「否」才丢这个框（2026-10-14 空港「监控室门口」：
+  GLM 偶尔把框整体画偏，偏得比外扩范围还远时局部看不到问题，会把真问题删掉；整图问不依赖框的位置。
+  同一批 11 个框测试，整图与局部的回答完全一致：误报照样挡、真问题照样留）。同一类别一轮只整图问一次
+- 能定位的框全被否定 → 本轮按「正常」处理（不建记录，已有记录照常比对）
 - 部分否定 → 只留没被否定的框，结论后注明排除了什么
 - 调用失败 / 解析不出 → 保留这个框（宁可多报，不能因为网关抖一下漏报）；失败一次后本轮不再问
 - 只复核在真实图片上测过的标签（违停车 / 垃圾 / 垃圾桶满溢 / 淹水）；火情、电动车、睡岗、
@@ -64,6 +67,17 @@ def question_for(label: str) -> str | None:
     return q + _TAIL if q else None
 
 
+def whole_question_for(label: str) -> str | None:
+    """局部问题改成问整张图（措辞与 10-14 测试时一致）；不在复核范围返回 None"""
+    q = question_for(label)
+    if q is None:
+        return None
+    for old, new in (("这是监控画面的局部放大。", "这是一张监控画面。"),
+                     ("画面中间区域的", "画面中的"), ("画面中间的", "画面中的"), ("画面中间", "画面中")):
+        q = q.replace(old, new)
+    return q
+
+
 def parse_verdict(raw: str | None) -> tuple[bool | None, str]:
     """模型输出 → (是否确有违规, 理由)；解析不出返回 (None, "")
 
@@ -120,6 +134,10 @@ def crop_jpeg(img: Any, box: Box) -> bytes:
     return buf.getvalue()
 
 
+def _mark(v: bool | None) -> str:
+    return "是" if v else "否" if v is False else "?"
+
+
 def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
     """复核一轮的识别结果；没有可复核的框时原样返回（同一个对象）
 
@@ -146,6 +164,23 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
     notes: list[str] = []
     asked = 0
     gateway_failed = False
+    whole: dict[str, tuple[bool | None, str]] = {}   # 类别 → 整图回答（一轮只问一次）
+
+    def ask_whole(label: str) -> tuple[bool | None, str]:
+        nonlocal gateway_failed
+        key = re.sub(r"\s+", "", label)
+        if key not in whole:
+            try:
+                with open(image_path, "rb") as fp:
+                    answer = ai.ask(fp.read(), whole_question_for(label), point_id=point_id)
+                whole[key] = parse_verdict(answer)
+                if whole[key][0] is None:
+                    log.warning("点位 %s 违规复核整图回答解析不出，保留: %r", point_id, (answer or "")[:200])
+            except Exception as e:  # noqa: BLE001
+                log.warning("点位 %s 违规复核整图调用失败，本轮其余框不再问、全部保留: %s", point_id, e)
+                whole[key], gateway_failed = (None, ""), True
+        return whole[key]
+
     for raw in result.bboxes:
         label = str(raw.get("label") or "").strip() if isinstance(raw, dict) else ""
         try:
@@ -169,8 +204,12 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
         except Exception as e:  # noqa: BLE001
             log.warning("点位 %s 违规复核调用失败，本轮其余框不再问、全部保留: %s", point_id, e)
             verdict, why, gateway_failed = None, "", True
-        notes.append(f"{label}→{'是' if verdict else '否' if verdict is False else '?'}"
-                     + (f"（{why[:40]}）" if why else ""))
+        note = f"{label}→{_mark(verdict)}" + (f"（{why[:40]}）" if why else "")
+        if verdict is False:
+            # 局部没看到：可能是框画偏了。整图再问一次，也说没有才丢
+            verdict, why = ask_whole(label)
+            note += f"，整图→{_mark(verdict)}" + (f"（{why[:40]}）" if why else "")
+        notes.append(note)
         if verdict is False:
             rejected.append(label)
         else:

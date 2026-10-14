@@ -8,7 +8,8 @@ from PIL import Image
 
 from src.ai_provider import AIResult
 from src.event_tracker import Box
-from src.violation_check import MAX_CHECKS, check, crop_jpeg, parse_verdict, question_for
+from src.violation_check import (MAX_CHECKS, check, crop_jpeg, parse_verdict, question_for,
+                                 whole_question_for)
 
 
 @pytest.mark.parametrize(("label", "word"), [
@@ -87,15 +88,16 @@ def viol(*boxes, reason="草坪区域有散落垃圾，垃圾桶满溢"):
 
 
 def test_all_rejected_becomes_normal(frame) -> None:
-    ai = ScriptedAI("否", "否")
+    ai = ScriptedAI("否", "否", "否", "否")          # 每个框：局部否 → 整图否
     got = check(ai, frame, viol(TRASH, CAN), point_id="p1")
     assert got.status == "正常" and got.bboxes == []
     assert got.reason == "复核否定：草坪区域有散落垃圾，垃圾桶满溢"
-    assert "散落废弃物" in ai.prompts[0] and "超出桶口" in ai.prompts[1]
+    assert "散落废弃物" in ai.prompts[0] and "超出桶口" in ai.prompts[2]
+    assert ai.prompts[1] == whole_question_for("垃圾") and ai.prompts[3] == whole_question_for("垃圾桶满溢")
 
 
 def test_partly_rejected_keeps_confirmed_and_notes_exclusion(frame) -> None:
-    got = check(ScriptedAI("否", "是"), frame, viol(TRASH, CAN))
+    got = check(ScriptedAI("否", "否", "是"), frame, viol(TRASH, CAN))
     assert got.status == "违规" and got.bboxes == [CAN]
     assert got.reason == "草坪区域有散落垃圾，垃圾桶满溢（复核排除：垃圾）"
 
@@ -121,9 +123,9 @@ def test_call_failure_keeps_rest_without_asking(frame) -> None:
 
 def test_at_most_max_checks_boxes_asked(frame) -> None:
     boxes = [{"label": "垃圾", "box_2d": [i * 100, 100, i * 100 + 50, 150]} for i in range(MAX_CHECKS + 2)]
-    ai = ScriptedAI(*["否"] * MAX_CHECKS)
+    ai = ScriptedAI(*["否"] * (MAX_CHECKS + 1))
     got = check(ai, frame, viol(*boxes))
-    assert len(ai.prompts) == MAX_CHECKS
+    assert len(ai.prompts) == MAX_CHECKS + 1                            # 局部 4 次 + 同一类别整图只问 1 次
     assert got.status == "违规" and got.bboxes == boxes[MAX_CHECKS:]     # 没问的保留
 
 
@@ -135,13 +137,13 @@ def test_out_of_scope_label_untouched(frame) -> None:
 
 
 def test_out_of_scope_box_survives_rejection_of_others(frame) -> None:
-    got = check(ScriptedAI("否"), frame, viol(TRASH, FIRE))
+    got = check(ScriptedAI("否", "否"), frame, viol(TRASH, FIRE))
     assert got.status == "违规" and got.bboxes == [FIRE]
 
 
 def test_unlocatable_box_does_not_keep_round_violation(frame) -> None:
     """定位不了的框 + 能定位的框被否定 → 正常（否则会被当成「违规没给框」累加到别的记录上）"""
-    got = check(ScriptedAI("否"), frame, viol(BAD, TRASH))
+    got = check(ScriptedAI("否", "否"), frame, viol(BAD, TRASH))
     assert got.status == "正常" and got.bboxes == []
 
 
@@ -173,7 +175,7 @@ def test_unreadable_image_untouched(tmp_path) -> None:
 
 def test_pixel_coordinates_and_crop_size(frame) -> None:
     """坐标 >1000 按像素算（与画框一致）；送去复核的是放大到 960×720 的一块"""
-    ai = ScriptedAI("否")
+    ai = ScriptedAI("否", "否")
     check(ai, frame, viol({"label": "垃圾", "box_2d": [1500, 800, 1600, 900]}))
     assert Image.open(io.BytesIO(ai.crops[0])).size == (960, 720)
 
@@ -228,10 +230,62 @@ def test_big_box_near_edge_not_shrunk_to_a_corner() -> None:
 def test_unlocatable_out_of_scope_box_survives(frame) -> None:
     """火情框坐标坏了、同轮的垃圾框被否定：火情照旧报（不在复核范围的标签不受影响）"""
     bad_fire = {"label": "明火", "box_2d": [1, 2, 3]}
-    got = check(ScriptedAI("否"), frame, viol(bad_fire, TRASH, reason="有明火，有垃圾"))
+    got = check(ScriptedAI("否", "否"), frame, viol(bad_fire, TRASH, reason="有明火，有垃圾"))
     assert got.status == "违规" and got.bboxes == [bad_fire]
 
 
 def test_exclusion_note_survives_long_reason(frame) -> None:
-    got = check(ScriptedAI("否", "是"), frame, viol(TRASH, CAN, reason="很长" * 300))
+    got = check(ScriptedAI("否", "否", "是"), frame, viol(TRASH, CAN, reason="很长" * 300))
     assert got.reason.endswith("（复核排除：垃圾）")
+
+
+
+# ─── 局部答否时整图兜底（10-14 空港「监控室门口」框整体画偏）───────────────
+
+def test_whole_image_rescues_drifted_box(frame) -> None:
+    """局部否、整图是：保留（框画偏了，局部裁不到问题）"""
+    ai = ScriptedAI("否", "是")
+    got = check(ai, frame, viol(CAN))
+    assert got.status == "违规" and got.bboxes == [CAN] and got.reason == viol().reason
+    assert ai.prompts[1] == whole_question_for("垃圾桶满溢")
+    assert ai.crops[1] == Path(frame).read_bytes()                      # 整图送的是原图
+    assert Image.open(io.BytesIO(ai.crops[0])).size == (960, 720)       # 局部送的是放大的一块
+
+
+def test_confirmed_crop_does_not_ask_whole(frame) -> None:
+    ai = ScriptedAI("是")
+    check(ai, frame, viol(TRASH))
+    assert len(ai.prompts) == 1
+
+
+def test_whole_asked_once_per_label(frame) -> None:
+    """同一类别几个框都被局部否定：整图只问一次，结论共用"""
+    trash2 = {"label": "垃圾", "box_2d": [600, 600, 700, 700]}
+    ai = ScriptedAI("否", "否", "否")
+    got = check(ai, frame, viol(TRASH, trash2))
+    assert got.status == "正常" and len(ai.prompts) == 3
+    assert ai.prompts.count(whole_question_for("垃圾")) == 1
+
+
+@pytest.mark.parametrize("whole_answer", [RuntimeError("429"), "说不清", '{"违规": "是|否"}'])
+def test_whole_failure_keeps_the_box(frame, whole_answer) -> None:
+    """整图调用失败 / 解析不出：保留（宁可多报）"""
+    got = check(ScriptedAI("否", whole_answer), frame, viol(TRASH))
+    assert got.status == "违规" and got.bboxes == [TRASH]
+
+
+def test_whole_call_failure_stops_further_asking(frame) -> None:
+    ai = ScriptedAI("否", RuntimeError("429"))
+    got = check(ai, frame, viol(TRASH, CAN))
+    assert got.bboxes == [TRASH, CAN] and len(ai.prompts) == 2
+
+
+@pytest.mark.parametrize("label", ["违停车", "垃圾", "垃圾桶满溢", "淹水"])
+def test_whole_question_wording(label) -> None:
+    q = whole_question_for(label)
+    assert q.startswith("这是一张监控画面。") and "局部" not in q and "画面中间" not in q
+    assert q.endswith('{"违规": "是|否", "理由": ""}')
+
+
+def test_whole_question_out_of_scope() -> None:
+    assert whole_question_for("明火") is None
