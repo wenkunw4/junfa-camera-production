@@ -5,9 +5,12 @@
 同一批图裁出框所在的一块、只问一个问题，10 张照片里 7 张误报全部挡掉、真积水保留，
 另有 4 条旧的真问题也都保留。
 
-- 局部答「否」时再拿整张图按同一类别问一次，两次都「否」才丢这个框（2026-10-14 空港「监控室门口」：
-  GLM 偶尔把框整体画偏，偏得比外扩范围还远时局部看不到问题，会把真问题删掉；整图问不依赖框的位置。
-  同一批 11 个框测试，整图与局部的回答完全一致：误报照样挡、真问题照样留）。同一类别一轮只整图问一次
+- 框画偏了的兜底（2026-10-14 空港「监控室门口」：GLM 偶尔把框整体画偏约 290 像素落在树上，
+  偏得比外扩范围还远时局部看不到问题，会把真问题删掉）：先逐个框问局部；某一类里**没有一个框被局部确认**、
+  又有框被局部否定时，拿整张原图按这一类问一次（同一问题一轮只问一次）。整图说有 → 报警照常成立，
+  但这些框的坐标已知是错的，不带坐标（走「违规没给框」：累加到已有记录，或建不带位置的记录、下一轮补上）；
+  整图也说没有才删。同一类里有框被局部确认 → 说明框没漂，被否定的直接删（整图「有」可能只是那个真框）。
+  只在 GLM 上验证过（真问题漂移保留、观云海 5 条误报仍全挡），换 Qwen 要重测
 - 能定位的框全被否定 → 本轮按「正常」处理（不建记录，已有记录照常比对）
 - 部分否定 → 只留没被否定的框，结论后注明排除了什么
 - 调用失败 / 解析不出 → 保留这个框（宁可多报，不能因为网关抖一下漏报）；失败一次后本轮不再问
@@ -38,6 +41,8 @@ PAD_MAX = 2 * MARGIN_MIN
 
 #: 一轮最多复核几个框；多出来的不问、保留（每次复核要走完整的限流和重试，框多时会拖住这个点位）
 MAX_CHECKS = 4
+#: 一轮局部 + 整图合计最多调用几次模型；超了没问成的整图按「没法确认」处理（报警成立、不带坐标）
+MAX_CALLS = 6
 
 _TAIL = '看不清就答「否」。严格输出 JSON，不要输出其他内容：{"违规": "是|否", "理由": ""}'
 
@@ -144,7 +149,8 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
     :param ai: 有 ask(image_bytes, prompt, point_id=) 的模型客户端
     :param image_path: 本轮原图（不带框）
     :param result: AIResult
-    :return: 复核后的 AIResult —— 能定位的框全被否定时改成「正常」，部分否定时只留没被否定的框
+    :return: 复核后的 AIResult —— 全被否定时改成「正常」；部分否定时只留没被否定的框；
+             只靠整图确认的报警照常成立但不带坐标
     """
     if result.status != AI_VIOLATION or not result.bboxes:
         return result
@@ -159,28 +165,13 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
         return result
 
     t0 = time.monotonic()
-    keep: list = []                   # 确认的 + 没问的（不在范围 / 超出上限 / 网关出错之后）
-    rejected: list[str] = []
-    notes: list[str] = []
-    asked = 0
+    calls = 0
     gateway_failed = False
-    whole: dict[str, tuple[bool | None, str]] = {}   # 类别 → 整图回答（一轮只问一次）
+    keep: list = []                   # 确认的 + 没问的（不在范围 / 超出上限 / 网关出错之后）+ 解析不出的
+    checked: dict[str, list] = {}     # 局部问题 → [(框, 标签, 局部回答, 理由)]，第二遍按类别决定去留
+    notes: list[str] = []
 
-    def ask_whole(label: str) -> tuple[bool | None, str]:
-        nonlocal gateway_failed
-        key = re.sub(r"\s+", "", label)
-        if key not in whole:
-            try:
-                with open(image_path, "rb") as fp:
-                    answer = ai.ask(fp.read(), whole_question_for(label), point_id=point_id)
-                whole[key] = parse_verdict(answer)
-                if whole[key][0] is None:
-                    log.warning("点位 %s 违规复核整图回答解析不出，保留: %r", point_id, (answer or "")[:200])
-            except Exception as e:  # noqa: BLE001
-                log.warning("点位 %s 违规复核整图调用失败，本轮其余框不再问、全部保留: %s", point_id, e)
-                whole[key], gateway_failed = (None, ""), True
-        return whole[key]
-
+    # 第一遍：逐个框问局部
     for raw in result.bboxes:
         label = str(raw.get("label") or "").strip() if isinstance(raw, dict) else ""
         try:
@@ -192,10 +183,10 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
             if question is None:
                 keep.append(raw)      # 不在复核范围的标签（如火情）照旧，不因同轮别的框被否定而丢掉
             continue                  # 在范围内但定位不了：画不出、也比不了位置，不参与去留
-        if question is None or asked >= MAX_CHECKS or gateway_failed:
+        if question is None or calls >= MAX_CHECKS or gateway_failed:
             keep.append(raw)
             continue
-        asked += 1
+        calls += 1
         try:
             answer = ai.ask(crop_jpeg(img, boxes[0]), question, point_id=point_id)
             verdict, why = parse_verdict(answer)
@@ -204,24 +195,62 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
         except Exception as e:  # noqa: BLE001
             log.warning("点位 %s 违规复核调用失败，本轮其余框不再问、全部保留: %s", point_id, e)
             verdict, why, gateway_failed = None, "", True
-        note = f"{label}→{_mark(verdict)}" + (f"（{why[:40]}）" if why else "")
-        if verdict is False:
-            # 局部没看到：可能是框画偏了。整图再问一次，也说没有才丢
-            verdict, why = ask_whole(label)
-            note += f"，整图→{_mark(verdict)}" + (f"（{why[:40]}）" if why else "")
-        notes.append(note)
-        if verdict is False:
-            rejected.append(label)
-        else:
+        checked.setdefault(question, []).append((raw, label, verdict, why))
+        notes.append(f"{label}→{_mark(verdict)}" + (f"（{why[:40]}）" if why else ""))
+        if verdict is not False:
             keep.append(raw)
 
-    if asked == 0:
+    if calls == 0:
         return result                 # 一个都没问成（框都定位不了）：原样放行
-    log.info("点位 %s 违规复核 %dms: %d 个框 → 保留 %d: %s", point_id,
-             int((time.monotonic() - t0) * 1000), len(result.bboxes), len(keep), "；".join(notes))
-    if not keep:
-        return replace(result, status=AI_NORMAL, bboxes=[], reason=f"复核否定：{result.reason}"[:500])
+
+    # 第二遍：被局部否定的框按类别决定去留
+    rejected: list[str] = []
+    no_position: list[str] = []       # 只靠整图确认（或没法确认）的类别：报警成立、不带坐标
+    image_bytes: bytes | None = None
+    for question, entries in checked.items():
+        denied = [e for e in entries if e[2] is False]
+        if not denied:
+            continue
+        label = denied[0][1]
+        if any(e[2] is True for e in entries):
+            rejected += [e[1] for e in denied]     # 同类里有框确认了：框没漂，否定的就是误报
+            continue
+        if gateway_failed or calls >= MAX_CALLS:
+            verdict, why = None, "没法再问"
+        else:
+            if image_bytes is None:
+                try:
+                    with open(image_path, "rb") as fp:
+                        image_bytes = fp.read()
+                except OSError as e:
+                    log.warning("点位 %s 违规复核读整图失败，按没法确认处理: %s", point_id, e)
+                    image_bytes = b""
+            if not image_bytes:
+                verdict, why = None, "读不了整图"
+            else:
+                calls += 1
+                try:
+                    answer = ai.ask(image_bytes, whole_question_for(label), point_id=point_id)
+                    verdict, why = parse_verdict(answer)
+                    if verdict is None:
+                        log.warning("点位 %s 违规复核整图回答解析不出: %r", point_id, (answer or "")[:200])
+                except Exception as e:  # noqa: BLE001
+                    log.warning("点位 %s 违规复核整图调用失败，本轮其余不再问: %s", point_id, e)
+                    verdict, why, gateway_failed = None, "", True
+        notes.append(f"{label} 整图→{_mark(verdict)}" + (f"（{why[:40]}）" if why else ""))
+        if verdict is False:
+            rejected += [e[1] for e in denied]
+        else:
+            no_position.append(label)              # 框画偏了（或没法确认）：报警成立，坐标不要
+
+    log.info("点位 %s 违规复核 %dms %d 次调用: %d 个框 → 保留 %d%s: %s", point_id,
+             int((time.monotonic() - t0) * 1000), calls, len(result.bboxes), len(keep),
+             f"，不带坐标成立 {'、'.join(no_position)}" if no_position else "", "；".join(notes))
+    reason = result.reason
     if rejected:
-        excluded = "、".join(dict.fromkeys(rejected))
-        return replace(result, bboxes=keep, reason=f"{result.reason[:450]}（复核排除：{excluded}）")
-    return replace(result, bboxes=keep)
+        reason = f"{reason[:450]}（复核排除：{'、'.join(dict.fromkeys(rejected))}）"
+    if keep:
+        return replace(result, bboxes=keep, reason=reason)
+    if no_position:
+        return replace(result, bboxes=[], reason=f"{reason[:450]}（框位置不准，未画框）")
+    return replace(result, status=AI_NORMAL, bboxes=[], reason=f"复核否定：{result.reason}"[:500])

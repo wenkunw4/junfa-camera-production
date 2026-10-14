@@ -643,7 +643,7 @@ def _finishes(fn, timeout=10.0):
 
 def test_partial_rejection_draws_only_confirmed_box(site) -> None:
     feishu, _, ai, _, round_ = site
-    ai.verify_answer = ["否", "否", "是"]                       # 垃圾：局部否、整图否；违停：局部是
+    ai.verify_answer = ["否", "是"]           # 两个框同属「垃圾」：一个局部否、一个局部是 → 框没漂，否的直接删
     round_(violation(TRASH, CAR, reason="有垃圾，有违停"), [TRASH, CAR])
     [rec] = feishu.tracking()
     [name] = feishu.photo_names(rec)
@@ -689,8 +689,11 @@ def test_dead_ai_thread_leftover_screenshots_deleted(site, monkeypatch, tmp_path
 
 
 def test_drifted_box_rescued_by_whole_image(site) -> None:
-    """框画偏了：局部否、整图是 → 照常建记录（10-14 空港「监控室门口」）"""
+    """框画偏了：局部否、整图是 → 照常建记录，但不画那个错框（10-14 空港「监控室门口」）"""
     feishu, _, ai, _, round_ = site
     ai.verify_answer = ["否", "是"]
     assert round_(violation(TRASH), [TRASH]) == 1
-    assert len(feishu.tracking()) == 1 and len(ai.verified) == 2
+    [rec] = feishu.tracking()
+    assert len(ai.verified) == 2
+    [name] = feishu.photo_names(rec)
+    assert boxes_from_name(name) is None                           # 没有坐标：下一轮框对了再补位置
