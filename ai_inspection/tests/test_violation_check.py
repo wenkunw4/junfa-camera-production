@@ -64,7 +64,8 @@ class ScriptedAI:
     def ask(self, image_bytes, prompt, point_id=""):
         self.prompts.append(prompt)
         self.crops.append(image_bytes)
-        assert self.answers, f"多调用了一次模型：{prompt[:30]}"
+        if not self.answers:   # pytest.fail 不会被 check() 的 except Exception 吞掉
+            pytest.fail(f"多调用了一次模型：{prompt[:30]}")
         a = self.answers.pop(0)
         if isinstance(a, Exception):
             raise a
@@ -250,7 +251,7 @@ def test_whole_image_rescues_drifted_box_without_position(frame) -> None:
     """局部否、整图是：报警成立，但这个框的坐标已知是错的，不带坐标（走「违规没给框」）"""
     ai = ScriptedAI("否", "是")
     got = check(ai, frame, viol(CAN))
-    assert got.status == "违规" and got.bboxes == []
+    assert got.status == "违规" and got.bboxes == [] and got.unplaced
     assert got.reason.endswith("（框位置不准，未画框）")
     assert ai.prompts[1] == whole_question_for("垃圾桶满溢")
     assert ai.crops[1] == Path(frame).read_bytes()                      # 整图送的是原图
@@ -292,21 +293,22 @@ def test_whole_asked_once_per_question(frame) -> None:
 
 
 @pytest.mark.parametrize("whole_answer", [RuntimeError("429"), "说不清", '{"违规": "是|否"}'])
-def test_whole_unsure_keeps_alarm_without_position(frame, whole_answer) -> None:
-    """整图调用失败 / 解析不出：没法确认 → 报警成立（宁可多报），但不带这个错框"""
-    got = check(ScriptedAI("否", whole_answer), frame, viol(TRASH))
-    assert got.status == "违规" and got.bboxes == []
+def test_whole_unsure_falls_back_to_crop_no(frame, whole_answer) -> None:
+    """整图没问成（限流 / 解析不出）：回到局部明确的「否」—— 整图只用来救框，救不成不能把误报放回来"""
+    ai = ScriptedAI("否", whole_answer)
+    got = check(ai, frame, viol(TRASH))
+    assert got.status == "正常" and not got.unplaced and len(ai.prompts) == 2
 
 
 def test_whole_call_failure_stops_further_asking(frame) -> None:
-    """整图调用失败后，其余类别不再问整图，同样按没法确认处理"""
+    """整图调用失败后，其余类别不再问整图，按局部的「否」删"""
     ai = ScriptedAI("否", "否", RuntimeError("429"))
     got = check(ai, frame, viol(TRASH, CAN))
-    assert got.status == "违规" and got.bboxes == [] and len(ai.prompts) == 3
+    assert got.status == "正常" and len(ai.prompts) == 3
 
 
-def test_whole_image_read_failure_is_not_gateway_failure(tmp_path) -> None:
-    """整图读不了（文件被删 / 被占用）：按没法确认处理，不当成网关故障、不影响其他类别"""
+def test_whole_image_read_failure_falls_back_to_crop_no(tmp_path) -> None:
+    """整图读不了（文件被删 / 被占用）：不当网关故障、不抛异常，按局部的「否」处理"""
     p = tmp_path / "frame.jpg"
     Image.new("RGB", (1920, 1080), (120, 120, 120)).save(p, "JPEG")
 
@@ -322,13 +324,13 @@ def test_whole_image_read_failure_is_not_gateway_failure(tmp_path) -> None:
 
 
 def test_total_calls_capped(frame) -> None:
-    """4 类各一个框、局部全否：局部 4 次 + 整图到上限为止，没问成的按没法确认（报警成立、不带坐标）"""
+    """4 类各一个框、局部全否：局部 4 次 + 整图到上限为止，没问成的按局部的「否」"""
     boxes = [{"label": lab, "box_2d": [i * 200, 100, i * 200 + 50, 150]}
              for i, lab in enumerate(["垃圾", "垃圾桶满溢", "违停车", "淹水"])]
     ai = ScriptedAI(*["否"] * MAX_CALLS)
     got = check(ai, frame, viol(*boxes))
     assert len(ai.prompts) == MAX_CALLS and ai.answers == []
-    assert got.status == "违规" and got.bboxes == []
+    assert got.status == "正常"                                          # 没问成整图的类别按局部的「否」
 
 
 @pytest.mark.parametrize("label", ["违停车", "垃圾", "垃圾桶满溢", "淹水"])
@@ -340,3 +342,10 @@ def test_whole_question_wording(label) -> None:
 
 def test_whole_question_out_of_scope() -> None:
     assert whole_question_for("明火") is None
+
+
+def test_long_reason_keeps_both_notes(frame) -> None:
+    """满溢局部否 + 整图是（不带坐标）、垃圾局部否 + 整图否：两个注明都要在"""
+    ai = ScriptedAI("否", "否", "否", "是")
+    got = check(ai, frame, viol(TRASH, CAN, reason="很长" * 300))
+    assert got.unplaced and "（复核排除：垃圾）" in got.reason and got.reason.endswith("（框位置不准，未画框）")

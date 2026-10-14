@@ -32,6 +32,7 @@ from src.event_tracker import (
     merge_boxes,
     plan_round,
     resolve_round,
+    resolve_unplaced,
 )
 from src.feishu_business import list_open_records
 from src.feishu_constants import (
@@ -153,12 +154,17 @@ class EventWriter:
         boxes: list[Box] = []
         if status == AI_VIOLATION:
             boxes = boxes_from_ai(ai_result.bboxes, *_image_size(cap.file_path))
-        plan = plan_round(status, boxes, events)
+        # v2.9.3 复核：框画偏了、整图确认有问题 —— 不知道在哪，已有记录按正常轮次比对
+        unplaced = status == AI_VIOLATION and not boxes and getattr(ai_result, "unplaced", False)
+        plan = plan_round(AI_NORMAL if unplaced else status, boxes, events)
         verdicts = {rid: self._compare(point_id, rid, tracked[rid], cap.file_path)
                     for rid in plan.compare}
         with self._lock:
             recovery = dict(self._recovery.get(point_id, {}))
-        actions, new_recovery = resolve_round(status, boxes, events, plan, verdicts, recovery)
+        if unplaced:
+            actions, new_recovery = resolve_unplaced(events, plan, verdicts, recovery)
+        else:
+            actions, new_recovery = resolve_round(status, boxes, events, plan, verdicts, recovery)
 
         ctx = _WriteCtx(self, point, rule, cap, ai_result, point_name, point_auto,
                         unit_name, rule_auto, duration_ms)

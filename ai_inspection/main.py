@@ -1383,10 +1383,11 @@ def main() -> int:
 
 
 #: 自检碰上飞书临时出错（1254607 Data not ready 等）时的等待：35 个地块同时升级时更容易碰上，
-#: 每次「没就绪」都要再等下一个 30 分钟。飞书部分最多重试到自检开始后 150 秒，
-#: 加上大模型检查也在更新器给自检的 300 秒以内（超时同样按没就绪处理，不拉黑）
+#: 每次「没就绪」都要再等下一个 30 分钟。飞书部分最多到自检开始后 120 秒就不再等
+#: （最后一次请求本身、读表、大模型检查还要时间，合计留在更新器给自检的 300 秒以内；
+#: 超时同样按没就绪处理，不拉黑）
 _SELF_CHECK_RETRY_WAITS = (10, 20, 30, 30, 30)
-_SELF_CHECK_FEISHU_BUDGET_SEC = 150
+_SELF_CHECK_FEISHU_BUDGET_SEC = 120
 
 
 def _self_check(inspector: Inspector) -> int:
@@ -1443,7 +1444,9 @@ def _self_check(inspector: Inspector) -> int:
     while True:
         problems = check_feishu(inspector._feishu, cfg)
         transient = [p for p in problems if is_transient(p)]
-        if not transient or not _wait_and_retry("读飞书表出错", "；".join(transient)):
+        # 同时还有缺字段之类的结构问题：等了结果也还是没就绪，不等
+        if not transient or len(transient) < len(problems) \
+                or not _wait_and_retry("读飞书表出错", "；".join(transient)):
             break
     model_problem = check_model(cfg.ai_provider)
     if model_problem:

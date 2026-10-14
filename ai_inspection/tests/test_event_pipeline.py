@@ -697,3 +697,28 @@ def test_drifted_box_rescued_by_whole_image(site) -> None:
     assert len(ai.verified) == 2
     [name] = feishu.photo_names(rec)
     assert boxes_from_name(name) is None                           # 没有坐标：下一轮框对了再补位置
+
+
+def test_drift_rescue_with_open_record_compares_instead_of_creating(site) -> None:
+    """已有记录在跟踪时框画偏了、整图确认有问题：按正常轮次比对已有记录（答「在」累加），不新建"""
+    feishu, _, ai, _, round_ = site
+    round_(violation(TRASH), [TRASH])                                 # 记录 A，位置在 TRASH
+    ai.verify_answer = ["否", "是"]                                    # 本轮框画到了 CAR 那边：局部否、整图是
+    ai.answers = ["在"]
+    round_(violation(CAR), [TRASH])
+    [rec] = feishu.tracking()
+    assert rec[FIELDS.F_REC_ALARM_STREAK] == 2 and len(ai.asked) == 1
+
+
+def test_drift_rescue_compares_every_open_record(site) -> None:
+    """两条不相干的记录在跟踪：两条都照常比对，不把这次报警硬算到最新那条上"""
+    feishu, _, ai, _, round_ = site
+    round_(violation(TRASH), [TRASH])
+    round_(violation(TRASH, CAR), [TRASH, CAR])                       # CAR 不在 TRASH 附近 → 第二条记录
+    assert len(feishu.tracking()) == 2
+    counts = sorted(r[FIELDS.F_REC_ALARM_STREAK] for r in feishu.tracking())
+    ai.verify_answer = ["否", "是"]
+    ai.answers = ["在", "在"]
+    round_(violation([450, 50, 550, 150]), [TRASH, CAR])              # 框漂到空处：局部否、整图是
+    assert len(feishu.tracking()) == 2 and len(ai.asked) == 2
+    assert sorted(r[FIELDS.F_REC_ALARM_STREAK] for r in feishu.tracking()) == [c + 1 for c in counts]

@@ -72,6 +72,8 @@ class AIResult:
     reason: str
     raw: str
     bboxes: list = field(default_factory=list)  # v2.4.50+ 王大人: 框选画图用
+    #: v2.9.3 违规复核：框画偏了、整图确认确有问题 —— 违规成立，但不知道在哪（bboxes 为空）
+    unplaced: bool = False
 
 
 @dataclass

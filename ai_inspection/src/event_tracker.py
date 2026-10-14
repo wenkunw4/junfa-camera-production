@@ -319,3 +319,26 @@ def resolve_round(
 
     closed = {a.record_id for a in actions if a.kind == Kind.CLOSE}
     return actions, {k: v for k, v in rec.items() if k not in closed}
+
+
+def resolve_unplaced(
+    events: list[OpenEvent],
+    plan: RoundPlan,
+    verdicts: dict[str, Verdict | None],
+    recovery: dict[str, int],
+) -> tuple[list[EventAction], dict[str, int]]:
+    """违规成立、但位置不可信（v2.9.3：框画偏了，整图确认确有问题）
+
+    - 点位没有未关闭记录 → 新建一条不带位置的记录（下一轮框对了再补上位置）
+    - 有 → 有位置的记录照常比对（plan 按「正常」排出来的比对；答「在」的累加），不新建、
+      不往某条记录上硬算（以前「违规没给框」是算到最新一条上，那条可能是别的问题，还会让其他记录这一轮不比对）；
+      取不到位置的记录这一轮不算恢复（确实有问题，只是不知道在哪）
+    """
+    if not events:
+        return [EventAction(Kind.CREATE, boxes=[])], {}
+    actions, rec = resolve_round(AI_NORMAL, [], events, plan, verdicts, recovery)
+    blind = {e.record_id for e in events if not e.boxes}
+    actions = [a for a in actions if not (a.kind == Kind.CLOSE and a.record_id in blind)]
+    for rid in blind:
+        rec[rid] = 0
+    return actions, rec

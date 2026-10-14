@@ -252,7 +252,7 @@ def test_structural_problem_not_retried(monkeypatch) -> None:
 
 
 def test_retry_stays_within_budget(monkeypatch) -> None:
-    """每次拉点位耗 20 秒：重试到自检开始后 150 秒为止，远在更新器 300 秒超时之内"""
+    """每次拉点位耗 20 秒：到自检开始后 120 秒就不再等，再加一次请求也远在更新器 300 秒超时之内"""
     clock = [0.0]
     monkeypatch.setattr(main_mod.time, "monotonic", lambda: clock[0])
 
@@ -262,7 +262,14 @@ def test_retry_stays_within_budget(monkeypatch) -> None:
     slept = _ready_except(monkeypatch, points=slow_fail)
     monkeypatch.setattr(main_mod.time, "sleep", lambda s: (slept.append(s), clock.__setitem__(0, clock[0] + s)))
     assert main_mod._self_check(_inspector()) == NOT_READY_EXIT
-    assert slept == [10, 20, 30] and clock[0] <= main_mod._SELF_CHECK_FEISHU_BUDGET_SEC
+    assert slept == [10, 20, 30] and clock[0] <= main_mod._SELF_CHECK_FEISHU_BUDGET_SEC + 20
+
+
+def test_mixed_transient_and_structural_not_retried(monkeypatch) -> None:
+    """读表临时出错 + 缺字段：缺字段等也没用，不等"""
+    slept = _ready_except(monkeypatch, feishu=lambda *a: ["读巡检规则表字段失败: 1254607", "巡检记录表缺字段「恢复照片」"])
+    assert main_mod._self_check(_inspector()) == NOT_READY_EXIT
+    assert slept == []
 
 
 @pytest.mark.parametrize(("problem", "want"), [

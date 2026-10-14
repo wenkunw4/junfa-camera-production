@@ -299,3 +299,34 @@ def test_non_finite_or_huge_coordinates_dropped(raw) -> None:
     """json 认 NaN / Infinity，小模型偶尔吐出超长整数：丢掉这个框，不能抛异常"""
     assert boxes_from_ai([{"label": "垃圾", "box_2d": raw}, {"label": "垃圾", "box_2d": [1, 2, 30, 40]}],
                          1920, 1080) == [Box(1, 2, 30, 40, "垃圾")]
+
+
+
+# ─── v2.9.3 位置不可信的违规（框画偏了、整图确认有问题）─────────────────────
+
+from src.event_tracker import resolve_unplaced  # noqa: E402
+
+
+def test_unplaced_without_open_records_creates_blind_record() -> None:
+    actions, rec = resolve_unplaced([], plan_round(AI_NORMAL, [], []), {}, {})
+    assert [(a.kind, a.boxes) for a in actions] == [(Kind.CREATE, [])] and rec == {}
+
+
+def test_unplaced_compares_positioned_records_instead_of_guessing() -> None:
+    """有位置的记录照常比对：答「在」的累加，不新建、不往最新那条上硬算"""
+    park = OpenEvent("r_park", 3, [Box(700, 200, 900, 400)], created_ms=1)
+    trash = OpenEvent("r_trash", 1, [Box(100, 600, 200, 700)], created_ms=2)
+    plan = plan_round(AI_NORMAL, [], [park, trash])
+    assert sorted(plan.compare) == ["r_park", "r_trash"]
+    actions, rec = resolve_unplaced([park, trash], plan,
+                                    {"r_park": Verdict.PRESENT, "r_trash": Verdict.GONE}, {})
+    assert [(a.kind, a.record_id, a.count) for a in actions] == [(Kind.CONFIRM, "r_park", 4)]
+    assert rec == {"r_park": 0, "r_trash": 1}                   # 不在的照常往恢复走
+
+
+def test_unplaced_does_not_recover_blind_records() -> None:
+    """取不到位置的记录：这一轮确实有问题（只是不知道在哪），不算恢复、不关"""
+    blind = OpenEvent("r_blind", 2, None, created_ms=1)
+    actions, rec = resolve_unplaced([blind], plan_round(AI_NORMAL, [], [blind]), {},
+                                    {"r_blind": BLIND_RECOVER_ROUNDS - 1})
+    assert actions == [] and rec == {"r_blind": 0}

@@ -6,11 +6,12 @@
 另有 4 条旧的真问题也都保留。
 
 - 框画偏了的兜底（2026-10-14 空港「监控室门口」：GLM 偶尔把框整体画偏约 290 像素落在树上，
-  偏得比外扩范围还远时局部看不到问题，会把真问题删掉）：先逐个框问局部；某一类里**没有一个框被局部确认**、
-  又有框被局部否定时，拿整张原图按这一类问一次（同一问题一轮只问一次）。整图说有 → 报警照常成立，
-  但这些框的坐标已知是错的，不带坐标（走「违规没给框」：累加到已有记录，或建不带位置的记录、下一轮补上）；
-  整图也说没有才删。同一类里有框被局部确认 → 说明框没漂，被否定的直接删（整图「有」可能只是那个真框）。
-  只在 GLM 上验证过（真问题漂移保留、观云海 5 条误报仍全挡），换 Qwen 要重测
+  偏得比外扩范围还远时局部看不到问题，会把真问题删掉）：
+  - 先逐个框问局部；同一类里有框被局部确认 → 说明框没漂，被否定的直接删（整图「有」可能只是那个真框）
+  - 同一类的框全被局部否定 → 拿整张原图按这一类问一次（同一问题一轮只问一次）：
+    整图说有 → 报警成立但不带坐标（unplaced，坐标已知画错）；整图说没有、或没问成（限流 / 解析不出），
+    按局部的「否」删（整图只是用来救框的，救不成不能把误报放回来）
+  - 只在 GLM 上验证过（真问题漂移保留、观云海 5 条误报仍全挡），换 Qwen 要重测
 - 能定位的框全被否定 → 本轮按「正常」处理（不建记录，已有记录照常比对）
 - 部分否定 → 只留没被否定的框，结论后注明排除了什么
 - 调用失败 / 解析不出 → 保留这个框（宁可多报，不能因为网关抖一下漏报）；失败一次后本轮不再问
@@ -41,7 +42,7 @@ PAD_MAX = 2 * MARGIN_MIN
 
 #: 一轮最多复核几个框；多出来的不问、保留（每次复核要走完整的限流和重试，框多时会拖住这个点位）
 MAX_CHECKS = 4
-#: 一轮局部 + 整图合计最多调用几次模型；超了没问成的整图按「没法确认」处理（报警成立、不带坐标）
+#: 一轮局部 + 整图合计最多调用几次模型；超了没问成的整图按局部的「否」处理
 MAX_CALLS = 6
 
 _TAIL = '看不清就答「否」。严格输出 JSON，不要输出其他内容：{"违规": "是|否", "理由": ""}'
@@ -238,19 +239,20 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
                     log.warning("点位 %s 违规复核整图调用失败，本轮其余不再问: %s", point_id, e)
                     verdict, why, gateway_failed = None, "", True
         notes.append(f"{label} 整图→{_mark(verdict)}" + (f"（{why[:40]}）" if why else ""))
-        if verdict is False:
-            rejected += [e[1] for e in denied]
+        if verdict is True:
+            no_position.append(label)              # 框画偏了：报警成立，坐标不要
         else:
-            no_position.append(label)              # 框画偏了（或没法确认）：报警成立，坐标不要
+            # 整图也说没有，或者没问成（限流 / 解析不出 / 读不了图 / 次数用完）：整图只是用来救框的，
+            # 救不成就回到局部明确的「否」—— 否则 GLM 一限流，树冠这类误报又会建记录派单
+            rejected += [e[1] for e in denied]
 
     log.info("点位 %s 违规复核 %dms %d 次调用: %d 个框 → 保留 %d%s: %s", point_id,
              int((time.monotonic() - t0) * 1000), calls, len(result.bboxes), len(keep),
              f"，不带坐标成立 {'、'.join(no_position)}" if no_position else "", "；".join(notes))
-    reason = result.reason
-    if rejected:
-        reason = f"{reason[:450]}（复核排除：{'、'.join(dict.fromkeys(rejected))}）"
+    excluded = f"（复核排除：{'、'.join(dict.fromkeys(rejected))}）" if rejected else ""
     if keep:
-        return replace(result, bboxes=keep, reason=reason)
+        return replace(result, bboxes=keep, reason=result.reason[:450] + excluded if excluded else result.reason)
     if no_position:
-        return replace(result, bboxes=[], reason=f"{reason[:450]}（框位置不准，未画框）")
+        return replace(result, bboxes=[], unplaced=True,
+                       reason=result.reason[:420] + excluded + "（框位置不准，未画框）")
     return replace(result, status=AI_NORMAL, bboxes=[], reason=f"复核否定：{result.reason}"[:500])
