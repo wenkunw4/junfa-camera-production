@@ -206,8 +206,72 @@ def test_self_check_points_error_is_not_ready(monkeypatch) -> None:
     """2026-10-09 观云海：拉点位撞上飞书 1254607，旧逻辑判失败、版本被拉黑"""
     def boom(*a):
         raise RuntimeError("飞书 400: 1254607 Data not ready")
+    slept = []
+    monkeypatch.setattr(main_mod.time, "sleep", slept.append)
     monkeypatch.setattr(main_mod, "get_active_points_for_site", boom)
     assert main_mod._self_check(_inspector()) == NOT_READY_EXIT
+    assert slept == list(main_mod._SELF_CHECK_RETRY_WAITS)              # 等过几轮才放弃
+
+
+# ─── 飞书临时出错先等一会儿再试（10-10 观云海 11:52 自检撞上 1254607 中止一次）────────
+
+def _ready_except(monkeypatch, points=None, feishu=None):
+    slept = []
+    monkeypatch.setattr(main_mod.time, "sleep", slept.append)
+    monkeypatch.setattr(main_mod, "get_active_points_for_site", points or (lambda *a: [{"fields": {}}]))
+    monkeypatch.setattr(main_mod, "check_feishu", feishu or (lambda *a: []))
+    monkeypatch.setattr(main_mod, "check_model", lambda *a: "")
+    return slept
+
+
+def test_points_blip_retried_then_passes(monkeypatch) -> None:
+    calls = []
+
+    def flaky(*a):
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("飞书 400: 1254607 Data not ready")
+        return [{"fields": {}}]
+    slept = _ready_except(monkeypatch, points=flaky)
+    assert main_mod._self_check(_inspector()) == 0
+    assert slept == [10, 20]
+
+
+def test_table_read_blip_retried_then_passes(monkeypatch) -> None:
+    answers = [["读巡检记录表字段失败: 飞书 400: 1254607"], []]
+    slept = _ready_except(monkeypatch, feishu=lambda *a: answers.pop(0))
+    assert main_mod._self_check(_inspector()) == 0
+    assert slept == [10]
+
+
+def test_structural_problem_not_retried(monkeypatch) -> None:
+    """缺字段等也没用：不等，直接按没就绪"""
+    slept = _ready_except(monkeypatch, feishu=lambda *a: ["巡检记录表缺字段「恢复照片」"])
+    assert main_mod._self_check(_inspector()) == NOT_READY_EXIT
+    assert slept == []
+
+
+def test_retry_stays_within_budget(monkeypatch) -> None:
+    """每次拉点位耗 20 秒：重试到自检开始后 150 秒为止，远在更新器 300 秒超时之内"""
+    clock = [0.0]
+    monkeypatch.setattr(main_mod.time, "monotonic", lambda: clock[0])
+
+    def slow_fail(*a):
+        clock[0] += 20
+        raise RuntimeError("飞书 400: 1254607 Data not ready")
+    slept = _ready_except(monkeypatch, points=slow_fail)
+    monkeypatch.setattr(main_mod.time, "sleep", lambda s: (slept.append(s), clock.__setitem__(0, clock[0] + s)))
+    assert main_mod._self_check(_inspector()) == NOT_READY_EXIT
+    assert slept == [10, 20, 30] and clock[0] <= main_mod._SELF_CHECK_FEISHU_BUDGET_SEC
+
+
+@pytest.mark.parametrize(("problem", "want"), [
+    ("读巡检记录表字段失败: 1254607", True), ("读巡检规则表字段失败: x", True), ("读模型配置表失败: x", True),
+    ("巡检记录表缺字段「恢复照片」", False), ("模型配置表本地块（a / b）没有填「推送群」", False),
+])
+def test_is_transient(problem, want) -> None:
+    from src.readiness import is_transient
+    assert is_transient(problem) is want
 
 
 def test_self_check_zero_points_still_hard_fails(monkeypatch) -> None:

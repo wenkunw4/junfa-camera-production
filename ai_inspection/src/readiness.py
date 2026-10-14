@@ -37,6 +37,16 @@ RECORD_FIELDS = {
 }
 
 
+#: 读表失败（飞书临时出错，如 1254607 Data not ready）的提示都以它开头：等一会儿可能就好，自检会重试；
+#: 缺字段、缺选项、缺推送群这类结构问题等也没用，不重试
+READ_FAILED = "读"
+
+
+def is_transient(problem: str) -> bool:
+    """这条问题是不是飞书临时读不到（等一会儿可能就好）"""
+    return problem.startswith(READ_FAILED)
+
+
 def _fields(feishu: Any, table: str) -> dict[str, dict]:
     return {f.get("field_name", ""): f for f in feishu.list_fields(table)}
 
@@ -57,7 +67,7 @@ def check_feishu(feishu: Any, cfg: Any) -> list[str]:
     try:
         rec = _fields(feishu, tables.records)
     except Exception as e:  # noqa: BLE001
-        return [f"读巡检记录表字段失败: {e}"]
+        return [f"{READ_FAILED}巡检记录表字段失败: {e}"]
     for name, want in RECORD_FIELDS.items():
         _check_type(problems, "巡检记录表", rec, name, want)
     review = rec.get(FIELDS.F_REC_REVIEW) or {}
@@ -69,7 +79,7 @@ def check_feishu(feishu: Any, cfg: Any) -> list[str]:
         _check_type(problems, "巡检规则表", _fields(feishu, tables.rules),
                     FIELDS.F_RULES_FUNC_OWNER, T_PERSON)
     except Exception as e:  # noqa: BLE001
-        problems.append(f"读巡检规则表字段失败: {e}")
+        problems.append(f"{READ_FAILED}巡检规则表字段失败: {e}")
 
     if not tables.models:
         # 正常不会走到这里：--self-check 先单独挡掉了这种情况（远程改不好，要按硬失败处理）
@@ -84,7 +94,7 @@ def check_feishu(feishu: Any, cfg: Any) -> list[str]:
                 problems.append(
                     f"模型配置表本地块（{site} / {sub_plot or '无子地块'}）没有填「{FIELDS.F_MODEL_PUSH_GROUP}」")
     except Exception as e:  # noqa: BLE001
-        problems.append(f"读模型配置表失败: {e}")
+        problems.append(f"{READ_FAILED}模型配置表失败: {e}")
     return problems
 
 

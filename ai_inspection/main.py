@@ -52,7 +52,7 @@ from src.feishu_business import (
 )
 from src.feishu_constants import FIELDS
 from src.inspector import Inspector
-from src.readiness import NOT_READY_EXIT, check_feishu, check_model
+from src.readiness import NOT_READY_EXIT, check_feishu, check_model, is_transient
 from src.notifier import Notifier
 from src.rtsp_capture import RTSPCapture
 from src.utils import (
@@ -1382,6 +1382,13 @@ def main() -> int:
     return run_scheduler(inspector, notifier, cfg.schedule.interval_minutes)
 
 
+#: 自检碰上飞书临时出错（1254607 Data not ready 等）时的等待：35 个地块同时升级时更容易碰上，
+#: 每次「没就绪」都要再等下一个 30 分钟。飞书部分最多重试到自检开始后 150 秒，
+#: 加上大模型检查也在更新器给自检的 300 秒以内（超时同样按没就绪处理，不拉黑）
+_SELF_CHECK_RETRY_WAITS = (10, 20, 30, 30, 30)
+_SELF_CHECK_FEISHU_BUDGET_SEC = 150
+
+
 def _self_check(inspector: Inspector) -> int:
     """升级前置自检：配置能加载、飞书能连、点位能拉、报警事件化的表结构和大模型都就绪
 
@@ -1394,12 +1401,27 @@ def _self_check(inspector: Inspector) -> int:
     cfg = inspector._cfg
     site, sub_plot = cfg.plot_key()
     log.info("自检: v%s | 地块 (%s, %s)", __version__, site, sub_plot or "无子地块")
-    try:
-        points = get_active_points_for_site(inspector._feishu, site, sub_plot)
-    except Exception as e:
-        # 飞书临时出错（如 1254607 Data not ready）不是包坏了：按没就绪，不拉黑，下一轮再试
-        log.error("自检失败: 拉点位出错（多半是飞书暂时不可用，稍后自动再试）: %s", e)
-        return NOT_READY_EXIT
+    deadline = time.monotonic() + _SELF_CHECK_FEISHU_BUDGET_SEC
+    waits = iter(_SELF_CHECK_RETRY_WAITS)
+
+    def _wait_and_retry(what: str, err: Any) -> bool:
+        """飞书临时出错：还有时间就等一会儿、返回 True；没时间了返回 False"""
+        wait = next(waits, None)
+        if wait is None or time.monotonic() + wait > deadline:
+            return False
+        log.warning("自检: %s，%d 秒后再试（多个地块同时升级时飞书常临时出错）: %s", what, wait, err)
+        time.sleep(wait)
+        return True
+
+    while True:
+        try:
+            points = get_active_points_for_site(inspector._feishu, site, sub_plot)
+            break
+        except Exception as e:
+            if not _wait_and_retry("拉点位出错", e):
+                # 飞书临时出错（如 1254607 Data not ready）不是包坏了：按没就绪，不拉黑，下一轮再试
+                log.error("自检失败: 拉点位出错（多半是飞书暂时不可用，稍后自动再试）: %s", e)
+                return NOT_READY_EXIT
     if not points:
         # 0 个点位在严格匹配下是最常见的"配置对不上"表现，
         # 让升级停在这里，比升上去之后空转好。
@@ -1418,7 +1440,11 @@ def _self_check(inspector: Inspector) -> int:
         # 只能现场改 config.yaml，远程改表修不好 —— 按硬失败处理（拉黑），别每 30 分钟重下一次包
         log.error("自检失败: config.yaml 没有配置模型配置表（tables.models），取不到推送群和业务表")
         return 1
-    problems = check_feishu(inspector._feishu, cfg)
+    while True:
+        problems = check_feishu(inspector._feishu, cfg)
+        transient = [p for p in problems if is_transient(p)]
+        if not transient or not _wait_and_retry("读飞书表出错", "；".join(transient)):
+            break
     model_problem = check_model(cfg.ai_provider)
     if model_problem:
         problems.append(model_problem)
