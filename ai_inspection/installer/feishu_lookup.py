@@ -20,7 +20,9 @@ import urllib.request
 from dataclasses import dataclass
 
 _BASE = "https://open.feishu.cn/open-apis"
-_TIMEOUT = 10
+# 主 base 的 GET records（list）常要 12–30 秒还偶发 1254607（Data not ready），
+# POST records/search 稳定 3 秒左右。10 秒时现场报 "read operation timed out"。
+_TIMEOUT = 30
 
 # 「模型配置」表字段名（与 src/feishu_constants.py 的 F_MODEL_* 保持一致）
 F_PLOT = "标准地块"
@@ -75,6 +77,17 @@ class PlotConfig:
 def _get_json(url: str, token: str) -> dict:
     req = urllib.request.Request(
         url, headers={"Authorization": f"Bearer {token}"}, method="GET",
+    )
+    return _send(req)
+
+
+def _post_json(url: str, token: str, payload: dict) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Authorization": f"Bearer {token}",
+                 "Content-Type": "application/json; charset=utf-8"},
+        method="POST",
     )
     return _send(req)
 
@@ -193,14 +206,15 @@ def fetch_plots(
     # 2) 记录 → 每个 (标准地块, 子地块) 的配置状态
     #    v2.7: 键是二元组而不是地块名 —— 一个地块可能有多行
     #    （逸天峰2、3地块 拆成 2 地块 / 3 地块两行）。
+    #    用 search 不用 list：主 base 的 list 接口慢到超时（见 _TIMEOUT）。
     rows: dict[tuple[str, str], dict] = {}
     page_token = ""
     while True:
         url = (f"{_BASE}/bitable/v1/apps/{app_token}/tables/{table_id}"
-               f"/records?page_size=500")
+               f"/records/search?page_size=500")
         if page_token:
             url += f"&page_token={page_token}"
-        data = _get_json(url, token)
+        data = _post_json(url, token, {})
         for rec in data.get("items", []):
             f = rec.get("fields", {})
             name = _cell(f, F_PLOT)

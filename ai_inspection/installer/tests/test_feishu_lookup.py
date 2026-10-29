@@ -280,3 +280,27 @@ def test_plot_without_any_row_still_listed(
     plots = {p.name: p for p in fl.fetch_plots(*CRED, APP, TBL)}
     assert plots["还没建行的地块"].exists is False
     assert plots["还没建行的地块"].ready is False
+
+
+def test_records_read_via_search_post(monkeypatch: pytest.MonkeyPatch) -> None:
+    """主 base 的 GET list 慢到超时，记录必须走 POST records/search"""
+    methods: dict[str, str] = {}
+
+    def fake_urlopen(req: Any, timeout: int = 0) -> Any:
+        methods[req.full_url] = req.get_method()
+        if "tenant_access_token" in req.full_url:
+            body = _tok()
+        elif "/fields" in req.full_url:
+            body = _fields(["A"])
+        else:
+            body = _records([_full("A")])
+
+        class _Ctx:
+            def __enter__(self): return io.BytesIO(json.dumps(body).encode())
+            def __exit__(self, *a): return False
+        return _Ctx()
+
+    monkeypatch.setattr(fl.urllib.request, "urlopen", fake_urlopen)
+    fl.fetch_plots(*CRED, APP, TBL)
+    rec = [u for u in methods if "/records" in u]
+    assert rec and all("/records/search" in u and methods[u] == "POST" for u in rec)

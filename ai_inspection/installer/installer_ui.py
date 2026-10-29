@@ -195,7 +195,7 @@ class InstallerWindow(QMainWindow):
         self.show_secret.setChecked(False)
 
         self._refresh_next_btn()
-        # 窗口画完后再去拉地块列表：网络调用会阻塞 GUI 线程最多 8 秒，
+        # 窗口画完后再去拉地块列表：网络调用会阻塞 GUI 线程（正常 3 秒左右），
         # 放在构造函数里会让窗口迟迟不显示，像卡死。
         QTimer.singleShot(200, self._load_plots)
 
@@ -381,7 +381,7 @@ class InstallerWindow(QMainWindow):
     def _load_plots(self):
         """从飞书拉地块清单并填进下拉框
 
-        网络调用跑在 GUI 线程上，最长阻塞 8 秒。放后台线程能更顺滑，但
+        网络调用跑在 GUI 线程上，正常 3 秒左右（超时 30 秒）。放后台线程能更顺滑，但
         安装器是一次性交互、且引入 QThread 会显著增加不可测的复杂度，
         所以这里选择"阻塞 + 明确的加载提示"。
 
