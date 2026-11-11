@@ -1,0 +1,18 @@
+[Unit]
+Description=AI 巡检中台 接口
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ai-inspection/src
+EnvironmentFile=/opt/ai-inspection/env
+ExecStart=/opt/ai-inspection/.venv/bin/uvicorn app.api:app_factory --factory --host 0.0.0.0 --port 13121 --workers 2 --ssl-keyfile /data/ai400/ai_workorder/ssl/wyjf/chat.wy-jf.com.key --ssl-certfile /data/ai400/ai_workorder/ssl/wyjf/chat.wy-jf.com.pem
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai-inspection-api
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,148 @@
+"""配置：环境变量优先，其次 config.yaml，最后内置默认。密码和密钥只走环境变量。"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import List, Optional
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover
+    yaml = None
+
+ROOT = Path(__file__).resolve().parent.parent
+API_PREFIX = "/ai_inspection/v1"
+
+
+@dataclass
+class DBConfig:
+    host: str = ""
+    port: int = 3306
+    user: str = "aivideo"
+    password: str = ""
+    database: str = "aivideo"
+    charset: str = "utf8mb4"
+
+
+@dataclass
+class FeishuConfig:
+    app_id: str = ""
+    app_secret: str = ""
+    base_url: str = "https://open.feishu.cn/open-apis"
+    main_app_token: str = "U7BCbPxHeaA9ZLsnXU9cPVSanag"
+    table_points: str = "tblwHKS6ZNVRgtpo"
+    table_rules: str = "tblu5NVTkmgm8mE7"
+    table_models: str = "tblsq0qKGr9gh2Iu"
+    table_releases: str = "tblLoH8sXqiQCRsY"
+    table_roster: str = "tbljps5EtNkAqTnc"
+    qps: float = 4.0
+    max_retry: int = 4
+    timeout_sec: int = 30
+    ops_chat_id: str = ""      # 运维群，中台自身的告警发这里
+
+
+@dataclass
+class SyncConfig:
+    interval_sec: int = 120        # 多久看一次飞书有没有变化
+    full_refresh_sec: int = 900    # revision 没变也整表重读一次的间隔
+    page_size: int = 500
+    shrink_guard: float = 0.5      # 行数比上次少一半以上就拒绝发布
+
+
+@dataclass
+class ImageConfig:
+    root: str = "/data/ai_inspection_images"
+    quota_gb: float = 30.0
+    max_edge: int = 1280
+    jpeg_quality: int = 80
+    max_upload_mb: int = 15
+    keep_closed_days: int = 90
+    keep_misjudge_days: int = 180
+    soft_ratio: float = 0.80       # 图片用到限额的多少开始提前清
+    target_ratio: float = 0.70     # 清到多少为止
+    hard_ratio: float = 0.90       # 用到多少暂停收图
+    disk_soft_ratio: float = 0.80  # 整块盘
+    disk_hard_ratio: float = 0.85
+    protect_days: int = 7          # 最近关闭的事件，提前清理时不动
+    url_ttl_sec: int = 180 * 86400
+
+
+@dataclass
+class TianwenConfig:
+    base_url: str = "http://twhr.wy-jf.com:9998"
+    token: str = ""
+    class_name: str = "IncidentAccept_JF"
+    reporter: str = "AI视频巡检"
+    phone: str = "10000000001"
+    timeout_sec: int = 20
+    poll_sec: int = 300
+    daily_limit: int = 500
+    max_attempts: int = 5
+    first_image_wait_sec: int = 300
+    closed_states: List[str] = field(default_factory=lambda: ["已完成", "已关闭", "已结单", "已办结"])
+    void_states: List[str] = field(default_factory=lambda: ["已作废", "已撤销", "无效报事", "误报"])
+
+
+@dataclass
+class APIConfig:
+    host: str = "0.0.0.0"
+    port: int = 13121
+    public_base: str = "https://chat.wy-jf.com:13121"
+    admin_token: str = ""          # 运维接口令牌
+    data_key: str = ""             # 加密点位/模型配置的密钥（Fernet）
+    url_secret: str = ""           # 图片链接签名
+    closed_event_days: int = 3     # 配置包里带最近几天关闭的事件
+    heartbeat_offline_min: int = 15
+    release_writeback_min: int = 30
+    feishu_readback_sec: int = 300
+    log_keep_days: int = 30
+
+
+@dataclass
+class Config:
+    db: DBConfig = field(default_factory=DBConfig)
+    feishu: FeishuConfig = field(default_factory=FeishuConfig)
+    sync: SyncConfig = field(default_factory=SyncConfig)
+    image: ImageConfig = field(default_factory=ImageConfig)
+    tianwen: TianwenConfig = field(default_factory=TianwenConfig)
+    api: APIConfig = field(default_factory=APIConfig)
+
+
+def _apply(obj, data: Optional[dict]) -> None:
+    for k, v in (data or {}).items():
+        if not hasattr(obj, k):
+            continue
+        cur = getattr(obj, k)
+        setattr(obj, k, list(v) if isinstance(cur, list) else type(cur)(v))
+
+
+_ENV = (
+    ("AI_INSPECTION_DB_HOST", "db", "host"), ("AI_INSPECTION_DB_PORT", "db", "port"),
+    ("AI_INSPECTION_DB_USER", "db", "user"), ("AI_INSPECTION_DB_PASS", "db", "password"),
+    ("AI_INSPECTION_DB_NAME", "db", "database"),
+    ("FEISHU_APP_ID", "feishu", "app_id"), ("FEISHU_APP_SECRET", "feishu", "app_secret"),
+    ("AI_INSPECTION_OPS_CHAT_ID", "feishu", "ops_chat_id"),
+    ("AI_INSPECTION_IMAGE_ROOT", "image", "root"),
+    ("AI_INSPECTION_TW_TOKEN", "tianwen", "token"),
+    ("AI_INSPECTION_TW_BASE_URL", "tianwen", "base_url"),
+    ("AI_INSPECTION_ADMIN_TOKEN", "api", "admin_token"),
+    ("AI_INSPECTION_DATA_KEY", "api", "data_key"),
+    ("AI_INSPECTION_URL_SECRET", "api", "url_secret"),
+    ("AI_INSPECTION_PUBLIC_BASE", "api", "public_base"),
+)
+
+
+def load(path: "str | Path | None" = None) -> Config:
+    cfg = Config()
+    p = Path(path) if path else Path(os.environ.get("AI_INSPECTION_CONFIG", ROOT / "config.yaml"))
+    if p.exists() and yaml:
+        raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        for name in ("db", "feishu", "sync", "image", "tianwen", "api"):
+            _apply(getattr(cfg, name), raw.get(name))
+    for env, section, attr in _ENV:
+        val = os.environ.get(env)
+        if val:
+            obj = getattr(cfg, section)
+            setattr(obj, attr, type(getattr(obj, attr))(val))
+    return cfg

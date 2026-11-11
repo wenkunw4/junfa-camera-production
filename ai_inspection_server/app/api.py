@@ -1,0 +1,424 @@
+"""中台接口。现场程序只和这里打交道，不再直接调用飞书。
+
+  现场接口：每台机器一个令牌（Bearer），只拿得到本地块的数据。
+  运维接口：/admin 下，用运维令牌。
+  图片外链：/img 下，带签名和有效期，给天问和飞书卡片用。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+from typing import Any, List, Optional
+
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
+
+from . import clock, config as config_mod, configpkg, crypto, db, events, images, outbox, runtime, sync
+from .channels import tianwen
+from .config import API_PREFIX, Config
+
+log = logging.getLogger(__name__)
+
+POINT_ACTIVE, POINT_INACTIVE = "有效", "无效"
+
+
+# ── 请求体 ──
+
+class Heartbeat(BaseModel):
+    version: str = ""
+    config_version: str = ""
+    config_stale: bool = False
+    stats: dict = Field(default_factory=dict)
+    upgrade: Optional[dict] = None       # {record_id, result, err_log}
+
+
+class PointStatus(BaseModel):
+    record_id: str
+    status: str
+    err_log: str = ""
+    at: Optional[int] = None             # epoch 毫秒
+
+
+class PointStatusBatch(BaseModel):
+    items: List[PointStatus]
+
+
+class EventIn(BaseModel):
+    event_id: str
+    seq: int
+    action: str
+    at: Optional[int] = None
+    point_record_id: str = ""
+    point_name: str = ""
+    unit_name: str = ""
+    rule_code: str = ""
+    scene: str = ""
+    count: int = 0
+    ai_status: str = ""
+    ai_reason: str = ""
+    boxes: Optional[List[dict]] = None
+    duration_ms: int = 0
+
+
+class MachineIn(BaseModel):
+    machine_id: str
+    plot: str
+    sub_plot: str = ""
+
+
+class SitePatch(BaseModel):
+    plot: str
+    sub_plot: str = ""
+    channel: Optional[str] = None
+    mirror_feishu: Optional[bool] = None
+    is_enabled: Optional[bool] = None
+    tw_owner_id: Optional[str] = None
+    tw_room_id: Optional[str] = None
+    tw_cust_id: Optional[str] = None
+
+
+class RulePatch(BaseModel):
+    tw_type_value: Optional[str] = None
+    tw_type_path: Optional[str] = None
+    order_threshold: Optional[int] = None
+    sla_minutes: Optional[int] = None
+    tw_enabled: Optional[bool] = None
+
+
+def _dump(model: BaseModel, **kw) -> dict:
+    return model.model_dump(**kw) if hasattr(model, "model_dump") else model.dict(**kw)
+
+
+class CloseIn(BaseModel):
+    reason: str = "ops_closed"
+    misjudge: bool = False
+
+
+def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
+               store: Optional[images.Store] = None, connect=None) -> FastAPI:
+    cfg = cfg or config_mod.load()
+    if not cfg.api.admin_token:
+        raise RuntimeError("未配置 AI_INSPECTION_ADMIN_TOKEN，拒绝启动")
+    ctx = ctx or runtime.build(cfg, with_feishu=False, with_tianwen=True)
+    store = store or images.make_store(cfg)
+    connect = connect or (lambda: db.session(cfg.db, autocommit=True))
+    app = FastAPI(title="AI 巡检中台", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(GZipMiddleware, minimum_size=2000)     # 配置包一两百 KB，压一下
+
+    def get_conn():
+        with connect() as conn:
+            yield conn
+
+    def machine_of(conn=Depends(get_conn), authorization: str = Header(default="")) -> dict:
+        token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+        m = db.one(conn, "SELECT * FROM ai_inspection_machine WHERE token_hash=%s",
+                   (crypto.token_hash(token),)) if token else None
+        if m is None or not m["is_enabled"] or m["revoked_at"] is not None:
+            raise HTTPException(401, "令牌无效或已吊销")
+        now = clock.now()
+        if m["last_seen_at"] is None or (now - m["last_seen_at"]).total_seconds() >= 60:
+            db.update(conn, "ai_inspection_machine", {"last_seen_at": now}, "id=%s", (m["id"],))
+        return m
+
+    def admin(authorization: str = Header(default="")) -> None:
+        token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+        if not token or not crypto.same(token, cfg.api.admin_token):
+            raise HTTPException(401, "运维令牌无效")
+
+    @app.exception_handler(events.Rejected)
+    async def _rejected(_: Request, e: events.Rejected):
+        return JSONResponse({"code": e.code, "message": e.message}, status_code=e.status)
+
+    site = APIRouter(prefix=API_PREFIX)
+
+    @site.get("/healthz")
+    def healthz(conn=Depends(get_conn)):
+        db.scalar(conn, "SELECT 1")
+        return {"ok": True, "time": clock.to_ms(clock.now())}
+
+    # ── 配置 ──
+    @site.get("/config")
+    def get_config(version: str = "", m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        current, package = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
+        if version and version == current:
+            return {"changed": False, "version": current, "server_time": clock.to_ms(clock.now())}
+        return {"changed": True, "version": current, "server_time": clock.to_ms(clock.now()), "config": package}
+
+    # ── 心跳 ──
+    @site.post("/heartbeat")
+    def heartbeat(body: Heartbeat, m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        now = clock.now()
+        values: dict = {"last_heartbeat_at": now, "offline_alerted": 0, "config_stale": 1 if body.config_stale else 0,
+                        "config_version": body.config_version[:32],
+                        "stats_json": json.dumps(body.stats, ensure_ascii=False)[:20000]}
+        if body.version:
+            values["cur_version"] = body.version[:32]
+        if body.upgrade and body.upgrade.get("result"):
+            values.update({"upgrade_record_id": str(body.upgrade.get("record_id") or "")[:64],
+                           "upgrade_result": str(body.upgrade["result"])[:500],
+                           "upgrade_err": str(body.upgrade.get("err_log") or "")[:500], "upgrade_pending": 1})
+        db.update(conn, "ai_inspection_machine", values, "id=%s", (m["id"],))
+        current, _ = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
+        return {"ok": True, "config_version": current, "server_time": clock.to_ms(now)}
+
+    # ── 点位取图状态 ──
+    @site.post("/points/status")
+    def points_status(body: PointStatusBatch, m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        changed, ignored = 0, 0
+        for item in body.items[:2000]:
+            if item.status not in (POINT_ACTIVE, POINT_INACTIVE) or not item.record_id.isascii():
+                ignored += 1
+                continue
+            p = db.one(conn, "SELECT id, status, fs_status, status_changed_at FROM ai_inspection_point "
+                             "WHERE record_id=%s AND plot=%s AND sub_plot=%s AND is_deleted=0",
+                       (item.record_id, m["plot"], m["sub_plot"]))
+            if p is None:
+                ignored += 1                 # 不是本地块的点位，或者点位已经删了
+                continue
+            at = events.event_time(item.at, clock.now())
+            values: dict = {"last_ok_at" if item.status == POINT_ACTIVE else "last_fail_at": at}
+            current = p["status"] or POINT_ACTIVE      # 飞书里空着的状态按「有效」算
+            if item.status != current:
+                values.update({"status": item.status, "status_changed_at": at,
+                               "writeback_pending": 1 if item.status != (p["fs_status"] or POINT_ACTIVE) else 0})
+                if item.status == POINT_INACTIVE:
+                    values["err_log"] = item.err_log[:500]
+                changed += 1
+            elif p["status_changed_at"] is None:
+                values["status_changed_at"] = at       # 从此这个点位的状态以现场上报为准
+            db.update(conn, "ai_inspection_point", values, "id=%s", (p["id"],))
+        return {"ok": True, "changed": changed, "ignored": ignored}
+
+    # ── 事件 ──
+    @site.post("/events")
+    def post_event(body: EventIn, m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        site_row = configpkg.ensure_site(conn, m["plot"], m["sub_plot"])
+        return events.ingest(conn, ctx, store, m, site_row, _dump(body))
+
+    @site.get("/events/open")
+    def open_events(m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        return {"events": events.open_events(conn, m["plot"], m["sub_plot"])}
+
+    def _own_event(conn, m: dict, event_id: str) -> dict:
+        ev = events.get(conn, event_id.lower())
+        if ev is None:
+            raise events.Rejected(409, "unknown_event", "中台没有这个事件，请先上报新建")
+        if not events.owned(ev, m):
+            raise events.Rejected(403, "not_your_event", "这个事件不属于本机所在地块")
+        return ev
+
+    def _save_image(event_id: str, kind: str, raw: bytes, taken_at: Optional[int], boxes: str, m: dict) -> dict:
+        with connect() as conn:
+            ev = _own_event(conn, m, event_id)
+            try:
+                parsed = events.clean_boxes(json.loads(boxes)) if boxes else None
+            except ValueError:
+                raise events.Rejected(422, "bad_boxes", "boxes 不是合法 JSON")
+            try:
+                row = store.save(conn, ev, kind, raw, boxes=parsed,
+                                 taken_at=events.event_time(taken_at, clock.now()))
+            except images.StorageFull as e:
+                raise events.Rejected(507, "storage_full", "%s，请稍后重传" % e)
+            except images.BadImage as e:
+                raise events.Rejected(422, "bad_image", str(e))
+            site_row = configpkg.site_row(conn, ev["plot"], ev["sub_plot"]) or {}
+            if not row["duplicate"] and (ev["channel"] == "feishu" or site_row.get("mirror_feishu")):
+                outbox.enqueue(conn, "fs_sync", "fs_sync:%s:img:%s:%s" % (ev["event_id"], kind, row["sha256"][:12]),
+                               {"seq": 0, "force": True}, event_id=ev["event_id"], delay_sec=5)
+            return {"ok": True, "duplicate": row["duplicate"], "size": row["size_bytes"],
+                    "width": row["width"], "height": row["height"]}
+
+    @site.put("/events/{event_id}/images/{kind}")
+    async def put_image(event_id: str, kind: str, request: Request, taken_at: Optional[int] = None,
+                        boxes: str = "", m: dict = Depends(machine_of)):
+        limit = cfg.image.max_upload_mb * 1024 * 1024
+        if int(request.headers.get("content-length") or 0) > limit:
+            raise events.Rejected(413, "too_large", "图片超过 %dMB" % cfg.image.max_upload_mb)
+        raw = await request.body()
+        return await run_in_threadpool(_save_image, event_id, kind, raw, taken_at, boxes, m)
+
+    @site.get("/events/{event_id}/images/{kind}")
+    def get_image(event_id: str, kind: str, marked: int = 0, m: dict = Depends(machine_of),
+                  conn=Depends(get_conn)):
+        _own_event(conn, m, event_id)
+        row = store.get_row(conn, event_id.lower(), kind)
+        if row is None:
+            raise HTTPException(404, "没有这张图")
+        return Response(store.read(row, marked=bool(marked)), media_type="image/jpeg")
+
+    # ── 图片外链（签名 + 有效期）──
+    @site.get("/img/{event_id}/{name}")
+    def public_image(event_id: str, name: str, m: int = Query(1), exp: int = Query(0), sig: str = Query(""),
+                     conn=Depends(get_conn)):
+        kind = name[:-4] if name.endswith(".jpg") else name
+        event_id = event_id.lower()
+        if not store.verify(event_id, kind, m, exp, sig):
+            raise HTTPException(403, "链接无效或已过期")
+        row = store.get_row(conn, event_id, kind)
+        if row is None:
+            raise HTTPException(404, "图片已过保留期")
+        try:
+            data = store.read(row, marked=bool(m))
+        except FileNotFoundError:
+            raise HTTPException(404, "图片已过保留期")
+        return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=3600"})
+
+    # ── 运维接口 ──
+    ops = APIRouter(prefix=API_PREFIX + "/admin", dependencies=[Depends(admin)])
+
+    @ops.post("/machines")
+    def create_machine(body: MachineIn, conn=Depends(get_conn)):
+        token = register_machine(conn, body.machine_id, body.plot, body.sub_plot)
+        return {"machine_id": body.machine_id, "token": token, "note": "令牌只显示这一次"}
+
+    @ops.post("/machines/{machine_id}/revoke")
+    def revoke_machine(machine_id: str, conn=Depends(get_conn)):
+        n = db.update(conn, "ai_inspection_machine", {"is_enabled": 0, "revoked_at": clock.now()},
+                      "machine_id=%s", (machine_id,))
+        if not n:
+            raise HTTPException(404, "没有这台机器")
+        return {"ok": True}
+
+    @ops.get("/machines")
+    def list_machines(conn=Depends(get_conn)):
+        return {"machines": db.query(
+            conn, "SELECT machine_id, plot, sub_plot, is_enabled, cur_version, config_version, config_stale, "
+                  "last_heartbeat_at, last_seen_at, upgrade_result, upgrade_err, revoked_at "
+                  "FROM ai_inspection_machine ORDER BY plot, sub_plot")}
+
+    @ops.get("/sites")
+    def list_sites(conn=Depends(get_conn)):
+        return {"sites": db.query(
+            conn, "SELECT plot, sub_plot, channel, mirror_feishu, is_enabled, biz_app_token, biz_table_id, "
+                  "tw_owner_id, tw_room_id, tw_cust_id, config_gen FROM ai_inspection_site ORDER BY plot, sub_plot")}
+
+    @ops.patch("/sites")
+    def patch_site(body: SitePatch, conn=Depends(get_conn)):
+        row = configpkg.site_row(conn, body.plot, body.sub_plot)
+        if row is None:
+            raise HTTPException(404, "没有这个地块")
+        values = {k: v for k, v in _dump(body, exclude={"plot", "sub_plot"}).items() if v is not None}
+        if "channel" in values and values["channel"] not in ("feishu", "tianwen", "none"):
+            raise HTTPException(422, "channel 只能是 feishu / tianwen / none")
+        for k in ("mirror_feishu", "is_enabled"):
+            if k in values:
+                values[k] = 1 if values[k] else 0
+        if values:
+            values["updated_at"] = clock.now()
+            db.update(conn, "ai_inspection_site", values, "id=%s", (row["id"],))
+            sync.bump_site(conn, body.plot, body.sub_plot)
+        requeued = tianwen.requeue_pending_config(conn, plot=body.plot)
+        return {"ok": True, "requeued": requeued}
+
+    @ops.get("/rules")
+    def list_rules(conn=Depends(get_conn)):
+        return {"rules": db.query(
+            conn, "SELECT rule_code, scene, fs_status, tw_type_value, tw_type_path, order_threshold, sla_minutes, "
+                  "tw_enabled FROM ai_inspection_rule WHERE is_deleted=0 ORDER BY rule_code")}
+
+    @ops.patch("/rules/{rule_code}")
+    def patch_rule(rule_code: str, body: RulePatch, conn=Depends(get_conn)):
+        values = {k: v for k, v in _dump(body).items() if v is not None}
+        if "tw_enabled" in values:
+            values["tw_enabled"] = 1 if values["tw_enabled"] else 0
+        if not values or not db.update(conn, "ai_inspection_rule", values,
+                                       "rule_code=%s AND is_deleted=0", (rule_code,)):
+            if not db.one(conn, "SELECT id FROM ai_inspection_rule WHERE rule_code=%s AND is_deleted=0", (rule_code,)):
+                raise HTTPException(404, "没有这条规则")
+        return {"ok": True, "requeued": tianwen.requeue_pending_config(conn, rule_code=rule_code)}
+
+    @ops.get("/events")
+    def list_events(status: str = "", plot: str = "", limit: int = 200, conn=Depends(get_conn)):
+        sql, args = "SELECT * FROM ai_inspection_event WHERE 1=1", []
+        if status:
+            sql += " AND status=%s"
+            args.append(status)
+        if plot:
+            sql += " AND plot=%s"
+            args.append(plot)
+        sql += " ORDER BY id DESC LIMIT %s"
+        args.append(max(1, min(int(limit), 1000)))
+        return {"events": db.query(conn, sql, args)}
+
+    @ops.post("/events/{event_id}/close")
+    def close_event(event_id: str, body: CloseIn, conn=Depends(get_conn)):
+        ev = events.get(conn, event_id.lower())
+        if ev is None:
+            raise HTTPException(404, "没有这个事件")
+        return {"ok": True, "closed": events.close(conn, store, ev, body.reason or "ops_closed", body.misjudge)}
+
+    @ops.get("/orders")
+    def list_orders(state: str = "", limit: int = 200, conn=Depends(get_conn)):
+        sql = ("SELECT o.*, e.plot, e.sub_plot, e.point_name, e.rule_name, e.alarm_count, e.first_alarm_at "
+               "FROM ai_inspection_order o JOIN ai_inspection_event e ON e.event_id=o.event_id WHERE 1=1")
+        args: list = []
+        if state:
+            sql += " AND o.state=%s"
+            args.append(state)
+        sql += " ORDER BY o.id DESC LIMIT %s"
+        args.append(max(1, min(int(limit), 1000)))
+        return {"orders": db.query(conn, sql, args)}
+
+    @ops.post("/outbox/requeue-dead")
+    def requeue_dead(conn=Depends(get_conn)):
+        return {"ok": True, "requeued": outbox.requeue_dead(conn)}
+
+    @ops.get("/tianwen/types")
+    def tianwen_types():
+        return {"types": ctx.tianwen.type_tree()}
+
+    @ops.get("/overview")
+    def overview(conn=Depends(get_conn)):
+        now = clock.now()
+        cutoff = now - dt.timedelta(minutes=cfg.api.heartbeat_offline_min)
+        machines = db.one(conn, "SELECT COUNT(*) AS total, "
+                                "SUM(CASE WHEN last_heartbeat_at>=%s THEN 1 ELSE 0 END) AS online, "
+                                "SUM(CASE WHEN config_stale=1 THEN 1 ELSE 0 END) AS config_stale "
+                                "FROM ai_inspection_machine WHERE is_enabled=1", (cutoff,))
+        hour = now - dt.timedelta(hours=1)
+        calls = db.query(conn, "SELECT target, COUNT(*) AS calls, SUM(CASE WHEN code='0' THEN 0 ELSE 1 END) AS failed, "
+                               "MAX(cost_ms) AS max_ms FROM ai_inspection_call_log WHERE created_at>=%s "
+                               "GROUP BY target", (hour,))
+        used = store.used_bytes(conn)
+        accepting, why = store.accepting(conn)
+        return {
+            "time": now, "machines": machines,
+            "sync": db.query(conn, "SELECT table_key, row_count, last_ok_at, last_err, consecutive_err "
+                                   "FROM ai_inspection_sync_state ORDER BY table_key"),
+            "outbox": outbox.backlog(conn), "calls_last_hour": calls,
+            "events_open": db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_event WHERE status='open'"),
+            "points_inactive": db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_point WHERE is_deleted=0 "
+                                               "AND status='无效'"),
+            "orders": db.query(conn, "SELECT state, COUNT(*) AS n FROM ai_inspection_order WHERE is_closed=0 "
+                                     "GROUP BY state"),
+            "images": {"used_gb": round(used / images.GB, 2), "quota_gb": cfg.image.quota_gb,
+                       "disk_ratio": round(store.disk_ratio(), 3), "accepting": accepting, "reason": why},
+        }
+
+    app.include_router(site)
+    app.include_router(ops)
+    return app
+
+
+def register_machine(conn, machine_id: str, plot: str, sub_plot: str = "") -> str:
+    """登记一台机器，返回令牌原文（只有这一次能看到）。机器已存在则换发新令牌。"""
+    machine_id, plot, sub_plot = machine_id.strip(), plot.strip(), sub_plot.strip()
+    if not machine_id or not plot or max(len(machine_id), len(plot), len(sub_plot)) > 64:
+        raise HTTPException(422, "machine_id 和 plot 必填，且都不能超过 64 个字")
+    token = crypto.new_token()
+    now = clock.now()
+    configpkg.ensure_site(conn, plot, sub_plot)
+    values = {"plot": plot, "sub_plot": sub_plot, "token_hash": crypto.token_hash(token),
+              "is_enabled": 1, "revoked_at": None}
+    if not db.update(conn, "ai_inspection_machine", values, "machine_id=%s", (machine_id,)):
+        db.insert(conn, "ai_inspection_machine", dict(values, machine_id=machine_id, created_at=now))
+    return token
+
+
+def app_factory() -> FastAPI:  # pragma: no cover - uvicorn --factory 入口
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    return create_app()

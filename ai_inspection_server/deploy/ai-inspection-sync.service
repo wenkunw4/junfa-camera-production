@@ -1,0 +1,18 @@
+[Unit]
+Description=AI 巡检中台 飞书配置同步
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ai-inspection/src
+EnvironmentFile=/opt/ai-inspection/env
+ExecStart=/opt/ai-inspection/.venv/bin/python -m app.sync
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai-inspection-sync
+
+[Install]
+WantedBy=multi-user.target

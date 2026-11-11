@@ -1,0 +1,113 @@
+"""按地块打配置包。现场每 60 秒带着本地版本号来问一次，没变就不返回内容。
+
+版本号 = 地块配置代数 + 内容指纹。同步进程改了数据、事件被中台关闭，都会把代数加一。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import threading
+from typing import Dict, Optional, Tuple
+
+from . import cells, clock, db
+from .runtime import Ctx
+
+RECORD_TYPE_SCREENSHOT = "截图"
+RULE_INACTIVE = "无效"
+
+_cache: Dict[Tuple[str, str], Tuple[int, str, dict]] = {}
+_lock = threading.Lock()
+
+
+def site_row(conn, plot: str, sub_plot: str) -> Optional[dict]:
+    return db.one(conn, "SELECT * FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s", (plot, sub_plot))
+
+
+def ensure_site(conn, plot: str, sub_plot: str) -> dict:
+    row = site_row(conn, plot, sub_plot)
+    if row is None:
+        now = clock.now()
+        db.insert(conn, "ai_inspection_site", {"plot": plot, "sub_plot": sub_plot,
+                                               "created_at": now, "updated_at": now}, ignore=True)
+        row = site_row(conn, plot, sub_plot)
+    return row
+
+
+def _config_row(conn, ctx: Ctx, key: str, plot: str, sub_plot: Optional[str]) -> Optional[dict]:
+    if sub_plot is None:
+        row = db.one(conn, "SELECT record_id, fields_enc FROM ai_inspection_config_row WHERE table_key=%s "
+                           "AND plot=%s AND is_deleted=0 ORDER BY id LIMIT 1", (key, plot))
+    else:
+        row = db.one(conn, "SELECT record_id, fields_enc FROM ai_inspection_config_row WHERE table_key=%s "
+                           "AND plot=%s AND sub_plot=%s AND is_deleted=0 ORDER BY id LIMIT 1",
+                     (key, plot, sub_plot))
+    if row is None:
+        return None
+    return {"record_id": row["record_id"], "fields": ctx.vault.open(row["fields_enc"])}
+
+
+def roster_fields(conn, ctx: Ctx, plot: str) -> dict:
+    row = _config_row(conn, ctx, "roster", plot, None)
+    return row["fields"] if row else {}
+
+
+def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
+    plot, sub = site["plot"], site["sub_plot"]
+    points, codes = [], set()
+    for r in db.query(conn, "SELECT record_id, name, auto_no, rule_code, scene, record_type, fields_enc, status "
+                            "FROM ai_inspection_point "
+                            "WHERE plot=%s AND sub_plot=%s AND is_deleted=0 ORDER BY id", (plot, sub)):
+        if r["record_type"] and r["record_type"] != RECORD_TYPE_SCREENSHOT:
+            continue
+        fields = ctx.vault.open(r["fields_enc"])
+        # search 接口里公式、查找引用是 {"type":..,"value":[..]} 的形态，和现场以前读到的不一样。
+        # 常用的几项在这里抹平成字符串，现场不必关心飞书的单元格长什么样。
+        points.append({"record_id": r["record_id"], "name": r["name"], "auto_no": r["auto_no"],
+                       "rule_code": r["rule_code"], "scene": r["scene"], "link": cells.field(fields, "link"),
+                       "fields": fields, "status": r["status"]})
+        if r["rule_code"]:
+            codes.add(r["rule_code"])
+    rules = {}
+    if codes:
+        for r in db.query(conn, "SELECT record_id, rule_code, fs_status, fields_json FROM ai_inspection_rule "
+                                "WHERE is_deleted=0 AND rule_code IN (%s) ORDER BY id" % db.placeholders(len(codes)),
+                          sorted(codes)):
+            if r["fs_status"] == RULE_INACTIVE or r["rule_code"] in rules:
+                continue
+            rules[r["rule_code"]] = {"record_id": r["record_id"], "fields": json.loads(r["fields_json"])}
+    model = _config_row(conn, ctx, "models", plot, sub)
+    release = _config_row(conn, ctx, "releases", plot, sub)
+    since = clock.now() - dt.timedelta(days=ctx.cfg.api.closed_event_days)
+    closed = [{"event_id": r["event_id"], "reason": r["close_reason"], "closed_at": clock.to_ms(r["closed_at"])}
+              for r in db.query(conn, "SELECT event_id, close_reason, closed_at FROM ai_inspection_event "
+                                      "WHERE plot=%s AND sub_plot=%s AND status='closed' AND closed_at>=%s "
+                                      "AND close_reason<>'ai_recovered' ORDER BY closed_at", (plot, sub, since))]
+    content = {
+        "plot": plot, "sub_plot": sub, "channel": site["channel"], "enabled": bool(site["is_enabled"]),
+        "points": [{k: v for k, v in p.items() if k != "status"} for p in points],
+        "rules": rules, "model": model, "release": release,
+        "roster": roster_fields(conn, ctx, plot),
+        "push_group": cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else [],
+    }
+    version = "%d-%s" % (site["config_gen"], ctx.vault.digest(content)[:10])
+    package = dict(content, points=points, closed_events=closed, version=version)
+    return version, package
+
+
+def get(conn, ctx: Ctx, plot: str, sub_plot: str) -> Tuple[str, dict]:
+    """取本地块配置包，按配置代数缓存。"""
+    site = ensure_site(conn, plot, sub_plot)
+    key = (plot, sub_plot)
+    with _lock:
+        hit = _cache.get(key)
+    if hit and hit[0] == site["config_gen"]:
+        return hit[1], hit[2]
+    version, package = build(conn, ctx, site)
+    with _lock:
+        _cache[key] = (site["config_gen"], version, package)
+    return version, package
+
+
+def clear_cache() -> None:
+    with _lock:
+        _cache.clear()

@@ -1,0 +1,31 @@
+# 密码、密钥、令牌一律走环境变量（见 deploy/env.example），不要写在这里。
+db:
+  host: ""              # AI_INSPECTION_DB_HOST
+  port: 3306
+  user: aivideo
+  database: aivideo
+
+feishu:
+  qps: 4.0
+  ops_chat_id: ""       # 运维群 chat_id，中台自身的告警发这里（AI_INSPECTION_OPS_CHAT_ID）
+
+sync:
+  interval_sec: 120     # 多久看一次飞书有没有变化（1 次调用）
+  full_refresh_sec: 900 # 没变化也整表重读一次的间隔
+
+image:
+  root: /data/ai_inspection_images
+  quota_gb: 30          # 硬上限。服务器只有一块盘，还跑着模型网关
+  keep_closed_days: 90
+  keep_misjudge_days: 180
+
+tianwen:
+  base_url: http://twhr.wy-jf.com:9998
+  reporter: AI视频巡检     # 待和天问账号逐字核对
+  phone: "10000000001"   # 虚拟号，所有地块统一
+  closed_states: [已完成, 已关闭, 已结单, 已办结]   # 待天问方确认状态枚举
+  void_states: [已作废, 已撤销, 无效报事, 误报]
+
+api:
+  port: 13121
+  public_base: https://chat.wy-jf.com:13121
