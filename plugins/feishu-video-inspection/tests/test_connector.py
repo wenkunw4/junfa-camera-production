@@ -503,6 +503,15 @@ class ToolCatalogTests(unittest.TestCase):
                 self.assertIn("annotations", tool)
                 self.assertTrue(tool["description"].strip())
 
+    def test_create_table_rejects_bad_field_definitions(self) -> None:
+        client = FeishuClient(Settings("cli-test", "s", default_app_token="app-test"))
+        with self.assertRaisesRegex(ConfigurationError, "field_name"):
+            client.create_table("t", [{"type": 1}])
+        with self.assertRaisesRegex(ConfigurationError, "type"):
+            client.create_table("t", [{"field_name": "a"}])
+        with self.assertRaisesRegex(ConfigurationError, "fields"):
+            client.create_table("t", [])
+
     def test_no_delete_tool_is_exposed(self) -> None:
         self.assertFalse([tool for tool in TOOLS if "delete" in tool["name"]])
 
@@ -513,6 +522,7 @@ class ToolCatalogTests(unittest.TestCase):
             "batch_create_inspection_records",
             "batch_update_inspection_records",
             "upload_inspection_attachment",
+            "create_inspection_table",
         }
         for tool in TOOLS:
             expected = tool["name"] not in writers

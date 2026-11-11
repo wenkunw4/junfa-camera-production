@@ -346,6 +346,47 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": CREATE_ANNOTATIONS,
     },
     {
+        "name": "create_inspection_table",
+        "title": "新建数据表",
+        "description": (
+            "在指定多维表格中新建一张数据表并一次性建好字段。"
+            "字段 type：1=文本 2=数字 3=单选 4=多选 5=日期 11=人员 17=附件。"
+            "单选/多选可在 property.options 里给出初始选项。"
+        ),
+        "inputSchema": _object_schema(
+            {
+                "app_token": TARGET_PROPERTIES["app_token"],
+                "name": {"type": "string", "minLength": 1, "description": "数据表名称。"},
+                "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 200,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "field_name": {"type": "string", "minLength": 1},
+                            "type": {"type": "integer"},
+                            "property": {"type": "object", "additionalProperties": True},
+                        },
+                        "required": ["field_name", "type"],
+                        "additionalProperties": True,
+                    },
+                },
+            },
+            ["name", "fields"],
+        ),
+        "outputSchema": _object_schema(
+            {"table_id": {"type": "string"}, "field_count": {"type": "integer"}},
+            ["table_id", "field_count"],
+        ),
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": True,
+        },
+    },
+    {
         "name": "create_inspection_record",
         "title": "新增巡检记录",
         "description": (
@@ -464,6 +505,7 @@ class MCPServer:
             "search_inspection_records": self._search_records,
             "get_inspection_record": self._get_record,
             "upload_inspection_attachment": self._upload_attachment,
+            "create_inspection_table": self._create_table,
             "create_inspection_record": self._create_record,
             "update_inspection_record": self._update_record,
             "batch_create_inspection_records": self._batch_create_records,
@@ -587,6 +629,11 @@ class MCPServer:
             app_token=args.get("app_token"),
             parent_type=args.get("parent_type", "bitable_file"),
             file_name=args.get("file_name"),
+        )
+
+    def _create_table(self, args: dict[str, Any]) -> dict[str, Any]:
+        return self.client.create_table(
+            args["name"], args["fields"], app_token=args.get("app_token")
         )
 
     def _create_record(self, args: dict[str, Any]) -> dict[str, Any]:

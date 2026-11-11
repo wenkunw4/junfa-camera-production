@@ -294,6 +294,31 @@ class FeishuClient:
             query={"user_id_type": self.settings.resolve_user_id_type(user_id_type)},
         )
 
+    def create_table(
+        self,
+        name: str,
+        fields: list,
+        *,
+        app_token: str | None = None,
+    ) -> dict[str, Any]:
+        """新建数据表并一次性建好字段。返回 {table_id, field_count}。"""
+        app = self.settings.resolve_app_token(app_token)
+        name = _required_text(name, "name")
+        if not isinstance(fields, list) or not fields:
+            raise ConfigurationError("fields 必须是至少含一个字段定义的数组。")
+        for item in fields:
+            if not isinstance(item, dict) or not str(item.get("field_name", "")).strip():
+                raise ConfigurationError("每个字段定义都需要非空 field_name。")
+            if not isinstance(item.get("type"), int):
+                raise ConfigurationError(
+                    f"字段 {item.get('field_name')!r} 缺少整数 type（1=文本 2=数字 3=单选 4=多选 11=人员）。"
+                )
+        path = f"/bitable/v1/apps/{_segment(app)}/tables"
+        data = self._request(
+            "POST", path, body={"table": {"name": name, "fields": fields}}
+        )
+        return {"table_id": data.get("table_id", ""), "field_count": len(fields)}
+
     def get_record(
         self,
         record_id: str,
