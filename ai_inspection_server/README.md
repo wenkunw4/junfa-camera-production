@@ -42,38 +42,44 @@ tests/              离线测试（SQLite + 假飞书 + 假天问）
 
 ## 部署
 
-以下步骤**还没有执行过**。服务器：47.109.95.204，Python 用看板同款 3.11。
+2026-11-11 已部署到 47.109.95.204，三个服务都在运行，外网 `https://chat.wy-jf.com:13121` 可以访问。
+
+服务器上的目录（和看板 `/opt/ai-dashboard` 同样的摆法）：
+
+```
+/opt/ai-inspection/
+  releases/<提交号>/   每次发布一个目录
+  src -> releases/<提交号>
+  .venv/               Python 3.11（/opt/uv-python 下那个）
+  env                  环境变量，权限 600
+  run.sh               运维命令入口
+/data/ai_inspection_images/   图片
+```
+
+发新版本：
 
 ```bash
-# 1. 代码和虚拟环境
-mkdir -p /opt/ai-inspection && cd /opt/ai-inspection
-#   把 ai_inspection_server/ 放到 /opt/ai-inspection/src
-python3.11 -m venv .venv && .venv/bin/pip install -r src/requirements.txt
-
-# 2. 环境变量（权限 600）
-cp src/deploy/env.example env && chmod 600 env
-cd src && ../.venv/bin/python -m app.manage gen-keys     # 生成三个密钥，填进 env
-#   其余几项：数据库地址和密码、飞书应用凭证、运维群 chat_id、天问 Token
-
-# 3. 图片目录
-mkdir -p /data/ai_inspection_images
-
-# 4. 建表（2026-11-10 已执行过，重复执行会自动跳过）
-set -a; . ../env; set +a
-../.venv/bin/python -m app.manage migrate
-
-# 5. 先手动同步一次，看结果
-../.venv/bin/python -m app.manage sync-once
-../.venv/bin/python -m app.manage overview
-
-# 6. 起服务
-cp deploy/ai-inspection-*.service /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now ai-inspection-sync ai-inspection-worker ai-inspection-api
-
-# 7. 阿里云安全组放通 13121；然后验证
+# 本机
+git archive --format=tar.gz -o hub.tgz <提交号> ai_inspection_server && scp hub.tgz root@47.109.95.204:/tmp/
+# 服务器
+B=/opt/ai-inspection; mkdir -p $B/releases/<提交号>
+tar -xzf /tmp/hub.tgz -C $B/releases/<提交号> --strip-components=1
+cp $B/src/config.yaml $B/releases/<提交号>/config.yaml
+$B/.venv/bin/pip install --only-binary=:all: -r $B/releases/<提交号>/requirements.txt
+ln -sfn $B/releases/<提交号> $B/src
+$B/run.sh migrate
+systemctl restart ai-inspection-sync ai-inspection-worker ai-inspection-api
 curl https://chat.wy-jf.com:13121/ai_inspection/v1/healthz
 ```
+
+部署时踩到的几处：
+
+- 装依赖要加 `--only-binary=:all:`。服务器是 CentOS 7，不加的话 Pillow 会从源码编译，系统自带的编译器太老，编不过。
+- `env` 是给 systemd 读的格式：值不加引号，也不要用 shell 的 `source` 去读它（密码里有特殊字符会被 shell 改掉）。
+  手动执行运维命令一律用 `/opt/ai-inspection/run.sh <命令>`，它按 systemd 的方式读 `env`。
+- `src` 是软链接，`cd src` 之后的 `..` 指向 `releases/`，不是 `/opt/ai-inspection`。命令里用绝对路径。
+- `env` 里 `AI_INSPECTION_OPS_CHAT_ID`（运维群）和 `AI_INSPECTION_TW_TOKEN`（天问 Token）还是空的：
+  中台自身的告警现在发不出去，天问渠道不会工作。
 
 证书：接口服务直接读 `/data/ai400/ai_workorder/ssl/wyjf/` 下现成的 `chat.wy-jf.com` 证书（到 2027-01-30）。
 手工换证书后要 `systemctl restart ai-inspection-api`。
@@ -81,12 +87,13 @@ curl https://chat.wy-jf.com:13121/ai_inspection/v1/healthz
 ## 运维命令
 
 ```bash
-python -m app.manage add-machine gyh-01 观云海云中苑 观云海云中苑   # 登记机器，打印令牌（只显示一次）
-python -m app.manage revoke-machine gyh-01
-python -m app.manage machines
-python -m app.manage set-site 观云海云中苑 观云海云中苑 --channel tianwen
-python -m app.manage sync-once [--allow-shrink]    # 飞书里确实删了大量行时才加 --allow-shrink
-python -m app.manage overview
+R=/opt/ai-inspection/run.sh
+$R add-machine gyh-01 观云海云中苑 观云海云中苑   # 登记机器，打印令牌（只显示一次）
+$R revoke-machine gyh-01
+$R machines
+$R set-site 观云海云中苑 观云海云中苑 --channel tianwen
+$R sync-once [--allow-shrink]    # 飞书里确实删了大量行时才加 --allow-shrink
+$R overview
 ```
 
 运维接口（请求头 `Authorization: Bearer <运维令牌>`）：
@@ -183,7 +190,8 @@ python3 -m pytest tests -q
 同一套用例可以直接跑在真实 MySQL 上：设好 `AI_INSPECTION_DB_*` 环境变量，再加 `AI_INSPECTION_TEST_MYSQL=1`。
 **它会清空所有 `ai_inspection_` 开头的表**，只能对还没有上线数据的库用。
 
-2026-11-10：两个迁移已在 RDS `aivideo` 库执行，13 张表已建好（空表）；100 个用例在该库上全部通过。
+2026-11-10：两个迁移已在 RDS `aivideo` 库执行，13 张表已建好；100 个用例在该库上全部通过。
+2026-11-11 起这个库里是线上数据，**不要再对它开 `AI_INSPECTION_TEST_MYSQL=1`**。
 
 ## 还没做的
 
