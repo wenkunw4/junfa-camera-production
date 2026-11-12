@@ -86,8 +86,10 @@ class Store:
         cur = db.one(conn, "SELECT * FROM ai_inspection_event_image WHERE event_id=%s AND kind=%s",
                      (event["event_id"], kind))
         if cur and cur["state"] == "ready" and cur["sha256"] == digest:
+            self._touch_event(conn, event["event_id"])
             return dict(cur, duplicate=True)          # 现场网络不稳重复传的同一张
         if kind == "first" and cur and cur["state"] == "ready":
+            self._touch_event(conn, event["event_id"])
             return dict(cur, duplicate=True)          # 首次图是证据，不让换
         ok, why = self.accepting(conn)
         if not ok:
@@ -116,7 +118,12 @@ class Store:
                       dict(values, event_id=event["event_id"], kind=kind, created_at=clock.now()), ignore=True)
         row = db.one(conn, "SELECT * FROM ai_inspection_event_image WHERE event_id=%s AND kind=%s",
                      (event["event_id"], kind))
+        self._touch_event(conn, event["event_id"])
         return dict(row, duplicate=False)
+
+    def _touch_event(self, conn, event_id: str) -> None:
+        """存图不改事件的更新时间的话，看板只按那个时间增量投影，晚到的图就永远补不上去。"""
+        db.update(conn, "ai_inspection_event", {"updated_at": clock.now()}, "event_id=%s", (event_id,))
 
     def _normalize(self, raw: bytes) -> Tuple[bytes, int, int]:
         """长边缩到上限、统一成 JPEG。框坐标是 0~1000 的相对值，缩图不影响。"""

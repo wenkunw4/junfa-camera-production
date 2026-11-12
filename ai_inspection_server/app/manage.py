@@ -8,6 +8,7 @@
   python -m app.manage machines
   python -m app.manage set-site <标准地块> [子地块] --channel feishu|tianwen|none
   python -m app.manage overview
+  python -m app.manage import-tracking <标准地块> [子地块] [--dry-run]
 """
 from __future__ import annotations
 
@@ -40,6 +41,10 @@ def main(argv=None) -> int:
     p.add_argument("sub_plot", nargs="?", default="")
     p.add_argument("--channel", choices=("feishu", "tianwen", "none"), required=True)
     sub.add_parser("overview")
+    p = sub.add_parser("import-tracking")
+    p.add_argument("plot")
+    p.add_argument("sub_plot", nargs="?", default="")
+    p.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
 
     if args.cmd == "gen-keys":
@@ -76,6 +81,21 @@ def main(argv=None) -> int:
                           "plot=%s AND sub_plot=%s", (args.plot, args.sub_plot))
             sync.bump_site(conn, args.plot, args.sub_plot)
             print("已切到 %s" % args.channel if n else "没有这个地块，或渠道本来就是这个")
+        elif args.cmd == "import-tracking":
+            from . import images
+            from .import_tracking import fetch_open, import_records
+            ctx = runtime.build(cfg)
+            site = db.one(conn, "SELECT * FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
+                          (args.plot, args.sub_plot))
+            if site is None or not site["biz_app_token"] or not site["biz_table_id"]:
+                print("这个地块还没有同步到业务表 token / id，先 sync-once")
+                return 2
+            rows = fetch_open(ctx, site["biz_app_token"], site["biz_table_id"])
+            store = images.make_store(cfg)
+            stats = import_records(conn, ctx, store, args.plot, args.sub_plot, rows,
+                                   ctx.feishu.download_media, dry_run=args.dry_run)
+            print(json.dumps(stats, ensure_ascii=False))
+            return 0
         elif args.cmd == "overview":
             for r in db.query(conn, "SELECT * FROM ai_inspection_sync_state ORDER BY table_key"):
                 print("同步 %-9s %5s 行  最近成功 %s  %s" % (r["table_key"], r["row_count"], r["last_ok_at"], r["last_err"]))

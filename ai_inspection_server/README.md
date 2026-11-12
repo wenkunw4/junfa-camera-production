@@ -193,10 +193,26 @@ python3 -m pytest tests -q
 2026-11-10：两个迁移已在 RDS `aivideo` 库执行，13 张表已建好；100 个用例在该库上全部通过。
 2026-11-11 起这个库里是线上数据，**不要再对它开 `AI_INSPECTION_TEST_MYSQL=1`**。
 
+## 切换一个地块
+
+先导入还在跟踪的飞书记录，再把现场程序升到 3.0.0 并打开 `hub.enabled`，最后告诉看板这个地块改读中台。顺序反了会把同一件事再建一条。
+
+```bash
+# 中台服务器。业务表 token 已经在 sync-once 时写进 ai_inspection_site。
+/opt/ai-inspection/run.sh import-tracking 观云海云中苑 观云海云中苑 --dry-run
+/opt/ai-inspection/run.sh import-tracking 观云海云中苑 观云海云中苑
+
+# 看板服务器。飞书渠道先用 feishu：工单仍从飞书同步。天问渠道用 tianwen。
+cd /opt/ai-dashboard && .venv/bin/python -m app.migrate
+.venv/bin/python -m app.sync.runner cutover --plot 观云海云中苑 --sub-plot 观云海云中苑 --channel feishu
+```
+
+导入过的记录记着原来的飞书 record_id，不会再往业务表新建一行。重复执行会跳过。
+
+看板要看这些事件的图，还要在看板环境变量里加 `DASH_HUB_BASE=https://chat.wy-jf.com:13121/ai_inspection/v1` 和 `DASH_HUB_ADMIN_TOKEN`（中台运维令牌）。不配的话数字仍在，图打不开。
+
 ## 还没做的
 
-- 现场程序 v3.0（中台客户端、本地缓存、发件箱）和存量「AI跟踪中」记录的迁移脚本。
-- 看板改读 `ai_inspection_` 表。
 - 证书自动续期。
 - 天问方未答复的几项，代码里先按默认值处理，联调时要改：结单 / 作废的状态名（`config.yaml` 的 `closed_states`、`void_states`）、
   卡片上「在天问中处理」的跳转入口、天问是否校验手机号格式。

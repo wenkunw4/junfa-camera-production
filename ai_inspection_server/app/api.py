@@ -344,6 +344,18 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         args.append(max(1, min(int(limit), 1000)))
         return {"events": db.query(conn, sql, args)}
 
+    @ops.get("/events/{event_id}/images/{kind}")
+    def admin_image(event_id: str, kind: str, conn=Depends(get_conn)):
+        """看板拿图。不走飞书附件，事件图在中台磁盘上。"""
+        row = store.get_row(conn, event_id.lower(), kind)
+        if row is None:
+            raise HTTPException(404, "没有这张图")
+        try:
+            data = store.read(row, marked=False)
+        except FileNotFoundError:
+            raise HTTPException(404, "图片已过保留期")
+        return Response(data, media_type="image/jpeg")
+
     @ops.post("/events/{event_id}/close")
     def close_event(event_id: str, body: CloseIn, conn=Depends(get_conn)):
         ev = events.get(conn, event_id.lower())

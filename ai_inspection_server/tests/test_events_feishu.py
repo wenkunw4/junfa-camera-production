@@ -122,6 +122,10 @@ def test_image_is_shrunk_and_stored_once(client, conn, store, machine):
     assert row["rel_path"].startswith("2026/11/10/") and json.loads(row["boxes_json"]) == BOXES
     assert row["expire_at"] is None                              # 未关闭的事件不参与清理
     assert not [p for p in store.root.rglob("*.tmp")]
+    yesterday = dt.datetime(2020, 1, 1)
+    db.update(conn, "ai_inspection_event", {"updated_at": yesterday}, "event_id=%s", (eid,))
+    put_image(client, machine, eid, data=data)
+    assert db.scalar(conn, "SELECT updated_at FROM ai_inspection_event WHERE event_id=%s", (eid,)) > yesterday
 
 
 def test_first_image_cannot_be_replaced_but_latest_can(client, conn, machine):
