@@ -138,11 +138,9 @@ def _default_ocr(png: bytes) -> str:
     import ddddocr  # 只在登录时用；没装就登录失败、告警
     global _OCR
     if _OCR is None:
+        # 不要 set_ranges：1.6.1 设了以后 classification 一律返回空串（2026-11-12 线上实测）。
+        # 识别结果在 login() 里只留字母数字。
         _OCR = ddddocr.DdddOcr(show_ad=False)
-        try:
-            _OCR.set_ranges(6)          # 只认大小写字母和数字
-        except Exception:  # noqa: BLE001 - 老版本没有这个方法
-            pass
     return str(_OCR.classification(png) or "")
 
 
