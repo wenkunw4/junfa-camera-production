@@ -306,7 +306,11 @@ def get_ai_provider_override(
             site_name, sub_plot or "无子地块", len(hits),
         )
     fields = hits[0].get("fields", {})
+    return override_from_fields(fields, site_name)
 
+
+def override_from_fields(fields: dict, site_name: str) -> dict[str, Any] | None:
+    """把模型配置的一行归一成 with_overrides 要的字典。中台配置包走同一条。"""
     status = _cell_text(fields, FIELDS.F_MODEL_STATUS) or MODEL_STATUS_ACTIVE
     if status != MODEL_STATUS_ACTIVE:
         log.warning(
@@ -371,6 +375,10 @@ def mark_point_inactive(
     :param fail_count: 连续失败次数，写进报错日志正文
     :param when: 检测时间戳（秒），默认取当前时间
     """
+    raw = getattr(api, "__dict__", None)
+    hub = raw.get("hub") if isinstance(raw, dict) else None
+    if hub is not None:
+        return hub.report_point(point_id, POINT_STATUS_INACTIVE, reason, fail_count, when)
     ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when or time.time()))
     err_log = f"[{ts}] 连续{fail_count}次截图失败: {reason}"[:_ERR_LOG_MAX_CHARS]
     try:
@@ -398,6 +406,10 @@ def mark_point_active(api: FeishuAPI, point_id: str) -> bool:
     本地点位缓存可能仍是无效，写前读取远端可避免重复恢复写入。
     保留报错日志作为最近一次故障记录，最后检测时间更新为恢复时间。
     """
+    raw = getattr(api, "__dict__", None)
+    hub = raw.get("hub") if isinstance(raw, dict) else None
+    if hub is not None:
+        return hub.report_point(point_id, POINT_STATUS_ACTIVE)
     try:
         record = api.get_record(api._cfg.tables.points, point_id)
         if _cell_text(record.get("fields", {}), FIELDS.F_POINTS_STATUS) != POINT_STATUS_INACTIVE:
@@ -475,9 +487,15 @@ def get_release_for_site(
             "v2.7: 地块 (%s, %s) 在版本发布表命中 %d 行（应唯一），取第一行",
             site_name, sub_plot or "无子地块", len(hits),
         )
-    fields = hits[0].get("fields", {})
-    record_id = hits[0].get("record_id", "")
+    return release_from_fields(
+        hits[0].get("fields", {}), hits[0].get("record_id", ""), site_name, sub_plot,
+    )
 
+
+def release_from_fields(
+    fields: dict, record_id: str, site_name: str, sub_plot: str,
+) -> dict[str, Any] | None:
+    """版本发布的一行 → 升级要用的版本/地址/校验；「是否升级」不是「是」就返回 None。"""
     enabled = _cell_text(fields, FIELDS.F_REL_ENABLED)
     if enabled != RELEASE_ENABLED_YES:
         log.debug(

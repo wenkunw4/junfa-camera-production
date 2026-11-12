@@ -185,8 +185,12 @@ class Inspector:
         self._notifier = notifier
         # v2.7: 本周期内已经报过警的"查无此规则编码"，同一个 code 只警告一次。
         self._missing_rule_codes: set[str] = set()
-        # v2.9 报警事件化：未关闭记录、比对、写飞书都在这里；恢复计数只在内存
-        self._events = EventWriter(self)
+        # v2.9 报警事件化：未关闭记录、比对、写飞书都在这里；恢复计数只在内存。
+        # v3.0 中台模式把写飞书换成本地发件箱。只认显式挂上的 hub，
+        # 不能用 getattr：测试里的 MagicMock 对任何属性都会变出一个假对象。
+        raw = getattr(feishu, "__dict__", None)
+        self._hub = raw.get("hub") if isinstance(raw, dict) else None
+        self._events = EventWriter(self, backend=self._hub)
         self._ai_fail_streak = 0
         # ── 多维表版本检查（v2.1 热重载）────────────────
         self._point_table_revision: int = -1
@@ -208,9 +212,7 @@ class Inspector:
         report.hot_reload_events = list(self._hot_reload_events)
         if self._points_cache is None:
             try:
-                self._points_cache = get_active_points_for_site(
-                    self._feishu, *self._cfg.plot_key(),
-                )
+                self._points_cache = self.reload_points()
             except InspectionError as e:
                 log.error("加载点位失败: %s", e)
                 report.failed += 1
@@ -229,7 +231,7 @@ class Inspector:
         } - {""}
         if self._rules_cache is None:
             try:
-                self._rules_cache = get_rules_by_codes(self._feishu, rule_codes)
+                self._rules_cache = self.reload_rules(rule_codes)
             except InspectionError as e:
                 log.error("加载规则失败: %s", e)
                 report.failed += 1
@@ -245,6 +247,17 @@ class Inspector:
 
     # ─── 内部：多维表版本检查 + 热重载（v2.1）─────────────────
 
+    def reload_points(self) -> list[dict]:
+        if self._hub is not None:
+            return self._hub.points()
+        return get_active_points_for_site(self._feishu, *self._cfg.plot_key())
+
+    def reload_rules(self, rule_codes: set[str]) -> dict[str, dict]:
+        if self._hub is not None:
+            rules = self._hub.rules()
+            return {code: rules[code] for code in rule_codes if code in rules}
+        return get_rules_by_codes(self._feishu, rule_codes)
+
     def _check_and_reload(self, report: "InspectionReport | None" = None) -> None:
         """检查点位/规则表 revision，变化时重载缓存
 
@@ -257,6 +270,15 @@ class Inspector:
         - 每次变化都重置缓存（双保险：万一 API 静默漏报也下个周期重检）
         """
         if not self._enable_hot_reload:
+            return
+        if self._hub is not None:
+            try:
+                if self._hub.refresh():
+                    self._points_cache = None
+                    self._rules_cache = None
+                    self._hot_reload_events.append("中台配置已更新")
+            except Exception as e:  # noqa: BLE001 - 中台暂时不可用时沿用上一版配置
+                log.warning("中台配置刷新失败，沿用本地缓存: %s", e)
             return
         try:
             new_point_rev = get_table_revision(

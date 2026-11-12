@@ -110,8 +110,9 @@ class RoundResult:
 
 
 class EventWriter:
-    def __init__(self, inspector: Any):
+    def __init__(self, inspector: Any, backend: Any = None):
         self._ins = inspector
+        self._backend = backend
         self._owners = OwnerResolver(inspector._feishu, inspector._cfg)
         self._lock = threading.Lock()
         self._recovery: dict[str, dict[str, int]] = {}
@@ -131,9 +132,12 @@ class EventWriter:
         point_id = point["record_id"]
         point_key = point_auto or point_name
         try:
-            rows = self._ins._feishu_with_retry(
-                lambda: list_open_records(self._ins._feishu, point_key),
-            )
+            if self._backend is not None:
+                rows = self._backend.list_open(point_key)
+            else:
+                rows = self._ins._feishu_with_retry(
+                    lambda: list_open_records(self._ins._feishu, point_key),
+                )
         except Exception as e:  # noqa: BLE001
             log.warning("点位 %s 查未关闭记录失败，这一轮不写: %s", point_id, e)
             return RoundResult(skipped=f"查未关闭记录失败: {e}")
@@ -190,6 +194,7 @@ class EventWriter:
             ", ".join(f"{a.kind.value}{(' ' + a.record_id) if a.record_id else ''}(次数{a.count})"
                       for a in actions) or "不写",
         )
+        # 推中台在后台线程做。放在这里的话，中台超时会按积压条数把巡检线程拖住。
         return result
 
     # ─── 取数 ──────────────────────────────────────────────
@@ -243,6 +248,8 @@ class EventWriter:
         取不到（包括「记录不存在」—— 也可能是刚建的记录还没同步）一律抛出，调用方这一轮不写；
         真被删了的话，本地缓存 10 分钟后过期，之后照常判断。
         """
+        if self._backend is not None:
+            return self._backend.still_tracking(record_id)
         ins = self._ins
         rec = ins._feishu_with_retry(
             lambda: ins._feishu.get_record(ins._cfg.feishu.tables.records, record_id),
@@ -265,9 +272,15 @@ class EventWriter:
             self._closed.setdefault(point_id, {})[record_id] = time.monotonic()
 
     def _compare(self, point_id: str, record_id: str, tracked: _Tracked, now_path: str) -> Verdict | None:
+        if not tracked.photos:
+            log.warning("点位 %s 记录 %s 没有可比对的上一张图，这一轮不动", point_id, record_id)
+            return None
         token = tracked.photos[0]["file_token"]
         try:
-            prev = self._ins._feishu_with_retry(lambda: self._ins._feishu.download_media(token))
+            if self._backend is not None:
+                prev = self._backend.read_image(token)
+            else:
+                prev = self._ins._feishu_with_retry(lambda: self._ins._feishu.download_media(token))
             now = Path(now_path).read_bytes()
         except Exception as e:  # noqa: BLE001
             log.warning("点位 %s 记录 %s 取比对图失败，这一轮不动: %s", point_id, record_id, e)
@@ -293,6 +306,9 @@ class EventWriter:
     # ─── 写飞书 ────────────────────────────────────────────
 
     def _execute(self, a: EventAction, tracked: _Tracked | None, ctx: "_WriteCtx") -> None:
+        if self._backend is not None:
+            self._backend.apply(a, tracked, ctx)
+            return
         ins, table = self._ins, self._ins._cfg.feishu.tables.records
         point_id = ctx.point["record_id"]
         if a.kind == Kind.CREATE:

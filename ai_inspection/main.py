@@ -66,6 +66,14 @@ from src.utils import (
 log = get_logger("main")
 
 
+def _explicit(obj: Any, name: str):
+    """只读对象上真正赋过值的属性。MagicMock 对任意名字都会现造一个，不能拿来判断。"""
+    raw = getattr(obj, "__dict__", None)
+    if isinstance(raw, dict) and name in raw:
+        return raw[name]
+    return None
+
+
 # ─── 模块级锁: 防止 _safe_global_tick 与 _inspect_single_point 重建调度时产生 race condition ───
 _scheduler_rebuild_lock = threading.Lock()
 
@@ -394,7 +402,7 @@ def _maybe_swap_ai_provider(inspector: Inspector) -> bool:
     """
     global _ai_cfg_last_check, _ai_cfg_fingerprint
     cfg = inspector._cfg
-    if not cfg.feishu.tables.models:
+    if _explicit(inspector, "_hub") is None and not cfg.feishu.tables.models:
         return False
     with _ai_swap_lock:
         now = time.monotonic()
@@ -402,7 +410,12 @@ def _maybe_swap_ai_provider(inspector: Inspector) -> bool:
             return False
         _ai_cfg_last_check = now
         try:
-            new_cfg = resolve_ai_config(cfg, inspector._feishu, _config_path)
+            hub = _explicit(inspector, "_hub")
+            if hub is not None:
+                remote = hub.model_override()
+                new_cfg = cfg.local_ai_provider.with_overrides(remote) if remote else cfg.local_ai_provider
+            else:
+                new_cfg = resolve_ai_config(cfg, inspector._feishu, _config_path)
         except Exception as e:
             log.error("v2.6 热切换：解析配置失败，保持现有 provider: %s", e)
             return False
@@ -451,8 +464,23 @@ def build_components(
     global _ai_cfg_last_check, _ai_cfg_fingerprint, _config_path
     _config_path = config_path
     feishu = FeishuAPI(cfg.feishu)
-    cfg.ai_provider = resolve_ai_config(cfg, feishu, config_path)
-    ai = get_ai_provider(cfg.ai_provider)
+    if cfg.hub.enabled:
+        from src.hub_client import HubError
+        from src.hub_runtime import HubRuntime
+        from src.utils import ConfigError
+        hub = HubRuntime.open(cfg)
+        feishu.hub = hub
+        try:
+            hub.refresh(force=True)
+            remote = hub.model_override()
+            if remote:
+                cfg.ai_provider = cfg.local_ai_provider.with_overrides(remote)
+        except (ConfigError, HubError) as e:
+            log.warning("中台模型配置暂不可用，沿用本地: %s", e)
+        ai = get_ai_provider(cfg.ai_provider)
+    else:
+        cfg.ai_provider = resolve_ai_config(cfg, feishu, config_path)
+        ai = get_ai_provider(cfg.ai_provider)
     # 记下启动时的指纹与时刻，让首次热切换检查发生在一个完整 TTL 之后，
     # 而不是进程刚起来就再查一次飞书。
     _ai_cfg_fingerprint = _ai_config_fingerprint(cfg.ai_provider)
@@ -550,7 +578,13 @@ def _inspect_single_point(inspector: Inspector, point_id: str) -> None:
             } - {""}
             from src.feishu_business import get_rules_by_codes
             try:
-                inspector._rules_cache = get_rules_by_codes(inspector._feishu, rule_codes)
+                hub = _explicit(inspector, "_hub")
+                inspector._rules_cache = (
+                    hub.rules() if hub is not None else get_rules_by_codes(inspector._feishu, rule_codes)
+                )
+                if hub is not None:
+                    inspector._rules_cache = {c: inspector._rules_cache[c]
+                                              for c in rule_codes if c in inspector._rules_cache}
             except InspectionError as e:
                 log.error("加载规则失败，跳过点位 %s: %s", point_id, e)
                 return
@@ -835,6 +869,9 @@ def _maybe_report_heartbeat(inspector: Inspector) -> bool:
     """
     global _heartbeat_last
     cfg = inspector._cfg
+    hub = _explicit(inspector, "_hub")
+    if hub is not None:
+        return hub.maybe_heartbeat(__version__)
     if not cfg.feishu.tables.releases:
         return False
     with _heartbeat_lock:
@@ -858,7 +895,7 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
     """
     global _upgrade_last_check
     cfg = inspector._cfg
-    if not cfg.feishu.tables.releases:
+    if _explicit(inspector, "_hub") is None and not cfg.feishu.tables.releases:
         return False
     with _upgrade_lock:
         now = time.monotonic()
@@ -866,7 +903,11 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
             return False
         _upgrade_last_check = now
 
-        rel = get_release_for_site(inspector._feishu, *cfg.plot_key())
+        hub = _explicit(inspector, "_hub")
+        if hub is not None:
+            rel = hub.release_for_upgrade()
+        else:
+            rel = get_release_for_site(inspector._feishu, *cfg.plot_key())
         if not rel:
             return False
 
@@ -976,11 +1017,14 @@ def _report_pending_upgrade(feishu: FeishuAPI) -> None:
             f"{ts} {data.get('from', '?')}→{data.get('version', '?')} "
             f"{'成功' if ok else '失败'}"
         )
-        if record_id:
-            if not report_upgrade_result(
-                feishu, record_id, summary,
-                err_log="" if ok else str(data.get("reason") or ""),
-            ):
+        err_log = "" if ok else str(data.get("reason") or "")
+        hub = _explicit(feishu, "hub")
+        if hub is not None:
+            hub.note_upgrade(record_id, summary, err_log)
+            if not hub.maybe_heartbeat(__version__, force=True):
+                continue
+        elif record_id:
+            if not report_upgrade_result(feishu, record_id, summary, err_log=err_log):
                 continue                  # 留着文件，下一轮再写
         else:
             log.info("v2.7: 升级结果（无飞书记录可回写）: %s", summary)
@@ -1041,7 +1085,8 @@ def _safe_global_tick(
             # 3) 若点位缓存被清空（revision 变化或首次启动），重新加载 + 重建 jobs
             if inspector._points_cache is None:
                 try:
-                    new_points = get_active_points_for_site(
+                    hub = _explicit(inspector, "_hub")
+                    new_points = hub.points() if hub is not None else get_active_points_for_site(
                         inspector._feishu, *inspector._cfg.plot_key(),
                     )
                 except InspectionError as e:
@@ -1220,6 +1265,26 @@ def _clear_service_health(path: Path, run_id: str) -> None:
         pass
 
 
+def _startup_points_and_rules(inspector: Inspector) -> tuple[list[dict], dict]:
+    """服务启动时的点位和规则。中台模式不得回退去调飞书列表。"""
+    hub = _explicit(inspector, "_hub")
+    if hub is not None:
+        points = hub.points()
+        rules = hub.rules()
+        codes = {
+            extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
+            for p in points
+        } - {""}
+        return points, {code: rules[code] for code in codes if code in rules}
+    points = get_active_points_for_site(inspector._feishu, *inspector._cfg.plot_key())
+    codes = {
+        extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
+        for p in points
+    } - {""}
+    from src.feishu_business import get_rules_by_codes
+    return points, get_rules_by_codes(inspector._feishu, codes)
+
+
 def run_scheduler(
     inspector: Inspector, notifier: Notifier | None,
     interval_minutes: int,
@@ -1230,24 +1295,15 @@ def run_scheduler(
     interval_minutes 参数保留为兼容 v2 --once 之外的语义。
     实际调度频率由 config.schedule.default_point_freq_sec 控制全局兜底。
     """
-    # 启动期加载点位 + 规则
+    # 启动期加载点位 + 规则。中台模式只读本地缓存，不碰飞书。
     try:
-        points = get_active_points_for_site(
-            inspector._feishu, *inspector._cfg.plot_key(),
-        )
+        points, rules = _startup_points_and_rules(inspector)
     except InspectionError as e:
         log.error("启动期加载点位失败: %s", e)
         return 1
     log.info("启动期加载到 %d 个点位", len(points))
 
-    # 预加载规则
     try:
-        rule_codes = {
-            extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
-            for p in points
-        } - {""}
-        from src.feishu_business import get_rules_by_codes
-        rules = get_rules_by_codes(inspector._feishu, rule_codes)
         inspector._rules_cache = rules
         # v2.4.50+ 王大人: 删了工单缓存
         # v2.4.31: 预查 revision 后立即重载点位, 不等全局兜底
@@ -1348,14 +1404,14 @@ def main() -> int:
         # 自检时多半是飞书暂时读不到（远端配置、缓存都拿不到）：按没就绪，不拉黑，下一轮再试
         return NOT_READY_EXIT if args.self_check else 1
 
-    # 5) 预热 token（启动失败能尽早暴露）
-    try:
-        # 触发 token 拉取
-        _ = feishu._get_token()  # noqa: SLF001
-        log.info("飞书 token 预热成功")
-    except Exception as e:
-        log.error("飞书 token 预热失败: %s", e)
-        return NOT_READY_EXIT if args.self_check else 1
+    # 5) 预热。中台模式不连飞书，配置在 build_components 里已经拉过一次。
+    if not cfg.hub.enabled:
+        try:
+            _ = feishu._get_token()  # noqa: SLF001
+            log.info("飞书 token 预热成功")
+        except Exception as e:
+            log.error("飞书 token 预热失败: %s", e)
+            return NOT_READY_EXIT if args.self_check else 1
 
     # 6) 构造 Inspector
     inspector = Inspector(cfg, feishu, ai, rtsp, notifier)
@@ -1371,7 +1427,10 @@ def main() -> int:
     #    升级完新版本起来走的就是这条路，所以"升级后同步新版本"是自动的。
     try:
         _load_blocked_versions()
-        report_current_version(feishu, *cfg.plot_key(), __version__)
+        if cfg.hub.enabled:
+            feishu.hub.maybe_heartbeat(__version__, force=True)
+        else:
+            report_current_version(feishu, *cfg.plot_key(), __version__)
         _report_pending_upgrade(feishu)
     except Exception as e:
         log.warning("v2.7: 版本上报/升级结果回写异常（不影响运行）: %s", e)
@@ -1402,6 +1461,19 @@ def _self_check(inspector: Inspector) -> int:
     cfg = inspector._cfg
     site, sub_plot = cfg.plot_key()
     log.info("自检: v%s | 地块 (%s, %s)", __version__, site, sub_plot or "无子地块")
+    hub = _explicit(inspector, "_hub")
+    if hub is not None:
+        problems = hub.self_check()
+        model_problem = check_model(cfg.ai_provider)
+        if model_problem:
+            problems.append(model_problem)
+        if problems:
+            for problem in problems:
+                log.error("自检失败: %s", problem)
+            only_points = all("没有下发可巡检点位" in problem for problem in problems)
+            return 1 if only_points else NOT_READY_EXIT
+        log.info("自检通过: %d 个点位，中台可达", len(hub.points()))
+        return 0
     deadline = time.monotonic() + _SELF_CHECK_FEISHU_BUDGET_SEC
     waits = iter(_SELF_CHECK_RETRY_WAITS)
 

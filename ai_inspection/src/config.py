@@ -288,6 +288,17 @@ class NotifierConfig:
 
 
 @dataclass
+class HubConfig:
+    """v3.0 巡检中台。enabled=false 时行为和 2.9 一样，直接读写飞书。"""
+
+    enabled: bool = False
+    base_url: str = "https://chat.wy-jf.com:13121/ai_inspection/v1"
+    token: str = ""
+    data_dir: str = ""
+    cache_hours: int = 24
+
+
+@dataclass
 class LoggingConfig:
     """日志配置"""
 
@@ -324,6 +335,7 @@ class AppConfig:
     #: 之后「状态=无效」想回滚会退到上一次的远端配置而不是 config.yaml，
     #: 数值字段"留空沿用本地值"也会变成"沿用上次远端值"。
     local_ai_provider: "AIProviderConfig | None" = None
+    hub: HubConfig = field(default_factory=HubConfig)
 
     # ─── 地块名解析 ────────────────────────────────────────
 
@@ -390,6 +402,8 @@ class AppConfig:
         """加载 + 注入环境变量 + 校验"""
         data = cls._read_yaml(path)
         cfg = cls._from_dict(data)
+        if cfg.hub.enabled and not cfg.hub.data_dir:
+            cfg.hub.data_dir = str(Path(path).resolve().parent / "data" / "hub")
         cfg.validate()
         return cfg
 
@@ -414,15 +428,35 @@ class AppConfig:
     @classmethod
     def _from_dict(cls, data: dict[str, Any]) -> "AppConfig":
         # 飞书
-        feishu_raw = data.get("feishu", {})
-        tables_raw = feishu_raw.get("tables", {})
+        feishu_raw = data.get("feishu", {}) or {}
+        tables_raw = feishu_raw.get("tables", {}) or {}
+        hub_raw = data.get("hub") or {}
+        hub_on = bool(hub_raw.get("enabled", False))
+        if hub_on:
+            token = require_env(str(hub_raw.get("token_env") or "AI_INSPECTION_MACHINE_TOKEN"))
+            hub = HubConfig(
+                enabled=True,
+                base_url=str(hub_raw.get("base_url") or HubConfig.base_url).strip().rstrip("/"),
+                token=token,
+                data_dir=str(hub_raw.get("data_dir") or "").strip(),
+                cache_hours=int(hub_raw.get("cache_hours", 24)),
+            )
+        else:
+            hub = HubConfig()
+
+        def _table(key: str, required: bool) -> str:
+            value = str(tables_raw.get(key) or "").strip()
+            if required and not value and not hub_on:
+                raise ConfigError(f"feishu.tables.{key} 不能为空")
+            return value or ("hub" if hub_on else "")
+
         tables = FeishuTables(
             # v2.7: units 已不参与任何查询，老 config.yaml 里还留着，缺了也不报错
             units=str(tables_raw.get("units") or "").strip(),
-            points=tables_raw["points"],
-            rules=tables_raw["rules"],
-            records=tables_raw["records"],
-            orders=tables_raw["orders"],
+            points=_table("points", True),
+            rules=_table("rules", True),
+            records=_table("records", True),
+            orders=_table("orders", True),
             # v2.6 可选：留空 = 关闭远端大模型配置，行为与 v2.5 一致
             models=str(tables_raw.get("models") or "").strip(),
             # v2.7 可选：留空 = 关闭自动升级
@@ -431,12 +465,17 @@ class AppConfig:
             roster=str(tables_raw.get("roster") or ROSTER_TABLE_DEFAULT).strip(),
         )
         # 凭证从环境变量注入（铁柱部署时补）
-        app_id = require_env(feishu_raw.get("app_id_env", "FEISHU_APP_ID"))
-        app_secret = require_env(feishu_raw.get("app_secret_env", "FEISHU_APP_SECRET"))
+        app_id_env = feishu_raw.get("app_id_env", "FEISHU_APP_ID")
+        app_secret_env = feishu_raw.get("app_secret_env", "FEISHU_APP_SECRET")
+        app_id = get_env(app_id_env) if hub_on else require_env(app_id_env)
+        app_secret = get_env(app_secret_env) if hub_on else require_env(app_secret_env)
         # v2.5.0+ 王大人多小区: biz_app_token 可独立配置, 缺省 = app_token (兼容单小区)
-        biz_app_token = feishu_raw.get("biz_app_token") or feishu_raw["app_token"]
+        app_token = str(feishu_raw.get("app_token") or ("hub" if hub_on else "")).strip()
+        if not app_token:
+            raise ConfigError("feishu.app_token 不能为空")
+        biz_app_token = feishu_raw.get("biz_app_token") or app_token
         feishu = FeishuConfig(
-            app_token=feishu_raw["app_token"],
+            app_token=app_token,
             biz_app_token=biz_app_token,
             app_id=app_id,
             app_secret=app_secret,
@@ -457,7 +496,7 @@ class AppConfig:
         # 必须在这里放行，不能只放宽 validate() —— require_env 会在 _from_dict
         # 阶段就抛 ConfigError，进程连配置都加载不完，根本走不到远端降级那一步。
         # 真正的"必须有 KEY"校验在 main.resolve_ai_config 三级降级之后。
-        _key_from_env = get_env if tables.models else require_env
+        _key_from_env = get_env if (tables.models or hub_on) else require_env
         api_keys: list[APIKey] = []
         raw_keys = ai_raw.get("api_keys")
         if raw_keys:
@@ -569,6 +608,7 @@ class AppConfig:
             _legacy_units=legacy_units,
             # 同一个对象即可：AIProviderConfig 从不原地修改，只整体替换
             local_ai_provider=ai_provider,
+            hub=hub,
         )
 
     # ─── 校验 ──────────────────────────────────────────────
@@ -595,8 +635,15 @@ class AppConfig:
         # ⭐v2.6：配了 models 表时，KEY 允许在启动后从远端加载，
         # 故此处放行空 KEY 池；校验点后移到 provider 构造前（main.resolve_ai_config），
         # **不是取消校验** —— 远端也拿不到 KEY 时仍会拒绝启动。
+        if self.hub.enabled:
+            if not self.hub.base_url.startswith("https://"):
+                raise ConfigError("hub.base_url 必须是 https")
+            if not self.hub.token:
+                raise ConfigError("中台机器令牌为空")
+            if not 1 <= self.hub.cache_hours <= 168:
+                raise ConfigError("hub.cache_hours 必须在 1 到 168 之间")
         all_keys = self.ai_provider.get_all_keys()
-        if not all_keys and not self.feishu.tables.models:
+        if not all_keys and not (self.feishu.tables.models or self.hub.enabled):
             raise ConfigError(
                 f"{self.ai_provider.type} 未配置任何 API KEY（"
                 "需设置 api_keys: list 或 api_key_env）"
