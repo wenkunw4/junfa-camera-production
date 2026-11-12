@@ -113,14 +113,33 @@ class Schedule:
         self.every(name, 0, fn)
 
 
+def refresh_tianwen(conn, ctx: Ctx) -> str:
+    """天问 token 30 天过期：快到期就自动登录（识别验证码）。一直登不上就提醒运维。"""
+    try:
+        exp = ctx.tianwen.refresh_if_due()
+    except Exception as e:  # noqa: BLE001
+        log.warning("天问登录续期失败：%s", e)
+        outbox.ops_alert(conn, f"tw-login:{clock.now():%Y%m%d}",
+                         "天问登录失败，建单会停下来：%s。可在服务器上执行 run.sh tw-login 重试" % e)
+        return "失败"
+    return ""
+
+
 def tick(conn, ctx: Ctx, store, sched: Schedule) -> int:
     cfg = ctx.cfg
     n = run_jobs(conn, ctx, store)
     sched.every("点位状态回写", 60, lambda: feishu_biz.writeback_points(conn, ctx))
     sched.every("版本发布表回写", 60, lambda: feishu_biz.writeback_releases(conn, ctx))
     sched.every("读回飞书判定结果", cfg.api.feishu_readback_sec, lambda: feishu_biz.readback(conn, ctx, store))
-    if cfg.tianwen.token:
-        sched.every("同步天问工单状态", cfg.tianwen.poll_sec, lambda: tianwen.poll(conn, ctx, store))
+    if cfg.tianwen.password:
+        sched.every("天问登录续期", 3600, lambda: refresh_tianwen(conn, ctx))
+        if cfg.tianwen.query_enabled:
+            sched.every("同步天问工单状态", cfg.tianwen.poll_sec, lambda: tianwen.poll(conn, ctx, store))
+    if not cfg.tianwen.query_enabled:
+        sched.every("事件关闭后停止跟踪工单", 600, lambda: tianwen.untrack_closed(conn))
+    else:
+        sched.every("取消事件已关的待配置工单", 600, lambda: tianwen.cancel_stale_pending_config(conn))
+    sched.every("工单超时提醒", 300, lambda: tianwen.check_overdue(conn))
     sched.every("补排没人跟进的工单", 600, lambda: tianwen.recover_orphans(conn))
     sched.every("离线检查", 60, lambda: check_offline(conn, ctx))
     sched.every("积压检查", 600, lambda: check_backlog(conn))

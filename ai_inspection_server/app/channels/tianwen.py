@@ -1,20 +1,23 @@
 """天问渠道：建单、查证、状态同步。
 
+接口（2026-11 新系统）：先登录拿 roadflow-token（JWT，30 天），再 JSON 建单。
+登录每次都要 4 位图片验证码：中台自己识别，认错就换一张再试；token 到期前几天自动重新登录。
+
 天问没有幂等接口，防重复建单的规矩：
   1. 先把工单行落库（一个事件最多一行），再调用天问；
   2. 调用前把状态改成 sending 并提交；
-  3. 超时、断连、响应解析不了 → 进「待查证」，按事件号去天问查，查到就关联，
-     查不到隔 10 分钟再查一次，仍然没有才重发；查到多条转人工。
+  3. 超时、断连、响应解析不了 → 结果不明。天问有查询接口时按事件号去查，查到就关联、
+     查不到隔 10 分钟再查一次，仍然没有才重发；没有查询接口（现在）就转人工，不自动重发。
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
-import hashlib
+import json
 import logging
 import time
+import uuid
 from typing import Callable, List, Optional
-from urllib.parse import quote
-from xml.sax.saxutils import escape
 
 import requests
 
@@ -26,10 +29,12 @@ log = logging.getLogger(__name__)
 
 OPEN_STATES = ("pending_config", "pending", "sending", "failed", "verifying", "manual")
 ESCALATE_COUNTS = (2, 3, 4, 5, 6)
+CATEGORIES = ("保洁", "绿化", "秩序")
+TOKEN_KV = "tianwen:token"
 
 
 class TianwenError(RuntimeError):
-    """天问明确回了失败（业务 code 非 0）：可以放心重发"""
+    """天问明确回了失败（业务 code 不是 200）：可以放心重发"""
 
     def __init__(self, code, msg: str):
         super().__init__(f"天问返回 {code} {msg}")
@@ -44,97 +49,276 @@ class TooManyPages(TianwenUncertain):
     pass
 
 
+class LoginError(TianwenError):
+    """登录失败（密码错、验证码一直认不出、登录接口不通）：没有发出任何建单请求"""
+
+    def __init__(self, msg: str):
+        super().__init__("login", msg)
+
+
 def event_tag(event_id: str) -> str:
     return "AIX-" + event_id
 
 
+def token_expiry(token: str) -> Optional[dt.datetime]:
+    """roadflow-token 是 JWT，过期时间在 exp 里（北京时间的 naive datetime，和 clock.now 一致）"""
+    try:
+        part = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+        return clock.from_ms(int(claims["exp"]) * 1000)
+    except Exception:  # noqa: BLE001 - 不是 JWT 就当不知道过期时间
+        return None
+
+
+#: 业务 code 不是 200 时，只有这些「请求本身不对」的报错能确定没落单，可以重发；
+#: 其余（服务端异常等）可能单子已经存了、后面的步骤才出错，当结果不明处理
+_REJECT_HINTS = ("不能为空", "不存在")
+#: 响应体里表示 token 失效的写法（只认明确的失效说法，免得业务报错里带「登录」二字就重发）
+_AUTH_HINTS = ("token失效", "token过期", "token无效", "token已失效", "token已过期", "未登录", "登录过期",
+               "登录已过期", "请重新登录", "登录失效")
+LOGIN_COOLDOWN_SEC = 600
+
+
+def _not_sent(e: Exception) -> bool:
+    """连接都没建立起来（连不上、DNS、连接超时、证书校验失败）：请求肯定没发出去。
+    其他 SSLError 不算：回响应时 TLS 断开也会报 SSLError，那时天问可能已经收下了。"""
+    if isinstance(e, requests.exceptions.ConnectTimeout):
+        return True
+    if isinstance(e, requests.exceptions.SSLError):
+        return "certificate verify failed" in repr(e).lower()
+    if isinstance(e, requests.exceptions.ConnectionError):
+        text = repr(e)
+        return any(k in text for k in ("NewConnectionError", "NameResolutionError", "Failed to resolve",
+                                       "Connection refused"))
+    return False
+
+
+def _loads(raw):
+    """天问的响应有时是包了一层的 JSON 字符串，要解析两次。按 UTF-8 解，不信响应头的编码。"""
+    text = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else raw
+    j = json.loads(text)
+    if isinstance(j, str):
+        j = json.loads(j)
+    return j
+
+
+class MemoryTokenStore:
+    def __init__(self):
+        self.token = ""
+
+    def load(self) -> str:
+        return self.token
+
+    def save(self, token: str) -> None:
+        self.token = token
+
+
+class KVTokenStore:
+    """token 加密存在 ai_inspection_kv：接口进程和后台进程共用，重启也不用重新登录"""
+
+    def __init__(self, cfg, vault):
+        self._db, self._vault = cfg.db, vault
+
+    def load(self) -> str:
+        from .. import runtime
+        with db.session(self._db, autocommit=True) as conn:
+            raw = runtime.kv_get(conn, TOKEN_KV)
+        try:
+            return str(self._vault.open(raw)) if raw else ""
+        except Exception:  # noqa: BLE001 - 数据密钥换过：当作没有，重新登录
+            return ""
+
+    def save(self, token: str) -> None:
+        from .. import runtime
+        with db.session(self._db, autocommit=True) as conn:
+            runtime.kv_set(conn, TOKEN_KV, self._vault.seal(token))
+
+
+def _default_ocr(png: bytes) -> str:
+    import ddddocr  # 只在登录时用；没装就登录失败、告警
+    global _OCR
+    if _OCR is None:
+        _OCR = ddddocr.DdddOcr(show_ad=False)
+        try:
+            _OCR.set_ranges(6)          # 只认大小写字母和数字
+        except Exception:  # noqa: BLE001 - 老版本没有这个方法
+            pass
+    return str(_OCR.classification(png) or "")
+
+
+_OCR = None
+
+
 class TianwenClient:
-    def __init__(self, cfg: TianwenConfig, on_call: Optional[Callable] = None):
+    def __init__(self, cfg: TianwenConfig, on_call: Optional[Callable] = None, token_store=None,
+                 ocr: Optional[Callable[[bytes], str]] = None):
         self.cfg = cfg
         self._on_call = on_call
         self._sess = requests.Session()
+        self.tokens = token_store or MemoryTokenStore()
+        self._ocr = ocr or _default_ocr
+        self._login_failed_at = 0.0     # 登录失败后冷却一段时间，免得每张单都去试、堵住任务队列
 
-    @staticmethod
-    def attribute(params: List[tuple]) -> str:
-        return "<Attributes>%s</Attributes>" % "".join(
-            "<%s>%s</%s>" % (k, escape(str(v if v is not None else "")), k) for k, v in params)
+    # ── 登录 ──
 
-    def sign(self, attribute: str, day: Optional[str] = None) -> str:
-        day = day or clock.now().strftime("%Y%m%d")      # 北京时间；跨午夜重试会重新算
-        return hashlib.md5((attribute + day + self.cfg.token).encode("utf-8")).hexdigest()
+    def _log(self, action: str, started: float, code: str, err: str = "") -> None:
+        if self._on_call:          # 只记动作和结果，不记密码和 token
+            self._on_call("tianwen", action, int((time.monotonic() - started) * 1000), code, err[:200])
 
-    def _call(self, command: str, params: List[tuple]) -> dict:
-        if not self.cfg.token:
-            raise TianwenError("config", "未配置 AI_INSPECTION_TW_TOKEN")
-        attribute = self.attribute(params)
-        url = "%s/TWInterface/Service/Service.ashx?Class=%s&Command=%s&Attribute=%s&Mac=%s" % (
-            self.cfg.base_url.rstrip("/"), self.cfg.class_name, command,
-            quote(attribute, safe=""), self.sign(attribute))
-        started = time.monotonic()
-        code, err = "network", ""
+    def login(self) -> str:
+        """取验证码 → 识别 → 登录。验证码认错就换一张，最多 login_attempts 次。"""
         try:
-            r = self._sess.get(url, timeout=self.cfg.timeout_sec)
-            status = int(getattr(r, "status_code", 200) or 200)
-            if 400 <= status < 500:
-                code = "http%d" % status      # 请求被明确拒绝（比如地址过长），天问没有收下
-                raise TianwenError(code, "HTTP %d" % status)
-            r.raise_for_status()
-            j = r.json()
-            if not isinstance(j, dict):
-                raise ValueError("响应不是 JSON 对象")
-            code = str(j.get("code"))
-            if code != "0":
-                err = str(j.get("msg") or "")[:200]
-                raise TianwenError(j.get("code"), err)
-            return j
-        except TianwenError as e:
-            err = err or e.msg
+            token = self._login()
+        except LoginError:
+            self._login_failed_at = time.monotonic()
             raise
-        except Exception as e:  # noqa: BLE001 - 超时、断连、响应读不懂，一律按「结果不明」处理
-            err = type(e).__name__
-            raise TianwenUncertain(f"{command}: {err}") from e
-        finally:
-            if self._on_call:      # 只记动作和结果，不记 Token 和带签名的 URL
-                self._on_call("tianwen", command, int((time.monotonic() - started) * 1000), code, err)
+        self._login_failed_at = 0.0
+        return token
 
-    def create_order(self, *, owner_id: str, room_id: str, cust_id: str, content: str,
-                     rec_time: dt.datetime, type_value: str, reserve: dt.datetime, image_urls: List[str]) -> str:
-        j = self._call("SaveIncidentAccept", [
-            ("ownerID", owner_id), ("roomID", room_id), ("custID", cust_id),
-            ("workOrderReciver", self.cfg.reporter), ("phone", self.cfg.phone),
-            ("workOrderContent", content), ("workOrderRecTime", rec_time.strftime("%Y-%m-%d %H:%M:%S")),
-            ("workOrderType", type_value), ("reserveDate", reserve.strftime("%Y-%m-%d %H:%M:%S")),
-            ("recordID", ""), ("acceptedPeople", ""), ("incidentImgs", ",".join(image_urls)), ("recordUrl", ""),
-        ])
-        data = j.get("data")
-        first = data[0] if isinstance(data, list) and data else data
-        order_id = str(first.get("workOrderID") or "") if isinstance(first, dict) else ""
-        if not order_id:
+    def _login(self) -> str:
+        if not self.cfg.password:
+            raise LoginError("未配置 AI_INSPECTION_TW_PASSWORD")
+        base = self.cfg.base_url.rstrip("/")
+        last = ""
+        for _ in range(max(1, self.cfg.login_attempts)):
+            started = time.monotonic()
+            guid = str(uuid.uuid4())
+            try:
+                img = self._sess.get(f"{base}/RoadFlowWeb/Files/ValidCode", params={"guid": guid},
+                                     timeout=self.cfg.timeout_sec)
+                img.raise_for_status()
+                code = "".join(ch for ch in self._ocr(img.content) if ch.isalnum()).upper()
+                if len(code) != 4:
+                    last = "验证码没认出来"
+                    self._log("login", started, "captcha", last)
+                    continue
+                r = self._sess.post(f"{base}/RoadFlowApi/Home/ValidLogin", timeout=self.cfg.timeout_sec, json={
+                    "account": self.cfg.account, "password": self.cfg.password,
+                    "validcode": code, "validCodeGuid": guid})
+                r.raise_for_status()
+                j = _loads(r.content)
+            except LoginError:
+                raise
+            except Exception as e:  # noqa: BLE001 - 网络不通、识别库没装
+                last = "%s: %s" % (type(e).__name__, e)
+                self._log("login", started, "error", last)
+                continue
+            d = j.get("data") if isinstance(j, dict) else None
+            d = d if isinstance(d, dict) else {}
+            inner = d.get("data") if isinstance(d.get("data"), dict) else {}
+            if d.get("success") and inner.get("token"):
+                token = str(inner["token"])
+                self.tokens.save(token)
+                self._log("login", started, "ok")
+                return token
+            last = str(d.get("msg") or "登录失败")
+            self._log("login", started, "fail", last)
+            if "验证码" not in last:
+                raise LoginError(last)          # 密码错、账号停用：重试没用
+        raise LoginError("登录 %d 次都没成功，最后一次：%s" % (self.cfg.login_attempts, last))
+
+    def token(self, *, force: bool = False) -> str:
+        tok = "" if force else self.tokens.load()
+        exp = token_expiry(tok) if tok else None
+        if tok and (exp is None or exp - clock.now() > dt.timedelta(days=self.cfg.refresh_days)):
+            return tok
+        if self._login_failed_at and time.monotonic() - self._login_failed_at < LOGIN_COOLDOWN_SEC:
+            if tok and exp is not None and exp > clock.now():
+                return tok
+            raise LoginError("最近登录失败过，%d 分钟内不再试" % (LOGIN_COOLDOWN_SEC // 60))
+        try:
+            return self.login()
+        except LoginError:
+            if tok and not force and exp is not None and exp > clock.now():
+                log.warning("天问 token %s 到期，提前续期失败，先用旧的", exp)
+                return tok
+            raise
+
+    def refresh_if_due(self) -> Optional[dt.datetime]:
+        """后台定时调：快到期就续期。返回当前 token 的过期时间。"""
+        tok = self.tokens.load()
+        exp = token_expiry(tok) if tok else None
+        if tok and (exp is None or exp - clock.now() > dt.timedelta(days=self.cfg.refresh_days)):
+            return exp              # 看不出过期时间的 token 用到 401 为止，不每小时重新登录
+        return token_expiry(self.login())
+
+    # ── 调用 ──
+
+    def _request(self, method: str, path: str, action: str, **kw) -> dict:
+        url = self.cfg.base_url.rstrip("/") + self.cfg.crm_prefix + path
+        for attempt in (1, 2):
+            try:
+                token = self.token(force=attempt == 2)
+            except LoginError:
+                raise
+            except Exception as e:  # noqa: BLE001 - 读写 token 时数据库出错：建单请求还没发
+                raise LoginError("取天问 token 出错：%s: %s" % (type(e).__name__, e)) from e
+            started = time.monotonic()
+            code, err = "network", ""
+            try:
+                r = self._sess.request(method, url, timeout=self.cfg.timeout_sec, headers={
+                    "roadflow-token": token, "Accept": "application/json"}, **kw)
+                status = int(getattr(r, "status_code", 200) or 200)
+                if status == 401 and attempt == 1:
+                    code = "http401"              # token 失效（被别处登录顶掉等）：重新登录再来一次
+                    continue
+                if 400 <= status < 500:
+                    code = "http%d" % status      # 请求被明确拒绝，天问没有收下
+                    raise TianwenError(code, "HTTP %d" % status)
+                r.raise_for_status()
+                j = _loads(r.content)
+                if not isinstance(j, dict):
+                    raise ValueError("响应不是 JSON 对象")
+                code = str(j.get("code"))
+                if code != "200":
+                    err = str(j.get("msg") or "")[:200]
+                    auth = code in ("401", "403") or any(k in err.lower().replace(" ", "") for k in _AUTH_HINTS)
+                    if auth and attempt == 1:
+                        continue                  # 响应体里说 token 失效：重新登录再来一次
+                    if auth:
+                        raise TianwenError(j.get("code"), err)    # 重新登录后仍被拒：确定没收下
+                    if any(k in err for k in _REJECT_HINTS):
+                        raise TianwenError(j.get("code"), err)
+                    raise TianwenUncertain(f"{action}: 天问返回 {code} {err}")
+                return j
+            except (TianwenError, TianwenUncertain) as e:
+                err = err or str(e)
+                raise
+            except Exception as e:  # noqa: BLE001
+                err = type(e).__name__
+                if _not_sent(e):
+                    code = "connect"
+                    raise TianwenError(code, f"{action}: 连不上天问（{err}）") from e
+                # 读超时、断连、5xx、响应读不懂：不知道天问收没收到
+                raise TianwenUncertain(f"{action}: {err}") from e
+            finally:
+                self._log(action, started, code, err)
+        raise TianwenError("http401", "重新登录后仍然 401")
+
+    def create_order(self, *, comm_id: str, type_id: str, place_name: str, content: str,
+                     reserve: dt.datetime, image_urls: List[str]) -> str:
+        body = {
+            "commId": comm_id, "bigtypeId": type_id, "incidentPlace": 1, "regionPlaceName": place_name,
+            "incidentContent": content, "incidentman": self.cfg.reporter, "linktel": self.cfg.phone,
+            "incident_method": self.cfg.incident_method, "incident_source": self.cfg.incident_source,
+            "reservedate": reserve.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        if image_urls:
+            body["file"] = json.dumps(list(image_urls), ensure_ascii=False)
+        j = self._request("POST", "/IncidentRecordController/thirdparty/incident/add", "incident/add", json=body)
+        order_id = j.get("data")
+        if not isinstance(order_id, str) or not order_id.strip():
             raise TianwenUncertain("建单返回成功但没有工单号")
-        return order_id
+        return order_id.strip()
 
-    def query(self, owner_id: str, start: dt.datetime, end: dt.datetime, *, content_like: str = "",
-              phone: str = "", page_size: int = 100, max_pages: int = 50) -> List[dict]:
-        out: List[dict] = []
-        for page in range(1, max_pages + 1):
-            params = [("pageIndex", page), ("pageSize", page_size), ("ownerID", owner_id),
-                      ("serviceTimeB", start.strftime("%Y-%m-%d %H:%M:%S")),
-                      ("serviceTimeE", end.strftime("%Y-%m-%d %H:%M:%S"))]
-            if content_like:
-                params.append(("workOrderContent", content_like))
-            if phone:
-                params.append(("phone", phone))
-            j = self._call("IncidentAccepts", params)
-            data = j.get("data") or []
-            if not isinstance(data, list):
-                raise TianwenUncertain("查询返回的 data 不是列表")
-            out.extend(d for d in data if isinstance(d, dict))
-            if len(data) < page_size or page >= int(j.get("totalPage") or 0):
-                return out
-        raise TooManyPages("查询页数超过上限，结果不完整")
+    def query(self, *a, **k) -> List[dict]:
+        # 天问还没有查询接口（预计查数据库）。接上之前 query_enabled 必须保持 False；
+        # 接上时注意 verify/poll 里用的还是旧接口的字段名 workOrderID / workOrderContent / workOrderState。
+        raise TianwenUncertain("天问还没有查询接口")
 
     def type_tree(self) -> list:
-        return self._call("IncidentTypeTree", []).get("data") or []
+        return self._request("GET", "/IncidentRecordController/thirdparty/incident/types", "incident/types"
+                             ).get("data") or []
 
 
 # ── 事件进来时 ──
@@ -182,12 +366,25 @@ def _set(conn, order: dict, **values) -> None:
     db.update(conn, "ai_inspection_order", values, "id=%s", (order["id"],))
 
 
+def category_of(ev: dict) -> str:
+    """现场 AI 给的类别；没给（老版本、模型没按格式答）时按摄像头场景兜底：环境类算保洁，其余算秩序"""
+    cat = str(ev.get("category") or "").strip()
+    if cat in CATEGORIES:
+        return cat
+    return "保洁" if "环境" in str(ev.get("scene") or "") else "秩序"
+
+
+def place_of(ev: dict) -> str:
+    """天问公区名称：直接用摄像头名称（天问不校验）"""
+    return (ev["point_name"] or ev["point_key"] or "").strip()[:100]
+
+
 def content_for(ev: dict) -> str:
     place = "%s%s·%s" % (ev["plot"], ev["sub_plot"], ev["point_name"] or ev["point_key"])
     reason = (ev["ai_reason"] or "").strip().replace("\n", " ")[:120]
     # 事件号放在最前面：查证靠它在天问里找单，内容被截断也不会丢
     return "【AI巡检 %s】%s·%s：%s。首次发现 %s。AI 视频巡检自动报事，如有疑问请联系信息部。" % (
-        event_tag(ev["event_id"]), place, ev["rule_name"] or ev["rule_code"], reason,
+        event_tag(ev["event_id"]), place, category_of(ev), reason,
         ev["first_alarm_at"].strftime("%Y-%m-%d %H:%M"))
 
 
@@ -210,9 +407,10 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
         return
     site = configpkg.site_row(conn, ev["plot"], ev["sub_plot"])
     rule = _rule(conn, ev["rule_code"]) or {}
-    missing = [name for name, val in (("天问项目", site["tw_owner_id"]), ("公区房屋", site["tw_room_id"]),
-                                      ("公区客户", site["tw_cust_id"]), ("天问分类", rule.get("tw_type_value")))
-               if not val]
+    category = category_of(ev)
+    type_id = (cfg.type_ids or {}).get(category, "")
+    missing = [name for name, val in (("天问项目", site["tw_owner_id"]), ("天问分类（%s）" % category, type_id),
+                                      ("摄像头名称", place_of(ev))) if not val]
     if missing:
         # 映射缺项不建单，不发不完整的请求；运维补齐映射后会重新排队
         if order["state"] != "pending_config":
@@ -232,14 +430,24 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
         raise Wait("首次报警图还没到")              # 最多等 5 分钟，等不到先建单
     urls = [store.signed_url(ev["event_id"], "first")] if "first" in imgs else []
     due = ev["first_alarm_at"] + dt.timedelta(minutes=int(rule.get("sla_minutes") or 120))
+    try:
+        ctx.tianwen.token()                         # 先登录：登不上不算一次建单，也不进「发送中」
+    except Exception as e:  # noqa: BLE001
+        outbox.ops_alert(conn, f"tw-login:{clock.now():%Y%m%d}",
+                         "天问登录失败，建单暂停、10 分钟后再试：%s。可在服务器上执行 run.sh tw-login" % e)
+        raise Wait("天问登录失败：%s" % e, 600)
     _set(conn, order, state="sending", attempts=order["attempts"] + 1, sent_at=clock.now(),
          tw_owner_id=site["tw_owner_id"], due_at=due)
     try:
         order_id = ctx.tianwen.create_order(
-            owner_id=site["tw_owner_id"], room_id=site["tw_room_id"], cust_id=site["tw_cust_id"],
-            content=content_for(ev), rec_time=ev["first_alarm_at"], type_value=rule["tw_type_value"],
-            reserve=due, image_urls=urls)
+            comm_id=site["tw_owner_id"], type_id=type_id, place_name=place_of(ev),
+            content=content_for(ev), reserve=due, image_urls=urls)
     except TianwenUncertain as e:
+        if not cfg.query_enabled:
+            # 没法查天问收没收到：不自动重发（会重复建单），交给人去天问里看
+            _set(conn, order, state="manual", last_error=("建单结果不明，请到天问里确认有没有这张单：%s" % e)[:512])
+            notify(conn, ev, "order_unknown")
+            return
         with db.transaction(conn):                  # 改状态和排查证任务一起成功或一起失败
             _set(conn, order, state="verifying", verify_count=0, last_error=str(e)[:512])
             outbox.enqueue(conn, "tw_verify", f"tw_verify:{ev['event_id']}:{order['attempts'] + 1}:0",
@@ -261,6 +469,11 @@ def verify(conn, ctx: Ctx, store, job: dict) -> None:
     ev = events.get(conn, job["event_id"])
     order = get_order(conn, job["event_id"])
     if ev is None or order is None or order["state"] != "verifying":
+        return
+    if not ctx.cfg.tianwen.query_enabled:
+        _set(conn, order, state="manual",
+             last_error=("建单结果不明，请到天问里确认有没有这张单：%s" % order["last_error"])[:512])
+        notify(conn, ev, "order_unknown")
         return
     start = ev["first_alarm_at"] - dt.timedelta(days=1)
     found = ctx.tianwen.query(order["tw_owner_id"], start, clock.now() + dt.timedelta(days=1),
@@ -338,7 +551,7 @@ def poll(conn, ctx: Ctx, store) -> dict:
     by_owner: dict = {}
     for o in rows:
         by_owner.setdefault(o["tw_owner_id"], []).append(o)
-    result = {"projects": len(by_owner), "closed": 0, "overdue": 0}
+    result = {"projects": len(by_owner), "closed": 0}
     now = clock.now()
     for owner, orders in by_owner.items():
         start = min(o["first_alarm_at"] for o in orders) - dt.timedelta(hours=1)
@@ -375,8 +588,54 @@ def poll(conn, ctx: Ctx, store) -> dict:
                     result["closed"] += 1
                     continue
                 _set(conn, o, **values)
-            if o["due_at"] and now > o["due_at"] and not o["overdue_notified"]:
-                _set(conn, o, overdue_notified=1)
-                notify(conn, ev, "overdue")
-                result["overdue"] += 1
     return result
+
+
+def check_overdue(conn) -> int:
+    """建了单、过了处理时限、事件还开着：提醒一次（不依赖天问查询）"""
+    rows = db.query(conn, "SELECT o.* FROM ai_inspection_order o JOIN ai_inspection_event e "
+                          "ON e.event_id=o.event_id WHERE o.state='created' AND o.is_closed=0 "
+                          "AND o.overdue_notified=0 AND o.due_at IS NOT NULL AND o.due_at<%s AND e.status='open'",
+                    (clock.now(),))
+    for o in rows:
+        _set(conn, o, overdue_notified=1)
+        notify(conn, events.get(conn, o["event_id"]), "overdue")
+    return len(rows)
+
+
+def untrack_closed(conn) -> int:
+    """没有查询接口时：事件关了（现场恢复、飞书改判、运维关），工单就不再跟踪，图片按期清理。
+    天问那边的单由人去结（恢复时已经提醒过）。事件关了还在「待配置」的单不会再建，直接取消。"""
+    now = clock.now()
+    cancel_stale_pending_config(conn)
+    return db.execute(conn, "UPDATE ai_inspection_order SET is_closed=1, closed_at=%s, updated_at=%s "
+                            "WHERE is_closed=0 AND state IN ('created','manual') AND event_id IN ("
+                            "SELECT event_id FROM ai_inspection_event WHERE status='closed')", (now, now))
+
+
+def cancel_stale_pending_config(conn) -> int:
+    """事件已经关了、还在「待配置」的单：补齐映射也不会再建，取消掉，图片按期清理"""
+    now = clock.now()
+    return db.execute(conn, "UPDATE ai_inspection_order SET state='cancelled', is_closed=1, closed_at=%s, "
+                            "updated_at=%s, last_error='事件已关闭，未建单' WHERE is_closed=0 AND state='pending_config' "
+                            "AND event_id IN (SELECT event_id FROM ai_inspection_event WHERE status='closed')", (now, now))
+
+
+def link_manual(conn, event_id: str, order_id: str) -> bool:
+    """运维在天问里查到了这张单：把工单号关联上，按已建单继续"""
+    order = get_order(conn, event_id)
+    if order is None or order["state"] not in ("manual", "verifying"):
+        return False
+    _set(conn, order, state="created", tw_order_id=order_id.strip()[:64], last_error="")
+    return True
+
+
+def resend_manual(conn, event_id: str) -> bool:
+    """运维确认天问里没有这张单：清掉次数重新建"""
+    order = get_order(conn, event_id)
+    ev = events.get(conn, event_id)
+    if order is None or ev is None or order["state"] != "manual" or ev["status"] != "open":
+        return False
+    _set(conn, order, state="pending", attempts=0, verify_count=0, last_error="")
+    outbox.enqueue(conn, "tw_create", f"tw_create:{event_id}:resend{clock.now():%Y%m%d%H%M%S}", event_id=event_id)
+    return True

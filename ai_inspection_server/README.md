@@ -31,7 +31,7 @@ app/
   notify.py         飞书卡片提醒
   channels/
     feishu_biz.py   飞书渠道：写业务表、读回判定结果、回写点位状态和心跳
-    tianwen.py      天问渠道：建单、查证、状态同步
+    tianwen.py      天问渠道：登录（自动识别验证码）、建单、查证、状态同步
   feishu.py         飞书客户端（读表一律走 search 接口）
   crypto.py         整行加密、令牌、链接签名
   manage.py         运维命令行
@@ -79,8 +79,9 @@ curl https://chat.wy-jf.com:13121/ai_inspection/v1/healthz
 - `env` 是给 systemd 读的格式：值不加引号，也不要用 shell 的 `source` 去读它（密码里有特殊字符会被 shell 改掉）。
   手动执行运维命令一律用 `/opt/ai-inspection/run.sh <命令>`，它按 systemd 的方式读 `env`。
 - `src` 是软链接，`cd src` 之后的 `..` 指向 `releases/`，不是 `/opt/ai-inspection`。命令里用绝对路径。
-- `env` 里 `AI_INSPECTION_OPS_CHAT_ID`（运维群）和 `AI_INSPECTION_TW_TOKEN`（天问 Token）还是空的：
-  中台自身的告警现在发不出去，天问渠道不会工作。
+- `env` 里 `AI_INSPECTION_OPS_CHAT_ID`（运维群）还是空的：中台自身的告警现在发不出去。
+- 天问渠道要在 `env` 里配 `AI_INSPECTION_TW_PASSWORD`（「AI视频巡检」账号的密码），不配就不建单。
+  旧的 `AI_INSPECTION_TW_TOKEN` 不再使用，可以删掉。
 
 证书：接口服务直接读 `/data/ai400/ai_workorder/ssl/wyjf/` 下现成的 `chat.wy-jf.com` 证书（到 2027-01-30）。
 手工换证书后要 `systemctl restart ai-inspection-api`。
@@ -242,5 +243,29 @@ cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观�
 ## 还没做的
 
 - 证书自动续期。
-- 天问方未答复的几项，代码里先按默认值处理，联调时要改：结单 / 作废的状态名（`config.yaml` 的 `closed_states`、`void_states`）、
-  卡片上「在天问中处理」的跳转入口、天问是否校验手机号格式。
+- 天问查询接口（预计查数据库）。没有之前 `query_enabled` 是关的：建单结果不明（超时、断连）的单转人工，
+  不自动重发；不同步天问工单状态，事件靠现场画面恢复来关，恢复时提醒人去天问结单。
+  有了之后打开 `query_enabled`，并按实际状态名改 `closed_states`、`void_states`。
+- 卡片上「在天问中处理」的跳转入口。
+
+## 天问渠道（2026-11 新工单接口）
+
+- 登录：账号「AI视频巡检」+ 密码 + 4 位图片验证码，换 `roadflow-token`（JWT，30 天）。验证码由 ddddocr 识别，
+  认错就换一张，最多 6 次。token 加密存在 `ai_inspection_kv`，后台进程每小时看一次，剩不到 3 天就重新登录；
+  登不上每天在运维群提醒一次。手动登录：`run.sh tw-login`。同一账号多处登录互不影响。
+- 建单：`POST {base}/crm/IncidentRecordController/thirdparty/incident/add`，公区报事。
+  - `commId`：地块的天问项目 ID，`run.sh set-site <地块> [子地块] --tw-comm <项目ID>` 配置。
+  - `bigtypeId`：按现场 AI 给的类别（保洁 / 绿化 / 秩序）选，对应关系在 `tianwen.type_ids`。
+    现场没给类别（3.0.2 以前的版本、模型没按格式答）时按摄像头场景分类兜底：环境类算保洁，其余算秩序。
+  - `regionPlaceName`：摄像头名称（天问不校验）。
+  - `incident_method`、`incident_source` 都传 8（自查报事）；`file` 是中台图片链接的 JSON 数组字符串。
+- 什么时候重发：天问明确拒收（HTTP 4xx、报「不能为空」「不存在」、连不上）才按退避重发；
+  超时、断连、5xx、其他业务报错都可能已经落单，算「结果不明」，转人工，运维群收到「建单结果不明，请先到天问查重」。
+  在天问里按事件号（`AIX-…`）搜内容：查到了 `run.sh tw-link <事件号> <工单号>`，确认没有 `run.sh tw-resend <事件号>`。
+- 登录失败不消耗建单次数：工单等 10 分钟再试，同一进程 10 分钟内不再登录；运维群每天提醒一次。
+- 没有查询接口时：事件关闭后（现场恢复、飞书改判、运维关）工单不再跟踪，图片按期清理；
+  过了处理时限、事件还开着的工单照常提醒一次。
+- 项目 ID：2026-11-12 按 `reference/地块ID映射表.xlsx` 写入 156 个地块，一个标准地块对应多个天问项目时
+  优先同名、否则取公区最多的（选用结果在 `reference/地块ID选用结果.xlsx`）。金俊广场不在表里，还没填。
+  以后新出现的子地块是空的，建单会进「待配置」，用 `set-site --tw-comm` 补。
+- 规则上的 `tw_type_value`、地块上的 `tw_room_id`、`tw_cust_id` 是旧接口用的，新接口不再需要。

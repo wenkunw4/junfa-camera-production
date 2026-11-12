@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 try:
     import yaml
@@ -70,12 +70,25 @@ class ImageConfig:
 
 @dataclass
 class TianwenConfig:
-    base_url: str = "http://twhr.wy-jf.com:9998"
-    token: str = ""
-    class_name: str = "IncidentAccept_JF"
+    """天问新工单接口（2026-11 起）：登录拿 roadflow-token，JSON 建单。旧的 XML/MD5 接口已停用。"""
+    base_url: str = "https://twhr.wy-jf.com"
+    crm_prefix: str = "/crm"
+    account: str = "AI视频巡检"
+    password: str = ""             # 环境变量 AI_INSPECTION_TW_PASSWORD；不配就不建单
     reporter: str = "AI视频巡检"
     phone: str = "10000000001"
+    incident_method: int = 8       # 报事方式：自查报事
+    incident_source: int = 8       # 报事来源：自查报事
+    #: AI 类别 → 天问分类 id（物业类下的叶子）
+    type_ids: Dict[str, str] = field(default_factory=lambda: {
+        "秩序": "76b4bbea-0b15-4261-b8db-94e5da1065df",
+        "保洁": "bea0164c-f247-488c-81ce-89800c31e1c2",
+        "绿化": "3c3a7927-0438-4853-a7b6-9e74f77d01dd",
+    })
+    refresh_days: int = 3          # token 剩不到几天就重新登录
+    login_attempts: int = 6        # 验证码认错时重试几次
     timeout_sec: int = 20
+    query_enabled: bool = False    # 天问还没有查询接口：结果不明的单转人工，不做状态同步
     poll_sec: int = 300
     daily_limit: int = 500
     max_attempts: int = 5
@@ -124,7 +137,8 @@ _ENV = (
     ("FEISHU_APP_ID", "feishu", "app_id"), ("FEISHU_APP_SECRET", "feishu", "app_secret"),
     ("AI_INSPECTION_OPS_CHAT_ID", "feishu", "ops_chat_id"),
     ("AI_INSPECTION_IMAGE_ROOT", "image", "root"),
-    ("AI_INSPECTION_TW_TOKEN", "tianwen", "token"),
+    ("AI_INSPECTION_TW_ACCOUNT", "tianwen", "account"),
+    ("AI_INSPECTION_TW_PASSWORD", "tianwen", "password"),
     ("AI_INSPECTION_TW_BASE_URL", "tianwen", "base_url"),
     ("AI_INSPECTION_ADMIN_TOKEN", "api", "admin_token"),
     ("AI_INSPECTION_DATA_KEY", "api", "data_key"),

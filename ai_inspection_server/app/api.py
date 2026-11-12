@@ -60,6 +60,7 @@ class EventIn(BaseModel):
     count: int = 0
     ai_status: str = ""
     ai_reason: str = ""
+    category: str = ""
     boxes: Optional[List[dict]] = None
     duration_ms: int = 0
 

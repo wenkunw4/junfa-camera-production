@@ -116,6 +116,8 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
                 values["last_alarm_at"] = max(at, ev["last_alarm_at"])
             if body.get("ai_reason"):
                 values["ai_reason"] = str(body["ai_reason"])
+            if not ev.get("category") and clean_category(body.get("category")):
+                values["category"] = clean_category(body.get("category"))
             if boxes:
                 values["boxes_json"] = json.dumps(boxes, ensure_ascii=False)
         else:
@@ -130,6 +132,15 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
             store.set_expiry(conn, ev)
         _dispatch(conn, ctx, site, ev, action, seq)
         return public(ev)
+
+
+CATEGORIES = ("保洁", "绿化", "秩序")
+
+
+def clean_category(value) -> str:
+    """现场 AI 给的类别：只认保洁 / 绿化 / 秩序，其余当没给（建天问单时按摄像头场景兜底）"""
+    v = str(value or "").strip()
+    return v if v in CATEGORIES else ""
 
 
 def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int, at, now) -> dict:
@@ -156,6 +167,7 @@ def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int
         "channel": site["channel"], "status": "open", "alarm_count": max(1, int(body.get("count") or 1)),
         "last_seq": seq, "ai_status": str(body.get("ai_status") or "违规")[:32],
         "ai_reason": str(body.get("ai_reason") or ""),
+        "category": clean_category(body.get("category")),
         "boxes_json": json.dumps(boxes, ensure_ascii=False) if boxes else None,
         "duration_ms": int(body.get("duration_ms") or 0),
         "first_alarm_at": at, "last_alarm_at": at, "created_at": now, "updated_at": now,

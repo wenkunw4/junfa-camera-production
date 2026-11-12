@@ -88,6 +88,10 @@ def to_sqlite(ddl: str) -> list:
             else:
                 cols.append(line)
         out.append("CREATE TABLE %s (%s)" % (name, ", ".join(cols)))
+    for name, col in re.findall(r"ALTER TABLE (\w+)\s+ADD COLUMN (.*?);", ddl, re.S):
+        col = re.sub(r"\s+COMMENT '.*?'", "", col.strip())
+        col = re.sub(r"\s+AFTER \w+$", "", col)
+        out.append("ALTER TABLE %s ADD COLUMN %s" % (name, col))
     return out
 
 
@@ -261,7 +265,7 @@ class FakeTianwen:
         if err is None or self.accept_on_error:
             self._n += 1
             self.orders.append({"workOrderID": "W%04d" % self._n, "workOrderContent": kw["content"],
-                                "workOrderState": "未分派", "ownerID": kw["owner_id"], "detailUrl": "http://tw/d"})
+                                "workOrderState": "未分派", "ownerID": kw["comm_id"], "detailUrl": "http://tw/d"})
         if err is not None:
             raise err
         return self.orders[-1]["workOrderID"]
@@ -276,6 +280,13 @@ class FakeTianwen:
     def type_tree(self):
         return []
 
+    login_error = None                # 登录失败时抛这个
+
+    def token(self, force=False):
+        if self.login_error is not None:
+            raise self.login_error
+        return "tok"
+
 
 @pytest.fixture
 def cfg(tmp_path):
@@ -284,7 +295,7 @@ def cfg(tmp_path):
     c.api.url_secret = "url-secret"
     c.api.admin_token = "admin-token"
     c.image.root = str(tmp_path / "images")
-    c.tianwen.token = "tw-token"
+    c.tianwen.password = "tw-password"
     c.feishu.ops_chat_id = "oc_ops"
     return c
 

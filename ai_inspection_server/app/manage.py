@@ -41,7 +41,14 @@ def main(argv=None) -> int:
     p = sub.add_parser("set-site")
     p.add_argument("plot")
     p.add_argument("sub_plot", nargs="?", default="")
-    p.add_argument("--channel", choices=("feishu", "tianwen", "none"), required=True)
+    p.add_argument("--channel", choices=("feishu", "tianwen", "none"))
+    p.add_argument("--tw-comm", help="天问新系统项目 ID（建单的 commId）")
+    sub.add_parser("tw-login", help="立即登录天问（自动识别验证码），打印 token 到期时间")
+    p = sub.add_parser("tw-link", help="结果不明的单在天问里查到了：关联工单号")
+    p.add_argument("event_id")
+    p.add_argument("order_id")
+    p = sub.add_parser("tw-resend", help="结果不明的单确认天问里没有：重新建单")
+    p.add_argument("event_id")
     sub.add_parser("overview")
     p = sub.add_parser("import-tracking")
     p.add_argument("plot")
@@ -86,10 +93,33 @@ def main(argv=None) -> int:
                     m["machine_id"], m["plot"], m["sub_plot"], m["cur_version"] or "-",
                     m["last_heartbeat_at"] or "-", "" if m["is_enabled"] else "（已吊销）"))
         elif args.cmd == "set-site":
-            n = db.update(conn, "ai_inspection_site", {"channel": args.channel, "updated_at": clock.now()},
-                          "plot=%s AND sub_plot=%s", (args.plot, args.sub_plot))
+            values = {"updated_at": clock.now()}
+            if args.channel:
+                values["channel"] = args.channel
+            if args.tw_comm is not None:
+                values["tw_owner_id"] = args.tw_comm.strip()
+            if len(values) == 1:
+                print("要改什么？--channel 或 --tw-comm")
+                return 2
+            n = db.update(conn, "ai_inspection_site", values, "plot=%s AND sub_plot=%s", (args.plot, args.sub_plot))
             sync.bump_site(conn, args.plot, args.sub_plot)
-            print("已切到 %s" % args.channel if n else "没有这个地块，或渠道本来就是这个")
+            if n and args.tw_comm:
+                from .channels import tianwen
+                print("补齐映射后重新排队的工单：%s" % tianwen.requeue_pending_config(conn, plot=args.plot))
+            print("已更新：%s" % ", ".join("%s=%s" % kv for kv in values.items() if kv[0] != "updated_at")
+                  if n else "没有这个地块")
+        elif args.cmd in ("tw-link", "tw-resend"):
+            from .channels import tianwen
+            eid = args.event_id.strip().lower().removeprefix("aix-")
+            ok = (tianwen.link_manual(conn, eid, args.order_id) if args.cmd == "tw-link"
+                  else tianwen.resend_manual(conn, eid))
+            print("已处理" if ok else "没找到可处理的工单（事件号不对，或工单不在待人工状态）")
+            if not ok:
+                return 1
+        elif args.cmd == "tw-login":
+            ctx = runtime.build(cfg, with_feishu=False, with_tianwen=True)
+            from .channels.tianwen import token_expiry
+            print("天问登录成功，token 到期：%s" % token_expiry(ctx.tianwen.login()))
         elif args.cmd == "import-tracking":
             from . import images
             from .import_tracking import run_for_site

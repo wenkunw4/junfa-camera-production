@@ -1,13 +1,13 @@
 """天问渠道：建单、防重复、查证、状态同步、提醒"""
 from __future__ import annotations
 
+import base64
 import datetime as dt
-import hashlib
-import uuid
+import json
 
 import pytest
 
-from app import db, worker
+from app import clock, db, worker
 from app.channels import tianwen as tw
 from app.config import TianwenConfig
 from conftest import ADMIN, API, BIZ_APP, BIZ_TABLE, PLOT_A
@@ -31,15 +31,23 @@ def cards(ctx, title_part=""):
     return [s for s in ctx.feishu.sent if "card" in s and title_part in s["card"]["header"]["title"]["content"]]
 
 
+CLEAN, GREEN, ORDER = ("bea0164c-f247-488c-81ce-89800c31e1c2", "3c3a7927-0438-4853-a7b6-9e74f77d01dd",
+                       "76b4bbea-0b15-4261-b8db-94e5da1065df")
+
+
 @pytest.fixture
 def tw_site(client, machine):
-    """观云海切到天问渠道，映射配齐"""
+    """观云海切到天问渠道，配好天问项目 ID"""
     assert client.patch(API + "/admin/sites", headers=ADMIN, json={
-        "plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "OWNER-1", "tw_room_id": "ROOM-1",
-        "tw_cust_id": "CUST-1"}).status_code == 200
-    assert client.patch(API + "/admin/rules/" + RULE, headers=ADMIN, json={
-        "tw_type_value": "100000092", "sla_minutes": 120}).status_code == 200
+        "plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "OWNER-1"}).status_code == 200
+    assert client.patch(API + "/admin/rules/" + RULE, headers=ADMIN, json={"sla_minutes": 120}).status_code == 200
     return machine
+
+
+@pytest.fixture
+def with_query(ctx):
+    """以后天问给了查询（预计查数据库）：结果不明先查证、定时同步状态"""
+    ctx.cfg.tianwen.query_enabled = True
 
 
 def alarm(client, machine, conn, ctx, store, now):
@@ -49,58 +57,163 @@ def alarm(client, machine, conn, ctx, store, now):
     return eid
 
 
-# ── 签名与请求格式 ──
+# ── 登录与请求格式 ──
 
-def test_signature_is_md5_of_escaped_attribute_date_token(now):
-    c = tw.TianwenClient(TianwenConfig(token="20211020IncidentAccept_JF"))
-    attr = c.attribute([("ownerID", "A&B"), ("workOrderContent", "<垃圾>")])
-    assert attr == "<Attributes><ownerID>A&amp;B</ownerID><workOrderContent>&lt;垃圾&gt;</workOrderContent></Attributes>"
-    expected = hashlib.md5((attr + "20261110" + "20211020IncidentAccept_JF").encode("utf-8")).hexdigest()
-    assert c.sign(attr) == expected
-    now.tick(hours=14)                                    # 跨过午夜，签名跟着日期变
-    assert c.sign(attr) != expected
+def jwt(exp: dt.datetime) -> str:
+    part = base64.urlsafe_b64encode(json.dumps({"UserId": "u", "exp": clock.to_ms(exp) // 1000}).encode()).decode()
+    return "h." + part.rstrip("=") + ".s"
 
 
-def test_client_classifies_failures(monkeypatch, now):
+class Resp:
+    def __init__(self, payload=None, status=200, content=None):
+        self.status_code = status
+        text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+        self.content = content if content is not None else text.encode("utf-8")
+
+    def raise_for_status(self):
+        if self.status_code >= 500:
+            import requests
+            raise requests.HTTPError(str(self.status_code))
+
+
+class FakeSession:
+    """天问那边：验证码、登录、建单接口"""
+
+    def __init__(self, now):
+        self.now, self.logins, self.calls = now, [], []
+        self.login_msgs: list = []           # 依次返回的登录失败消息，空了就成功
+        self.answers: list = []              # 依次返回给建单/查分类的响应
+
+    def get(self, url, params=None, timeout=None):
+        assert url.endswith("/RoadFlowWeb/Files/ValidCode") and params["guid"]
+        return Resp(content=b"captcha")
+
+    def post(self, url, json=None, timeout=None):
+        assert url.endswith("/RoadFlowApi/Home/ValidLogin")
+        self.logins.append(json)
+        if self.login_msgs:
+            return Resp({"code": 0, "data": {"success": False, "msg": self.login_msgs.pop(0)}})
+        token = jwt(self.now.now() + dt.timedelta(days=30)) + str(len(self.logins))
+        # 响应有时是包了一层的 JSON 字符串
+        return Resp(json_dumps({"code": 0, "data": {"success": True, "data": {"token": token}}}))
+
+    def request(self, method, url, timeout=None, headers=None, **kw):
+        self.calls.append({"method": method, "url": url, "token": headers["roadflow-token"], **kw})
+        ans = self.answers.pop(0)
+        if isinstance(ans, Exception):
+            raise ans
+        return ans
+
+
+def json_dumps(obj):
+    return json.dumps(json.dumps(obj, ensure_ascii=False))
+
+
+@pytest.fixture
+def client_tw(now):
+    c = tw.TianwenClient(TianwenConfig(password="pw"), ocr=lambda png: "AB12")
+    c._sess = FakeSession(now)
+    return c
+
+
+def test_login_retries_wrong_captcha_and_keeps_token_until_near_expiry(client_tw, now):
+    s = client_tw._sess
+    s.login_msgs = ["验证码错误", "验证码错误"]
+    s.answers = [Resp({"code": 200, "msg": "操作成功", "data": [{"id": "x"}]})] * 3
+    assert client_tw.type_tree() == [{"id": "x"}]
+    assert len(s.logins) == 3 and s.logins[-1]["validcode"] == "AB12" and s.logins[-1]["account"] == "AI视频巡检"
+    first = s.calls[0]["token"]
+    assert tw.token_expiry(first) == now.now() + dt.timedelta(days=30)
+    now.tick(days=26)
+    client_tw.type_tree()
+    assert len(s.logins) == 3 and s.calls[-1]["token"] == first        # 还剩 4 天：不重新登录
+    now.tick(days=2)
+    client_tw.type_tree()
+    assert len(s.logins) == 4 and s.calls[-1]["token"] != first        # 只剩 2 天：提前续期
+
+
+def test_wrong_password_stops_at_once(client_tw):
+    client_tw._sess.login_msgs = ["用户名或密码错误"]
+    with pytest.raises(tw.LoginError):
+        client_tw.login()
+    assert len(client_tw._sess.logins) == 1
+
+
+def test_unreadable_captcha_never_posts_a_guess(now):
+    c = tw.TianwenClient(TianwenConfig(password="pw", login_attempts=3), ocr=lambda png: "A?")
+    c._sess = FakeSession(now)
+    with pytest.raises(tw.LoginError, match="3 次"):
+        c.login()
+    assert c._sess.logins == []
+
+
+@pytest.mark.parametrize("expired", [Resp(status=401), Resp({"code": 401, "msg": "token已失效", "data": None})])
+def test_401_logs_in_again_and_retries_once(client_tw, expired):
+    s = client_tw._sess
+    s.answers = [expired, Resp({"code": 200, "msg": "提交成功", "data": "f0cd83ad-uuid"})]
+    assert client_tw.create_order(comm_id="C", type_id="T", place_name="P", content="x",
+                                  reserve=dt.datetime(2026, 11, 13, 10), image_urls=[]) == "f0cd83ad-uuid"
+    assert len(s.logins) == 2 and s.calls[0]["token"] != s.calls[1]["token"]
+
+
+def test_failed_login_cools_down_instead_of_retrying_every_order(client_tw):
+    s = client_tw._sess
+    s.login_msgs = ["账号已停用"]
+    with pytest.raises(tw.LoginError):
+        client_tw.token()
+    with pytest.raises(tw.LoginError, match="不再试"):
+        client_tw.token()                                             # 冷却中：不再去登录
+    assert len(s.logins) == 1
+
+
+def test_token_store_error_is_a_login_error_not_a_crash(client_tw):
+    class Broken:
+        def load(self):
+            raise RuntimeError("MySQL server has gone away")
+    client_tw.tokens = Broken()
+    with pytest.raises(tw.LoginError):
+        client_tw.create_order(comm_id="C", type_id="T", place_name="P", content="x",
+                               reserve=dt.datetime(2026, 11, 13, 10), image_urls=[])
+
+
+def test_create_body_and_failure_classes(client_tw, now):
     import requests
-    c = tw.TianwenClient(TianwenConfig(token="t"))
-    seen = {}
+    s = client_tw._sess
+    kw = dict(comm_id="00C24387", type_id=CLEAN, place_name="G1-3栋1楼大堂", content="【AI巡检 AIX-1】内容",
+              reserve=dt.datetime(2026, 11, 13, 10), image_urls=["https://h/img/a.jpg?m=1&sig=s"])
+    s.answers = [Resp({"code": 200, "msg": "提交成功", "data": "f0cd83ad-bedb"})]
+    assert client_tw.create_order(**kw) == "f0cd83ad-bedb"
+    call = s.calls[-1]
+    assert call["method"] == "POST" and call["url"] == (
+        "https://twhr.wy-jf.com/crm/IncidentRecordController/thirdparty/incident/add")
+    body = call["json"]
+    assert body == {"commId": "00C24387", "bigtypeId": CLEAN, "incidentPlace": 1, "regionPlaceName": "G1-3栋1楼大堂",
+                    "incidentContent": "【AI巡检 AIX-1】内容", "incidentman": "AI视频巡检", "linktel": "10000000001",
+                    "incident_method": 8, "incident_source": 8, "reservedate": "2026-11-13 10:00:00",
+                    "file": json.dumps(["https://h/img/a.jpg?m=1&sig=s"])}
+    assert json.loads(body["file"]) == kw["image_urls"]              # 图片是 JSON 数组再写成字符串
+    for rejected in (Resp({"code": 500, "msg": "报事大类不存在", "data": None}),
+                     Resp({"code": 500, "msg": "项目ID、报事内容和工单类别ID不能为空", "data": None}),
+                     Resp(status=414), requests.ConnectTimeout(),
+                     requests.ConnectionError("NewConnectionError: [Errno 111] Connection refused")):
+        s.answers = [rejected]                                        # 天问肯定没收下：可以放心重发
+        with pytest.raises(tw.TianwenError) as e:
+            client_tw.create_order(**kw)
+        assert not isinstance(e.value, tw.TianwenUncertain)
+    for bad in (Resp("not json"), Resp({"code": 200, "data": None}), Resp({"code": 200, "data": ["x"]}),
+                Resp(status=502), requests.ReadTimeout(), requests.ConnectionError("RemoteDisconnected"),
+                Resp({"code": 500, "msg": "系统异常，请联系管理员", "data": None}),
+                Resp({"code": 500, "msg": "获取登录用户失败", "data": None}),     # 带「登录」二字不等于 token 失效
+                requests.exceptions.SSLError("SSLEOFError: EOF occurred in violation of protocol")):
+        s.answers = [bad]                                             # 可能已经落单：结果不明
+        with pytest.raises(tw.TianwenUncertain):
+            client_tw.create_order(**kw)
 
-    class Resp:
-        def __init__(self, payload):
-            self.payload = payload
 
-        def raise_for_status(self):
-            pass
-
-        def json(self):
-            if isinstance(self.payload, Exception):
-                raise self.payload
-            return self.payload
-
-    def fake_get(url, timeout):
-        seen["url"] = url
-        return Resp(seen["payload"])
-
-    monkeypatch.setattr(c._sess, "get", fake_get)
-    seen["payload"] = {"code": 0, "msg": "报事成功！", "data": [{"workOrderID": "198513000000009723"}]}
-    kw = dict(owner_id="O", room_id="R", cust_id="C", content="内容 & 符号", rec_time=now.now(),
-              type_value="1", reserve=now.now(), image_urls=["https://x/a.jpg?m=1&sig=s"])
-    assert c.create_order(**kw) == "198513000000009723"
-    assert "Command=SaveIncidentAccept" in seen["url"] and "%3CAttributes%3E" in seen["url"]
-    assert "10000000001" in seen["url"] and " " not in seen["url"]
-    seen["payload"] = {"code": 1, "msg": "房屋不存在"}
-    with pytest.raises(tw.TianwenError):
-        c.create_order(**kw)
-    seen["payload"] = ValueError("not json")
-    with pytest.raises(tw.TianwenUncertain):
-        c.create_order(**kw)
-    seen["payload"] = {"code": 0, "data": []}
-    with pytest.raises(tw.TianwenUncertain):
-        c.create_order(**kw)
-    monkeypatch.setattr(c._sess, "get", lambda url, timeout: (_ for _ in ()).throw(requests.Timeout()))
-    with pytest.raises(tw.TianwenUncertain):
-        c.create_order(**kw)
+def test_login_failure_before_sending_counts_as_explicit_failure(now):
+    c = tw.TianwenClient(TianwenConfig(password=""))
+    with pytest.raises(tw.TianwenError):                              # 没发出建单请求：可以放心重试
+        c.create_order(comm_id="C", type_id="T", place_name="P", content="x", reserve=now.now(), image_urls=[])
 
 
 # ── 建单 ──
@@ -110,12 +223,12 @@ def test_first_alarm_creates_one_order_with_expected_fields(client, conn, ctx, s
     o = order(conn, eid)
     assert (o["state"], o["tw_order_id"], o["attempts"]) == ("created", "W0001", 1)
     sent, = ctx.tianwen.created
-    assert (sent["owner_id"], sent["room_id"], sent["cust_id"], sent["type_value"]) == (
-        "OWNER-1", "ROOM-1", "CUST-1", "100000092")
+    # 现场没给类别：点位是环境类，按保洁建；公区名称就是摄像头名称
+    assert (sent["comm_id"], sent["type_id"], sent["place_name"]) == ("OWNER-1", CLEAN, "1 栋垃圾房")
     ev = event(conn, eid)
-    assert sent["rec_time"] == ev["first_alarm_at"]
     assert sent["reserve"] == ev["first_alarm_at"] + dt.timedelta(minutes=120) == o["due_at"]
-    assert "AIX-" + eid in sent["content"] and PLOT_A in sent["content"] and "垃圾满溢" in sent["content"]
+    assert "AIX-" + eid in sent["content"] and PLOT_A in sent["content"] and "垃圾桶满溢" in sent["content"]
+    assert "·保洁：" in sent["content"]
     assert len(sent["image_urls"]) == 1 and "/img/%s/first.jpg" % eid in sent["image_urls"][0]
     assert ctx.feishu.table(BIZ_APP, BIZ_TABLE) == {}                 # 天问渠道默认不写飞书业务表
     card, = cards(ctx, "AI 巡检发现问题")
@@ -149,12 +262,10 @@ def test_missing_mapping_parks_order_until_ops_fills_it(client, conn, ctx, store
     client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "tianwen"})
     eid = alarm(client, machine, conn, ctx, store, now)
     o = order(conn, eid)
-    assert o["state"] == "pending_config" and "天问项目" in o["last_error"] and "天问分类" in o["last_error"]
+    assert o["state"] == "pending_config" and "天问项目" in o["last_error"]
     assert ctx.tianwen.created == []                                  # 不发不完整的请求
     assert any("待配置" in s.get("text", "") for s in ctx.feishu.sent)
-    client.patch(API + "/admin/rules/" + RULE, headers=ADMIN, json={"tw_type_value": "100000092"})
-    r = client.patch(API + "/admin/sites", headers=ADMIN, json={
-        "plot": PLOT_A, "tw_owner_id": "OWNER-1", "tw_room_id": "ROOM-1", "tw_cust_id": "CUST-1"})
+    r = client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "tw_owner_id": "OWNER-1"})
     assert r.json()["requeued"] == 1
     run_all(conn, ctx, store, now)
     assert order(conn, eid)["state"] == "created"
@@ -171,14 +282,14 @@ def test_order_waits_for_image_at_most_five_minutes(client, conn, ctx, store, tw
 
 def test_explicit_failure_retries_then_goes_manual(client, conn, ctx, store, tw_site, now):
     ctx.cfg.tianwen.max_attempts = 2
-    ctx.tianwen.next_error = tw.TianwenError(1, "房屋不存在")
+    ctx.tianwen.next_error = tw.TianwenError(500, "房屋不存在")
     eid = new_event(client, tw_site)
     put_image(client, tw_site, eid)
     worker.run_jobs(conn, ctx, store)
     assert order(conn, eid)["state"] == "failed"                      # 天问明确说失败：可以放心重发
     job = db.one(conn, "SELECT * FROM ai_inspection_outbox WHERE kind='tw_create'")
     assert job["state"] == "pending" and job["next_run_at"] > now.now()
-    ctx.tianwen.next_error = tw.TianwenError(1, "房屋不存在")
+    ctx.tianwen.next_error = tw.TianwenError(500, "房屋不存在")
     run_all(conn, ctx, store, now)
     run_all(conn, ctx, store, now)
     o = order(conn, eid)
@@ -199,7 +310,7 @@ def test_daily_limit_holds_orders(client, conn, ctx, store, tw_site, now):
 
 # ── 防重复：结果不明时先查证 ──
 
-def test_timeout_but_tianwen_got_it_links_instead_of_resending(client, conn, ctx, store, tw_site, now):
+def test_timeout_but_tianwen_got_it_links_instead_of_resending(client, conn, ctx, store, tw_site, now, with_query):
     ctx.tianwen.next_error = tw.TianwenUncertain("Read timed out")
     ctx.tianwen.accept_on_error = True
     eid = alarm(client, tw_site, conn, ctx, store, now)
@@ -208,7 +319,7 @@ def test_timeout_but_tianwen_got_it_links_instead_of_resending(client, conn, ctx
     assert len(ctx.tianwen.created) == 1 and len(ctx.tianwen.orders) == 1
 
 
-def test_timeout_and_tianwen_never_got_it_resends_after_second_check(client, conn, ctx, store, tw_site, now):
+def test_timeout_and_tianwen_never_got_it_resends_after_second_check(client, conn, ctx, store, tw_site, now, with_query):
     ctx.tianwen.next_error = tw.TianwenUncertain("Read timed out")
     eid = alarm(client, tw_site, conn, ctx, store, now)
     o = order(conn, eid)
@@ -221,7 +332,7 @@ def test_timeout_and_tianwen_never_got_it_resends_after_second_check(client, con
     assert len(ctx.tianwen.orders) == 1
 
 
-def test_multiple_matches_go_to_manual(client, conn, ctx, store, tw_site, now):
+def test_multiple_matches_go_to_manual(client, conn, ctx, store, tw_site, now, with_query):
     ctx.tianwen.next_error = tw.TianwenUncertain("断连")
     ctx.tianwen.accept_on_error = True
     eid = new_event(client, tw_site)
@@ -232,7 +343,7 @@ def test_multiple_matches_go_to_manual(client, conn, ctx, store, tw_site, now):
     assert order(conn, eid)["state"] == "manual" and len(ctx.tianwen.created) == 1
 
 
-def test_restart_while_sending_goes_to_verify(client, conn, ctx, store, tw_site, now):
+def test_restart_while_sending_goes_to_verify(client, conn, ctx, store, tw_site, now, with_query):
     eid = alarm(client, tw_site, conn, ctx, store, now)
     db.update(conn, "ai_inspection_order", {"state": "sending", "tw_order_id": ""}, "event_id=%s", (eid,))
     assert tw.recover_sending(conn) == 1
@@ -243,10 +354,10 @@ def test_restart_while_sending_goes_to_verify(client, conn, ctx, store, tw_site,
 
 # ── 状态同步与提醒 ──
 
-def test_closed_order_stops_tracking_and_notifies(client, conn, ctx, store, tw_site, now):
+def test_closed_order_stops_tracking_and_notifies(client, conn, ctx, store, tw_site, now, with_query):
     v = client.get(API + "/config", headers=tw_site).json()["version"]
     eid = alarm(client, tw_site, conn, ctx, store, now)
-    assert tw.poll(conn, ctx, store) == {"projects": 1, "closed": 0, "overdue": 0}
+    assert tw.poll(conn, ctx, store) == {"projects": 1, "closed": 0}
     assert order(conn, eid)["tw_status"] == "未分派"
     ctx.tianwen.orders[0]["workOrderState"] = "已完成"
     assert tw.poll(conn, ctx, store)["closed"] == 1
@@ -262,7 +373,7 @@ def test_closed_order_stops_tracking_and_notifies(client, conn, ctx, store, tw_s
     assert order(conn, again)["tw_order_id"] == "W0002"
 
 
-def test_voided_order_counts_as_misjudge_without_notice(client, conn, ctx, store, tw_site, now):
+def test_voided_order_counts_as_misjudge_without_notice(client, conn, ctx, store, tw_site, now, with_query):
     eid = alarm(client, tw_site, conn, ctx, store, now)
     ctx.tianwen.orders[0]["workOrderState"] = "已作废"
     tw.poll(conn, ctx, store)
@@ -275,14 +386,14 @@ def test_voided_order_counts_as_misjudge_without_notice(client, conn, ctx, store
 def test_overdue_notice_sent_once(client, conn, ctx, store, tw_site, now):
     eid = alarm(client, tw_site, conn, ctx, store, now)
     now.tick(minutes=121)
-    assert tw.poll(conn, ctx, store)["overdue"] == 1
-    assert tw.poll(conn, ctx, store)["overdue"] == 0
+    assert tw.check_overdue(conn) == 1                                # 不靠天问查询也会提醒
+    assert tw.check_overdue(conn) == 0
     run_all(conn, ctx, store, now)
     card, = cards(ctx, "超时未处理")
     assert "<at id=ou_director></at>" in str(card["card"]) and order(conn, eid)["overdue_notified"] == 1
 
 
-def test_ai_recovery_does_not_close_order_but_reminds(client, conn, ctx, store, tw_site, now):
+def test_ai_recovery_does_not_close_order_but_reminds(client, conn, ctx, store, tw_site, now, with_query):
     eid = alarm(client, tw_site, conn, ctx, store, now)
     send(client, tw_site, eid, 2, "close")
     run_all(conn, ctx, store, now)
@@ -292,7 +403,7 @@ def test_ai_recovery_does_not_close_order_but_reminds(client, conn, ctx, store, 
     assert order(conn, eid)["is_closed"] == 1
 
 
-def test_poll_failure_for_one_project_changes_nothing(client, conn, ctx, store, tw_site, now):
+def test_poll_failure_for_one_project_changes_nothing(client, conn, ctx, store, tw_site, now, with_query):
     eid = alarm(client, tw_site, conn, ctx, store, now)
     ctx.tianwen.query = lambda *a, **k: (_ for _ in ()).throw(tw.TianwenUncertain("timeout"))
     assert tw.poll(conn, ctx, store)["closed"] == 0 and event(conn, eid)["status"] == "open"
@@ -315,8 +426,7 @@ def test_mirror_switch_also_writes_feishu_table(client, conn, ctx, store, tw_sit
 
 def test_switching_channel_keeps_existing_events_on_old_channel(client, conn, ctx, store, machine, now):
     eid = alarm(client, machine, conn, ctx, store, now)                 # 飞书渠道下建的事件
-    client.patch(API + "/admin/sites", headers=ADMIN, json={
-        "plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "O", "tw_room_id": "R", "tw_cust_id": "C"})
+    client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "O"})
     send(client, machine, eid, 2, "bump")
     run_all(conn, ctx, store, now)
     assert order(conn, eid) is None and ctx.tianwen.created == []
@@ -341,16 +451,14 @@ def test_filling_mapping_later_skips_events_already_closed(client, conn, ctx, st
     old = alarm(client, machine, conn, ctx, store, now)
     still_open = alarm(client, machine, conn, ctx, store, now)
     send(client, machine, old, 2, "close")           # 几周前就恢复了
-    client.patch(API + "/admin/rules/" + RULE, headers=ADMIN, json={"tw_type_value": "100000092"})
-    r = client.patch(API + "/admin/sites", headers=ADMIN, json={
-        "plot": PLOT_A, "tw_owner_id": "OWNER-1", "tw_room_id": "ROOM-1", "tw_cust_id": "CUST-1"})
+    r = client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "tw_owner_id": "OWNER-1"})
     assert r.json()["requeued"] == 1
     run_all(conn, ctx, store, now)
     assert len(ctx.tianwen.created) == 1 and order(conn, still_open)["state"] == "created"
     assert order(conn, old)["state"] == "pending_config"
 
 
-def test_unknown_outcome_is_capped_then_goes_manual(client, conn, ctx, store, tw_site, now):
+def test_unknown_outcome_is_capped_then_goes_manual(client, conn, ctx, store, tw_site, now, with_query):
     ctx.cfg.tianwen.max_attempts = 2
     eid = new_event(client, tw_site)
     put_image(client, tw_site, eid)
@@ -362,28 +470,7 @@ def test_unknown_outcome_is_capped_then_goes_manual(client, conn, ctx, store, tw
     assert len(cards(ctx, "建单失败")) == 1
 
 
-def test_malformed_tianwen_response_is_treated_as_unknown(monkeypatch, now):
-    c = tw.TianwenClient(TianwenConfig(token="t"))
-    kw = dict(owner_id="O", room_id="R", cust_id="C", content="x", rec_time=now.now(), type_value="1",
-              reserve=now.now(), image_urls=[])
-
-    def respond(payload, status=200):
-        r = type("R", (), {"status_code": status, "raise_for_status": lambda self: None,
-                           "json": lambda self: payload})()
-        monkeypatch.setattr(c._sess, "get", lambda url, timeout: r)
-
-    for payload in ([1, 2], None, {"code": 0, "data": ["oops"]}, {"code": 0, "data": "W1"}):
-        respond(payload)
-        with pytest.raises(tw.TianwenUncertain):
-            c.create_order(**kw)
-    respond({"code": "0", "data": [{"workOrderID": 198513}]})        # code 是字符串也算成功
-    assert c.create_order(**kw) == "198513"
-    respond({}, status=414)                                          # 明确被拒：不是「结果不明」
-    with pytest.raises(tw.TianwenError):
-        c.create_order(**kw)
-
-
-def test_order_left_without_a_job_is_picked_up_again(client, conn, ctx, store, tw_site, now):
+def test_order_left_without_a_job_is_picked_up_again(client, conn, ctx, store, tw_site, now, with_query):
     ctx.tianwen.next_error = tw.TianwenUncertain("timeout")
     ctx.tianwen.accept_on_error = True
     eid = new_event(client, tw_site)
@@ -396,7 +483,7 @@ def test_order_left_without_a_job_is_picked_up_again(client, conn, ctx, store, t
     assert order(conn, eid)["tw_order_id"] == "W0001" and len(ctx.tianwen.created) == 1
 
 
-def test_project_with_too_many_orders_falls_back_to_per_order_lookup(client, conn, ctx, store, tw_site, now):
+def test_project_with_too_many_orders_falls_back_to_per_order_lookup(client, conn, ctx, store, tw_site, now, with_query):
     eid = alarm(client, tw_site, conn, ctx, store, now)
     ctx.tianwen.orders[0]["workOrderState"] = "已完成"
     ctx.tianwen.too_many_pages = True
@@ -404,7 +491,7 @@ def test_project_with_too_many_orders_falls_back_to_per_order_lookup(client, con
     assert ctx.tianwen.queries[-1]["content_like"] == "AIX-" + eid
 
 
-def test_images_kept_while_tianwen_order_still_open(client, conn, ctx, store, tw_site, now):
+def test_images_kept_while_tianwen_order_still_open(client, conn, ctx, store, tw_site, now, with_query):
     eid = alarm(client, tw_site, conn, ctx, store, now)
     send(client, tw_site, eid, 2, "close")           # 现场恢复了，但天问还没结单
     now.tick(days=100)
@@ -417,3 +504,125 @@ def test_images_kept_while_tianwen_order_still_open(client, conn, ctx, store, tw
 def test_event_tag_leads_the_order_content(client, conn, ctx, store, tw_site, now):
     eid = alarm(client, tw_site, conn, ctx, store, now)
     assert ctx.tianwen.created[0]["content"].startswith("【AI巡检 AIX-%s】" % eid)
+
+
+# ── 天问新接口（2026-11）──
+
+def test_ai_category_picks_tianwen_type(client, conn, ctx, store, tw_site, now):
+    for cat, type_id in (("绿化", GREEN), ("秩序", ORDER), ("保洁", CLEAN), ("乱写", CLEAN)):
+        eid = new_event(client, tw_site, category=cat)
+        put_image(client, tw_site, eid)
+        run_all(conn, ctx, store, now)
+        assert ctx.tianwen.created[-1]["type_id"] == type_id, cat
+        assert event(conn, eid)["category"] == ("" if cat == "乱写" else cat)
+
+
+def test_order_scene_falls_back_to_order_category(client, conn, ctx, store, tw_site, now):
+    eid = new_event(client, tw_site, point_record_id="recP2")          # 门岗类，没给类别
+    put_image(client, tw_site, eid)
+    run_all(conn, ctx, store, now)
+    assert ctx.tianwen.created[-1]["type_id"] == ORDER and ctx.tianwen.created[-1]["place_name"] == "东门岗"
+
+
+def test_category_from_a_later_report_fills_a_blank(client, conn, ctx, store, tw_site, now):
+    eid = new_event(client, tw_site)
+    send(client, tw_site, eid, 2, "bump", category="绿化")
+    send(client, tw_site, eid, 3, "bump", category="秩序")             # 已经有了：不改
+    assert event(conn, eid)["category"] == "绿化"
+
+
+def test_unknown_outcome_without_query_goes_to_people_not_resent(client, conn, ctx, store, tw_site, now):
+    ctx.tianwen.next_error = tw.TianwenUncertain("Read timed out")
+    ctx.tianwen.accept_on_error = True
+    eid = alarm(client, tw_site, conn, ctx, store, now)
+    o = order(conn, eid)
+    assert o["state"] == "manual" and "确认有没有这张单" in o["last_error"]
+    run_all(conn, ctx, store, now)
+    now.tick(hours=1)
+    run_all(conn, ctx, store, now)
+    assert len(ctx.tianwen.created) == 1                               # 不自动重发，免得重复建单
+    failed, = cards(ctx, "结果不明")
+    assert failed["chat"] == "oc_ops" and "tw-link" in str(failed["card"])
+
+
+def test_restart_while_sending_without_query_goes_to_people(client, conn, ctx, store, tw_site, now):
+    eid = alarm(client, tw_site, conn, ctx, store, now)
+    db.update(conn, "ai_inspection_order", {"state": "sending", "tw_order_id": ""}, "event_id=%s", (eid,))
+    tw.recover_sending(conn)
+    run_all(conn, ctx, store, now)
+    assert order(conn, eid)["state"] == "manual" and len(ctx.tianwen.created) == 1
+
+
+def test_worker_refreshes_token_and_alerts_when_login_fails(conn, ctx, now):
+    calls = []
+
+    def refresh():
+        calls.append(1)
+        raise tw.LoginError("验证码一直认不出")
+    ctx.tianwen.refresh_if_due = refresh
+    assert worker.refresh_tianwen(conn, ctx) == "失败"
+    assert worker.refresh_tianwen(conn, ctx) == "失败"
+    alerts = db.query(conn, "SELECT * FROM ai_inspection_outbox WHERE kind='ops_alert'")
+    assert len(alerts) == 1 and "tw-login" in alerts[0]["dedup_key"]  # 一天只提醒一次
+
+
+def test_login_failure_holds_orders_without_using_attempts(client, conn, ctx, store, tw_site, now):
+    ctx.tianwen.login_error = tw.LoginError("验证码一直认不出")
+    eid = alarm(client, tw_site, conn, ctx, store, now)
+    o = order(conn, eid)
+    assert (o["state"], o["attempts"]) == ("pending", 0) and ctx.tianwen.created == []
+    job = db.one(conn, "SELECT * FROM ai_inspection_outbox WHERE kind='tw_create'")
+    assert job["state"] == "pending" and job["next_run_at"] >= now.now() + dt.timedelta(minutes=8)
+    assert db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_outbox WHERE kind='ops_alert'") == 1
+    ctx.tianwen.login_error = None
+    now.tick(minutes=10)
+    run_all(conn, ctx, store, now)
+    assert order(conn, eid)["state"] == "created" and order(conn, eid)["attempts"] == 1
+
+
+def test_without_query_closed_events_release_their_orders_and_images(client, conn, ctx, store, tw_site, now):
+    eid = alarm(client, tw_site, conn, ctx, store, now)
+    assert tw.untrack_closed(conn) == 0                               # 事件还开着：继续跟踪
+    send(client, tw_site, eid, 2, "close")
+    run_all(conn, ctx, store, now)
+    assert len(cards(ctx, "现场已恢复")) == 1
+    assert tw.untrack_closed(conn) == 1 and order(conn, eid)["is_closed"] == 1
+    now.tick(days=100)
+    assert store.purge_expired(conn) >= 1
+
+
+def test_ops_can_link_or_resend_an_unknown_order(client, conn, ctx, store, tw_site, now):
+    ctx.tianwen.next_error = tw.TianwenUncertain("Read timed out")
+    a = alarm(client, tw_site, conn, ctx, store, now)
+    assert tw.link_manual(conn, a, "f0cd83ad-bedb") is True
+    assert (order(conn, a)["state"], order(conn, a)["tw_order_id"]) == ("created", "f0cd83ad-bedb")
+    ctx.tianwen.next_error = tw.TianwenUncertain("Read timed out")
+    b = alarm(client, tw_site, conn, ctx, store, now)
+    assert tw.resend_manual(conn, b) is True
+    run_all(conn, ctx, store, now)
+    assert order(conn, b)["state"] == "created" and len(ctx.tianwen.created) == 3
+    assert tw.resend_manual(conn, b) is False                          # 已建好的不能再重发
+
+
+def test_still_rejected_after_relogin_is_explicit(client_tw):
+    client_tw._sess.answers = [Resp({"code": 401, "msg": "token失效"}), Resp({"code": 401, "msg": "token失效"})]
+    with pytest.raises(tw.TianwenError) as e:
+        client_tw.create_order(comm_id="C", type_id="T", place_name="P", content="x",
+                               reserve=dt.datetime(2026, 11, 13, 10), image_urls=[])
+    assert not isinstance(e.value, tw.TianwenUncertain)
+
+
+def test_link_only_for_orders_waiting_on_people(client, conn, ctx, store, tw_site, now):
+    ctx.tianwen.login_error = tw.LoginError("x")
+    eid = alarm(client, tw_site, conn, ctx, store, now)                # 还在 pending：worker 可能正要发
+    assert tw.link_manual(conn, eid, "W-x") is False
+
+
+def test_closed_event_cancels_its_pending_config_order(client, conn, ctx, store, machine, now):
+    client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "tianwen", "tw_owner_id": ""})
+    eid = alarm(client, machine, conn, ctx, store, now)
+    assert order(conn, eid)["state"] == "pending_config"
+    send(client, machine, eid, 2, "close")
+    tw.untrack_closed(conn)
+    o = order(conn, eid)
+    assert (o["state"], o["is_closed"]) == ("cancelled", 1)

@@ -5,3 +5,8 @@ fastapi>=0.110
 uvicorn[standard]>=0.29
 Pillow>=10.0
 cryptography>=42.0
+# 天问登录验证码识别。服务器是 CentOS 7（glibc 2.17），新版 numpy/onnxruntime 没有能用的二进制包，
+# 要加 --only-binary=:all: 安装，并锁住下面两个版本
+ddddocr==1.6.1
+numpy<2
+onnxruntime<1.17

@@ -25,6 +25,7 @@ TITLES = {
     "recovered": ("现场已恢复，请到天问结单", "green"),
     "order_closed": ("工单已结单", "green"),
     "order_failed": ("天问建单失败，需人工处理", "grey"),
+    "order_unknown": ("天问建单结果不明，请先到天问查重", "grey"),
 }
 
 
@@ -63,9 +64,12 @@ def build_card(kind: str, ev: dict, order: Optional[dict], extra: str = "", at_i
         lines.append(line)
     if kind == "overdue" and order and order["due_at"]:
         lines.append("**应处理时限**：%s" % order["due_at"].strftime("%m-%d %H:%M"))
-    if kind == "order_failed" and order:
+    if kind in ("order_failed", "order_unknown") and order:
         lines.append("**原因**：%s" % (order["last_error"] or "未知"))
         lines.append("**事件号**：%s" % tianwen.event_tag(ev["event_id"]))
+    if kind == "order_unknown":
+        lines.append("天问里按事件号搜内容：查到了执行 `run.sh tw-link <事件号> <工单号>`；"
+                     "确认没有执行 `run.sh tw-resend <事件号>`。不要手工另建一张。")
     if at_ids:
         lines.append("".join("<at id=%s></at>" % i for i in at_ids))
     elements: list = [{"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}}]
@@ -88,7 +92,7 @@ def send(conn, ctx: Ctx, store, job: dict) -> None:
     order = tianwen.get_order(conn, ev["event_id"])
     site = configpkg.site_row(conn, ev["plot"], ev["sub_plot"]) or {}
     ops = ctx.cfg.feishu.ops_chat_id
-    if kind == "order_failed":
+    if kind in ("order_failed", "order_unknown"):
         chats = [ops] if ops else []
     else:
         chats = cells.id_list(json.loads(site["push_group_json"])) if site.get("push_group_json") else []
@@ -103,7 +107,7 @@ def send(conn, ctx: Ctx, store, job: dict) -> None:
         column = ESCALATE_AT.get(int(extra)) if kind == "escalate" and extra.isdigit() else "地块主任"
         at_ids = [x["id"] for x in owners.get(column or "", [])]
     image_key = None
-    if kind != "order_failed":
+    if kind not in ("order_failed", "order_unknown"):
         prefer = ["recovery", "latest", "first"] if kind == "recovered" else ["latest", "first"]
         image_key = _image_key(conn, ctx, store, ev, prefer)
     card = build_card(kind, ev, order, extra, at_ids, image_key)

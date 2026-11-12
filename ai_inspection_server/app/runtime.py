@@ -36,8 +36,8 @@ def build(cfg: Config, with_feishu: bool = True, with_tianwen: bool = False) -> 
         from .feishu import Feishu
         ctx.feishu = Feishu(cfg.feishu, on_call=ctx.log_call)
     if with_tianwen:
-        from .channels.tianwen import TianwenClient
-        ctx.tianwen = TianwenClient(cfg.tianwen, on_call=ctx.log_call)
+        from .channels.tianwen import KVTokenStore, TianwenClient
+        ctx.tianwen = TianwenClient(cfg.tianwen, on_call=ctx.log_call, token_store=KVTokenStore(cfg, ctx.vault))
     return ctx
 
 
