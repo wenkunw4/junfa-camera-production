@@ -115,6 +115,18 @@ def test_model_unreachable(monkeypatch) -> None:
     assert "大模型接口不通" in msg and "证书过期" in msg
 
 
+def test_model_rate_limited_counts_as_reachable(monkeypatch) -> None:
+    import src.readiness as readiness_mod
+    monkeypatch.setattr(readiness_mod.time, "sleep", lambda s: None)
+    cfg = make_config()
+    with patch("openai.OpenAI") as client:
+        client.return_value.chat.completions.create.side_effect = RuntimeError(
+            "Error code: 429 - {'error': {'code': '1302', 'message': '您的账户已达到速率限制，请您控制请求频率'}}")
+        assert check_model(cfg.ai_provider) == ""              # KEY 和模型都认了，只是限流：不挡升级
+        client.return_value.chat.completions.create.side_effect = RuntimeError("Error code: 401 - 令牌无效")
+        assert "大模型接口不通" in check_model(cfg.ai_provider)
+
+
 def test_model_without_key() -> None:
     ai = MagicMock()
     ai.get_all_keys.return_value = []

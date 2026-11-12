@@ -98,6 +98,11 @@ def check_feishu(feishu: Any, cfg: Any) -> list[str]:
     return problems
 
 
+def _rate_limited(e: Exception) -> bool:
+    status = getattr(e, "status_code", None)
+    return status == 429 or type(e).__name__ == "RateLimitError" or "Error code: 429" in str(e)
+
+
 def check_model(ai_cfg: Any, attempts: int = 2, delay: float = 5.0) -> str:
     """大模型接口通不通（地址、KEY、模型名都对）；返回问题描述，空 = 通过
 
@@ -122,6 +127,10 @@ def check_model(ai_cfg: Any, attempts: int = 2, delay: float = 5.0) -> str:
                 )
                 return ""
             except Exception as e:  # noqa: BLE001
+                if _rate_limited(e):
+                    # v3.0.2：429 = 地址、KEY、模型名都被认了，只是此刻请求太多（正在跑的巡检也用这几个 KEY）。
+                    # 这不是包或配置的问题，不该挡升级（2026-11-12 金俊广场连续卡在这里）
+                    return ""
                 last = str(e)
         if attempt < attempts - 1:
             time.sleep(delay)
