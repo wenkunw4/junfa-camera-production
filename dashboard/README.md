@@ -47,6 +47,18 @@ uvicorn app.api.main:app --port 13520
 首轮完整同步会清理上游已经删除的记录及已经解除的工单关联。
 新增索引的建表耗时需根据实际数据量在部署环境验证。
 
+## 已切换中台的地块
+
+`013_hub_cutover.sql` 增加 `dash_hub_cutover`。对一个地块执行
+
+```bash
+python -m app.sync.runner cutover --plot <标准地块> --sub-plot <子地块> --channel feishu
+```
+
+之后这个地块的新事件从 `ai_inspection_event` 投影进看板（接口进程每 30 秒一次，也可手动 `python -m app.sync.runner hub`），巡检记录不再从飞书同步。投影用的数据源不会被夜间的主数据同步停用。`--channel tianwen` 时工单改读 `ai_inspection_order`，飞书工单同步也停。没登记的地块保持原来的飞书同步。历史记录留在 `dash_` 表里。
+
+管理员可看 `GET /api/ops/hub`：机器心跳、同步水位、工单队列。截图若来自中台，需配置 `DASH_HUB_BASE` 和 `DASH_HUB_ADMIN_TOKEN`。
+
 ## 同步完整性
 
 定时器每日 01:07（加最多 180 秒随机延迟）执行：

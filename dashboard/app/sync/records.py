@@ -265,6 +265,9 @@ def sync_all(conn, fs: Feishu, cfg, mapper: Mapper, full: bool = False,
     """)
     if only_token:
         sources = [s for s in sources if s["app_token"] == only_token]
+    from ..hub_records import HUB_TOKEN, skipped_source_ids
+    sources = [s for s in sources if s.get("app_token") != HUB_TOKEN]
+    on_hub = skipped_source_ids(conn)
     by_base: dict[str, list[dict]] = {}
     for s in sources:
         by_base.setdefault(s["app_token"], []).append(s)
@@ -274,6 +277,17 @@ def sync_all(conn, fs: Feishu, cfg, mapper: Mapper, full: bool = False,
     detail: dict[str, Any] = {}
 
     for app_token, group in by_base.items():
+        stayed = []
+        for source in group:
+            if source["id"] in on_hub:
+                stats["src_skipped"] += 1
+                detail[f"{app_token}:{source['table_kind']}"] = {"skipped": "hub_cutover"}
+                log.info("  %s/%s 已切中台，停止飞书同步", app_token[:8], source["table_kind"])
+                continue
+            stayed.append(source)
+        group = stayed
+        if not group:
+            continue
         # 闸门：一次调用拿到整个 base 所有表的 revision
         try:
             revs = fs.table_revisions(app_token)

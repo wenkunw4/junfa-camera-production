@@ -113,8 +113,9 @@ def sync_sites_and_sources(conn, fs: Feishu, cfg) -> dict[str, Any]:
     # 不会误判「源表已清空」。
     deactivated = 0
     if not skipped:
+        from ..hub_records import should_deactivate_source
         for r in db.query(conn, "SELECT id, app_token, table_id FROM dash_source WHERE is_active=1"):
-            if (r["app_token"], r["table_id"]) not in live_sources:
+            if should_deactivate_source(r["app_token"], r["table_id"], live_sources):
                 db.execute(conn, "UPDATE dash_source SET is_active=0, "
                                  "last_error='模型配置表已移除该业务表' WHERE id=%s", (r["id"],))
                 deactivated += 1

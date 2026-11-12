@@ -1,0 +1,113 @@
+"""已切换地块的事件从中台投影进看板，飞书记录同步停掉，历史行不重复计数。"""
+import datetime as dt
+
+from app.api import queries as q
+from app import db
+from app.hub_records import mark_cutover, refresh, should_deactivate_source, skipped_source_ids
+
+
+def _hub_tables(conn):
+    conn.raw.executescript("""
+        CREATE TABLE dash_hub_cutover (
+            id INTEGER PRIMARY KEY, plot TEXT, sub_plot TEXT, site_id INTEGER,
+            channel TEXT, cutover_at DATETIME, created_at DATETIME);
+        CREATE TABLE ai_inspection_event (
+            event_id TEXT, plot TEXT, sub_plot TEXT, point_key TEXT, point_name TEXT,
+            unit_name TEXT, rule_code TEXT, scene TEXT, status TEXT, close_reason TEXT,
+            is_misjudge INTEGER, alarm_count INTEGER, ai_status TEXT, ai_reason TEXT,
+            fs_record_id TEXT, first_alarm_at DATETIME, updated_at DATETIME, closed_at DATETIME);
+        CREATE TABLE ai_inspection_event_image (
+            event_id TEXT, kind TEXT, state TEXT, created_at DATETIME);
+        CREATE TABLE ai_inspection_order (
+            event_id TEXT, state TEXT, is_closed INTEGER, tw_status TEXT, tw_order_id TEXT,
+            created_at DATETIME, updated_at DATETIME);
+        CREATE TABLE ai_inspection_point (
+            record_id TEXT, plot TEXT, sub_plot TEXT, status TEXT, err_log TEXT, is_deleted INTEGER);
+        CREATE TABLE ai_inspection_machine (
+            machine_id TEXT, plot TEXT, sub_plot TEXT, is_enabled INTEGER, cur_version TEXT,
+            last_heartbeat_at DATETIME);
+    """)
+
+
+def test_cutover_projects_event_without_duplicating_feishu_row(conn, dataset, seed):
+    _, admin = dataset
+    _hub_tables(conn)
+    now = dt.datetime.now().replace(microsecond=0)
+    seed("dash_record", source_id=1, record_id="recFS", site_id=1, point_code="P1",
+         std_scene="环境类", std_status="first_alarm", alarm_times=1, src_created_at=now,
+         location="旧")
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("11111111-1111-1111-1111-111111111111", "A", "同名地块", "P1", "垃圾房", "观云海",
+         "R1", "环境类", "open", "", 0, 4, "违规", "满溢", "recFS", now, now, None))
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event_image VALUES (?,?,?,?)",
+        ("11111111-1111-1111-1111-111111111111", "first", "ready", now))
+    stats = mark_cutover(conn, "A", "同名地块", "feishu", at=now)
+    assert stats["events"] == 1
+    rows = q.records_page(conn, admin, q.Filters())["rows"]
+    mirrored = [row for row in rows if row["record_id"] == "recFS"]
+    assert len(mirrored) == 1
+    assert mirrored[0]["alarm_times"] == 4
+    assert mirrored[0]["ai_conclusion"] == "满溢"
+    assert "hub:" in (mirrored[0]["photo_tokens"] or "")
+    assert refresh(conn)["events"] == 1
+    assert skipped_source_ids(conn) == {1}
+
+
+def test_same_event_keeps_one_row_after_feishu_record_appears(conn, dataset):
+    _hub_tables(conn)
+    yesterday = dt.datetime.now().replace(microsecond=0) - dt.timedelta(days=1)
+    event_id = "22222222-2222-2222-2222-222222222222"
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (event_id, "A", "同名地块", "P1", "垃圾房", "", "R1", "环境类", "open", "", 0, 1,
+         "违规", "满溢", "", yesterday, yesterday, None))
+    conn.raw.execute("INSERT INTO dash_hub_cutover (plot, sub_plot, site_id, channel, cutover_at, created_at) "
+                     "VALUES ('A','同名地块',1,'feishu',?,?)", (yesterday, yesterday))
+    assert refresh(conn)["events"] == 1
+    synced = db.scalar(conn, "SELECT synced_at FROM dash_record WHERE auto_no=%s", (event_id,))
+    assert refresh(conn)["events"] == 0
+    assert db.scalar(conn, "SELECT synced_at FROM dash_record WHERE auto_no=%s", (event_id,)) == synced
+    later = dt.datetime.now().replace(microsecond=0) + dt.timedelta(minutes=5)
+    conn.raw.execute("UPDATE ai_inspection_event SET fs_record_id='recFS', updated_at=? WHERE event_id=?",
+                     (later, event_id))
+    db.execute(conn, "UPDATE dash_source SET is_active=0 WHERE app_token='ai_inspection'")
+    assert refresh(conn)["events"] == 1
+    assert db.scalar(conn, "SELECT is_active FROM dash_source WHERE app_token='ai_inspection' AND table_id='record'") == 1
+    rows = db.query(conn, "SELECT record_id FROM dash_record WHERE is_deleted=0 AND (record_id=%s OR auto_no=%s)",
+                    ("recFS", event_id))
+    assert [row["record_id"] for row in rows] == ["recFS"]
+
+
+def test_late_image_is_projected_even_if_the_event_did_not_change(conn, dataset):
+    _hub_tables(conn)
+    yesterday = dt.datetime.now().replace(microsecond=0) - dt.timedelta(days=1)
+    event_id = "33333333-3333-3333-3333-333333333333"
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (event_id, "A", "同名地块", "P1", "垃圾房", "", "R1", "环境类" * 20, "closed", "ai_recovered",
+         0, 1, "违规", "满溢", "", yesterday, yesterday, yesterday))
+    conn.raw.execute("INSERT INTO dash_hub_cutover (plot, sub_plot, site_id, channel, cutover_at, created_at) "
+                     "VALUES ('A','同名地块',1,'feishu',?,?)", (yesterday, yesterday))
+    refresh(conn)
+    assert db.scalar(conn, "SELECT photo_tokens FROM dash_record WHERE auto_no=%s", (event_id,)) in (None, "")
+    assert len(db.scalar(conn, "SELECT scene FROM dash_record WHERE auto_no=%s", (event_id,))) == 32
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event_image (event_id, kind, state, created_at) VALUES (?,?,?,?)",
+        (event_id, "first", "ready", dt.datetime.now()))
+    assert refresh(conn)["events"] == 1
+    assert "hub:" in db.scalar(conn, "SELECT photo_tokens FROM dash_record WHERE auto_no=%s", (event_id,))
+
+
+def test_duplicate_key_does_not_abort_a_row():
+    import sqlite3
+    from app.hub_records import _duplicate_key
+    assert _duplicate_key(sqlite3.IntegrityError("UNIQUE constraint failed: dash_record.source_id"))
+    assert not _duplicate_key(RuntimeError("UNIQUE"))
+
+
+def test_hub_source_stays_active_and_is_not_a_feishu_table():
+    live = {("base", "tbl")}
+    assert should_deactivate_source("base", "gone", live) is True
+    assert should_deactivate_source("ai_inspection", "record", live) is False

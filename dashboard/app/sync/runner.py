@@ -55,13 +55,31 @@ def finish_job(conn, job_id: int, status: str, stats: dict, error: str | None = 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", nargs="?", default="incr",
-                    choices=["registry", "full", "incr", "reconcile"])
+                    choices=["registry", "full", "incr", "reconcile", "cutover", "hub"])
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--source", help="只同步指定 app_token，用于排错")
+    ap.add_argument("--plot", help="cutover：标准地块")
+    ap.add_argument("--sub-plot", default="", help="cutover：子地块，没有就留空")
+    ap.add_argument("--channel", default="feishu", choices=["feishu", "tianwen"])
     args = ap.parse_args(argv)
     setup_logging(args.verbose)
 
     cfg = load()
+    if args.mode == "cutover":
+        if not args.plot:
+            log.error("cutover 需要 --plot")
+            return 2
+        from ..hub_records import mark_cutover
+        with db.session(cfg.db, autocommit=True) as conn:
+            stats = mark_cutover(conn, args.plot, args.sub_plot, args.channel)
+        log.info("地块 %s/%s 已切到中台（%s）：%s", args.plot, args.sub_plot or "无子地块", args.channel, stats)
+        return 0
+    if args.mode == "hub":
+        from ..hub_records import refresh
+        with db.session(cfg.db, autocommit=True) as conn:
+            stats = refresh(conn)
+        log.info("中台投影：%s", stats)
+        return 0 if not stats.get("error") else 1
     if not cfg.feishu.app_id or not cfg.feishu.app_secret:
         log.error("缺少飞书凭证，请设置 FEISHU_APP_ID / FEISHU_APP_SECRET")
         return 2

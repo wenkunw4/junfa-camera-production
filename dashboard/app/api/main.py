@@ -7,6 +7,8 @@ import io
 import json
 import logging
 import secrets
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -52,10 +54,23 @@ def _startup() -> None:
     log.info("看板 API 启动，库 %s@%s，飞书免登 %s",
              cfg.db.database, cfg.db.host,
              "开" if cfg.api.feishu_login and cfg.feishu.app_id else "关")
+    threading.Thread(target=_project_hub, name="hub-projector", daemon=True).start()
+
+
+def _project_hub() -> None:
+    """中台事件投影放在后台。读请求里做的话，每个页面都会写一遍库。"""
+    while True:
+        try:
+            with db.session(app.state.cfg.db, autocommit=True) as c:
+                from ..hub_records import refresh
+                refresh(c)
+        except Exception:  # noqa: BLE001
+            log.warning("中台事件投影失败", exc_info=True)
+        time.sleep(30)
 
 
 def conn_dep():
-    # 只读查询走连接池，避免每请求一次 0.26s 的远程握手
+    # 只读查询走连接池，避免每请求一次 0.26s 的远程握手。
     with db.session(app.state.cfg.db, autocommit=True) as c:
         yield c
 
@@ -212,6 +227,29 @@ def freshness(user: CurrentUser = Depends(load_user), c=Depends(conn_dep)) -> di
     return q.freshness(c, user)
 
 
+@app.get("/api/ops/hub")
+def hub_ops(user: CurrentUser = Depends(require_admin), c=Depends(conn_dep)) -> dict:
+    """机器心跳、飞书同步、天问工单队列。给信息部看中台是否在干活。"""
+    from ..hub_records import ops_snapshot
+    return ops_snapshot(c)
+
+
+def _hub_photo(token: str):
+    """token 形如 hub:<事件ID>:<first|latest|recovery>，图在中台，不在飞书。"""
+    parts = token.split(":")
+    cfg = app.state.cfg
+    if len(parts) != 3 or not cfg.api.hub_base or not cfg.api.hub_admin_token:
+        raise HTTPException(404, "中台图片未配置")
+    _, event_id, kind = parts
+    import requests
+    url = cfg.api.hub_base.rstrip("/") + f"/admin/events/{event_id}/images/{kind}"
+    response = requests.get(url, headers={"Authorization": "Bearer " + cfg.api.hub_admin_token}, timeout=30)
+    if response.status_code != 200:
+        raise HTTPException(502, "中台图片下载失败")
+    return Response(response.content, media_type=response.headers.get("Content-Type", "image/jpeg"),
+                    headers={"Cache-Control": "private, max-age=600"})
+
+
 # ───────────────────── 截图代理 ─────────────────────
 
 @app.get("/api/photo/{record_id}/{index}")
@@ -234,7 +272,10 @@ def photo(record_id: str, index: int, source_id: int | None = Query(None, ge=1),
         raise HTTPException(404, "截图信息损坏")
     if not 0 <= index < len(tokens):
         raise HTTPException(404, "索引越界")
-    url = app.state.feishu.media_download_url(tokens[index])
+    token = tokens[index]
+    if isinstance(token, str) and token.startswith("hub:"):
+        return _hub_photo(token)
+    url = app.state.feishu.media_download_url(token)
     if not url:
         raise HTTPException(502, "取截图链接失败")
     import requests

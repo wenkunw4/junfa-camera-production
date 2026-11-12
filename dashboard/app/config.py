@@ -64,6 +64,9 @@ class APIConfig:
     feishu_redirect: str = ""
     # 关掉后只能用密码登录，排障时用
     feishu_login: bool = True
+    # 已切换中台的地块，截图从中台取。不配的话那些图在看板上打不开，其余数字不受影响。
+    hub_base: str = ""
+    hub_admin_token: str = ""
 
 
 @dataclass
@@ -107,4 +110,8 @@ def load(path: str | Path | None = None) -> Config:
         cfg.api.secret_key = env["DASH_SECRET_KEY"]
     if env.get("DASH_FEISHU_REDIRECT"):
         cfg.api.feishu_redirect = env["DASH_FEISHU_REDIRECT"]
+    if env.get("DASH_HUB_BASE"):
+        cfg.api.hub_base = env["DASH_HUB_BASE"].strip()
+    if env.get("DASH_HUB_ADMIN_TOKEN"):
+        cfg.api.hub_admin_token = env["DASH_HUB_ADMIN_TOKEN"].strip()
     return cfg
