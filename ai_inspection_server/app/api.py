@@ -93,6 +93,14 @@ def _dump(model: BaseModel, **kw) -> dict:
     return model.model_dump(**kw) if hasattr(model, "model_dump") else model.dict(**kw)
 
 
+class EnrollIn(BaseModel):
+    code: str
+    plot: str
+    sub_plot: str = ""
+    version: str = ""
+    recent_records: List[str] = Field(default_factory=list)   # 现场最近自己写过的飞书记录号
+
+
 class CloseIn(BaseModel):
     reason: str = "ops_closed"
     misjudge: bool = False
@@ -139,6 +147,28 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     def healthz(conn=Depends(get_conn)):
         db.scalar(conn, "SELECT 1")
         return {"ok": True, "time": clock.to_ms(clock.now())}
+
+    # ── 接入码换令牌（不需要令牌，接入码本身就是凭证）──
+    feishu_holder: dict = {}
+
+    def _import(plot: str, sub_plot: str, conn, extra_ids: list) -> dict:
+        from .import_tracking import run_for_site
+        ictx = ctx
+        if ictx.feishu is None:
+            # 接口进程平时不碰飞书，只有接入时要读一次业务表
+            if "ctx" not in feishu_holder:
+                feishu_holder["ctx"] = runtime.build(cfg, with_feishu=True)
+            ictx = feishu_holder["ctx"]
+        return run_for_site(conn, ictx, store, plot, sub_plot, extra_ids=extra_ids)
+
+    @site.post("/enroll")
+    def enroll_machine(body: EnrollIn, conn=Depends(get_conn)):
+        from . import enroll
+        try:
+            return enroll.exchange(conn, body.code, body.plot, body.sub_plot, body.version,
+                                   lambda p, sp: _import(p, sp, conn, body.recent_records), register_machine)
+        except enroll.EnrollError as e:
+            return JSONResponse({"code": e.code, "message": str(e)}, status_code=e.status)
 
     # ── 配置 ──
     @site.get("/config")

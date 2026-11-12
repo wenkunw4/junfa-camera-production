@@ -56,7 +56,7 @@ def import_records(conn, ctx, store, plot: str, sub_plot: str, records: list, fe
                    *, dry_run: bool = False) -> dict:
     """records 是飞书 search 的原始行。同一条飞书记录重复导入不会建第二次。"""
     site = configpkg.ensure_site(conn, plot, sub_plot)
-    stats = {"seen": 0, "imported": 0, "skipped": 0, "images": 0, "unmatched": 0}
+    stats = {"seen": 0, "imported": 0, "updated": 0, "skipped": 0, "images": 0, "unmatched": 0}
     for record in records:
         fields = record.get("fields") or {}
         if cells.field(fields, "复核员判定结果") != REVIEW_TRACKING:
@@ -68,10 +68,13 @@ def import_records(conn, ctx, store, plot: str, sub_plot: str, records: list, fe
             continue
         stats["seen"] += 1
         fs_id = str(record.get("record_id") or "")
-        existing = db.one(conn, "SELECT event_id FROM ai_inspection_event WHERE plot=%s AND sub_plot=%s "
+        existing = db.one(conn, "SELECT * FROM ai_inspection_event WHERE plot=%s AND sub_plot=%s "
                                 "AND fs_record_id=%s", (plot, sub_plot, fs_id)) if fs_id else None
         if existing:
-            stats["skipped"] += 1
+            if dry_run or not _refresh_imported(conn, store, existing, fields, fetch_file):
+                stats["skipped"] += 1
+            else:
+                stats["updated"] += 1
             continue
         if dry_run:
             stats["imported"] += 1
@@ -135,7 +138,60 @@ def import_records(conn, ctx, store, plot: str, sub_plot: str, records: list, fe
     return stats
 
 
+def _refresh_imported(conn, store, ev: dict, fields: dict, fetch_file: Callable[[str], bytes]) -> bool:
+    """之前导入过、现场还没接管的事件：再次导入时用飞书里的新次数和最新图覆盖。
+
+    接入码换令牌失败重试时会走到这里：两次之间现场仍在写飞书，次数可能已经涨了。
+    不覆盖的话，切换后中台从旧次数往上累加，回写飞书时次数会倒退。
+    """
+    if ev["status"] != "open" or ev["machine_id"] != "import":
+        return False
+    try:
+        count = max(1, int(float(cells.field(fields, "持续报警次数") or 1)))
+    except ValueError:
+        count = 1
+    values = {}
+    if count > int(ev["alarm_count"] or 0):
+        values["alarm_count"] = count
+    reason = cells.field(fields, "AI 识别结论")
+    if reason and reason != (ev["ai_reason"] or ""):
+        values["ai_reason"] = reason
+    changed = bool(values)
+    if values:
+        values["updated_at"] = clock.now()
+        db.update(conn, "ai_inspection_event", values, "event_id=%s", (ev["event_id"],))
+    photos = attachments(fields.get("照片"))
+    if photos:
+        try:
+            saved = store.save(conn, db.one(conn, "SELECT * FROM ai_inspection_event WHERE event_id=%s",
+                                            (ev["event_id"],)), "latest", fetch_file(photos[0]["file_token"]),
+                               taken_at=clock.now(), boxes=boxes_from_name(str(photos[0].get("name") or "")) or None)
+            changed = changed or not saved.get("duplicate")
+        except Exception as e:  # noqa: BLE001
+            log.warning("事件 %s 的最新图没更新: %s", ev["event_id"], e)
+    return changed
+
+
 def fetch_open(ctx, app_token: str, table_id: str) -> list:
     body = {"automatic_fields": True, "filter": {"conjunction": "and", "conditions": [
         {"field_name": "复核员判定结果", "operator": "is", "value": [REVIEW_TRACKING]}]}}
     return list(ctx.feishu.search_records(app_token, table_id, body=body))
+
+
+def run_for_site(conn, ctx, store, plot: str, sub_plot: str, *, dry_run: bool = False,
+                 extra_ids: list | None = None) -> dict:
+    """运维命令和接入码换令牌共用：读地块业务表里「AI跟踪中」的记录并导入。
+
+    extra_ids：现场最近 10 分钟自己建过、改过的记录号。飞书检索有延迟，刚建的记录
+    可能还搜不到，按记录号逐条补读，避免切换后同一件事再派一次。
+    """
+    site = db.one(conn, "SELECT * FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s", (plot, sub_plot))
+    if site is None or not site["biz_app_token"] or not site["biz_table_id"]:
+        raise LookupError("这个地块还没有同步到业务表 token / id，先 sync-once")
+    rows = fetch_open(ctx, site["biz_app_token"], site["biz_table_id"])
+    seen = {str(r.get("record_id") or "") for r in rows}
+    wanted = [str(i) for i in (extra_ids or []) if i and str(i) not in seen][:500]
+    if wanted:
+        found, _absent = ctx.feishu.batch_get(site["biz_app_token"], site["biz_table_id"], wanted)
+        rows.extend({"record_id": rid, "fields": fields} for rid, fields in found.items())
+    return import_records(conn, ctx, store, plot, sub_plot, rows, ctx.feishu.download_media, dry_run=dry_run)

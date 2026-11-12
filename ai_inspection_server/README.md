@@ -89,7 +89,9 @@ curl https://chat.wy-jf.com:13121/ai_inspection/v1/healthz
 
 ```bash
 R=/opt/ai-inspection/run.sh
-$R add-machine gyh-01 观云海云中苑 观云海云中苑   # 登记机器，打印令牌（只显示一次）
+$R enroll gyh-01 观云海云中苑 观云海云中苑        # 生成一次性接入码，填进版本发布表「中台接入码」
+$R enrolls                                    # 接入码使用情况
+$R add-machine gyh-01 观云海云中苑 观云海云中苑   # 手动登记机器，打印令牌（只显示一次）
 $R revoke-machine gyh-01
 $R machines
 $R set-site 观云海云中苑 观云海云中苑 --channel tianwen
@@ -117,6 +119,15 @@ $R overview
 ## 现场接口（给现场程序 v3.0 用）
 
 请求头 `Authorization: Bearer <本机令牌>`。一台机器只拿得到本地块的数据。
+
+### `POST /enroll`（不带令牌）
+
+`{"code": "ABCD-2345-EFGH", "plot": "...", "sub_plot": "...", "version": "3.0.1", "recent_records": ["rec..."]}` →
+`{"machine_id", "token", "imported": {...}}`。中台先导入该地块飞书里「AI跟踪中」的记录，再发令牌，可能要一两分钟。
+`404` 码无效、`403` 不是这个地块的、`410` 过期或已被新码作废、`409` 已用过、`503` 稍后再试（码不作废）。
+`recent_records` 是现场最近 10 分钟自己写过的飞书记录号，飞书检索还搜不到的按号补读。
+发了令牌但现场没切过来（没收到回包、预拉配置失败）时，30 分钟内、机器还没发过心跳，可以用同一个码再换一次；
+旧令牌作废，已导入的事件按飞书里的新次数和新图更新。
 
 ### `GET /config?version=<本地版本号>`
 
@@ -196,21 +207,37 @@ python3 -m pytest tests -q
 
 ## 切换一个地块
 
-先导入还在跟踪的飞书记录，再把现场程序升到 3.0.0 并打开 `hub.enabled`，最后告诉看板这个地块改读中台。顺序反了会把同一件事再建一条。
+现场程序 3.0.1 起可以远程接入，不用登现场机器：
+
+1. 现场先远程升到 3.0.1（版本发布表照旧填目标版本、安装包 URL、SHA256，「是否升级」改「是」）。
+   这一步只换版本，仍走飞书。
+2. 中台生成接入码：
+
+   ```bash
+   /opt/ai-inspection/run.sh import-tracking 观云海云中苑 观云海云中苑 --dry-run   # 先看看会导入多少条
+   /opt/ai-inspection/run.sh enroll gyh-01 观云海云中苑 观云海云中苑            # 打印接入码，24 小时有效、只能用一次
+   ```
+
+3. 把接入码填进版本发布表该地块那一行的「中台接入码」。现场 10 分钟内读到，自己完成：
+   暂停写飞书 → 换令牌（中台同时导入该地块「AI跟踪中」的记录）→ 预拉配置 → 改 `.env` 和 `config.yaml` → 重启进中台模式。
+   结果写回同一行的「升级结果」「报错日志」。`run.sh enrolls` 看接入码用掉没有、导入了几条。
+4. 接入失败时现场继续走飞书。按「报错日志」处理后重新 `enroll`（新码会让旧码作废），再填一次。
+   网络之类的临时问题现场会自己 10 分钟后重试，不用换码。
+
+- 发布表那一行同时填了新版本和接入码时，现场先升级，升完再接入。
+- 机器 ID 已登记在别的地块、或已吊销时 `enroll` 会拒绝，确实要改挂加 `--force`。
+- 只支持经 `deploy/set_env.py` 启动的服务（安装器和远程升级装的都是）。
+
+飞书渠道的地块，中台照旧写飞书业务表，看板不切也能看到。要让看板直接读中台（天问渠道必须切）：
 
 ```bash
-# 中台服务器。业务表 token 已经在 sync-once 时写进 ai_inspection_site。
-/opt/ai-inspection/run.sh import-tracking 观云海云中苑 观云海云中苑 --dry-run
-/opt/ai-inspection/run.sh import-tracking 观云海云中苑 观云海云中苑
-
-# 看板服务器。飞书渠道先用 feishu：工单仍从飞书同步。天问渠道用 tianwen。
-cd /opt/ai-dashboard && .venv/bin/python -m app.migrate
-.venv/bin/python -m app.sync.runner cutover --plot 观云海云中苑 --sub-plot 观云海云中苑 --channel feishu
+cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观云海云中苑 --sub-plot 观云海云中苑 --channel feishu
 ```
 
-导入过的记录记着原来的飞书 record_id，不会再往业务表新建一行。重复执行会跳过。
+看板要看中台的图，还要在看板环境变量里加 `DASH_HUB_BASE=https://chat.wy-jf.com:13121/ai_inspection/v1` 和 `DASH_HUB_ADMIN_TOKEN`（中台运维令牌）。
 
-看板要看这些事件的图，还要在看板环境变量里加 `DASH_HUB_BASE=https://chat.wy-jf.com:13121/ai_inspection/v1` 和 `DASH_HUB_ADMIN_TOKEN`（中台运维令牌）。不配的话数字仍在，图打不开。
+手动方式（登现场机器）：`add-machine` 拿令牌 → `import-tracking` → 现场 `.env` 加 `AI_INSPECTION_MACHINE_TOKEN`、`config.yaml` 打开 `hub` 段 → 重启服务。
+导入过的记录记着原来的飞书 record_id，不会再往业务表新建一行。重复导入会跳过。
 
 ## 还没做的
 

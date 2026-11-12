@@ -76,6 +76,7 @@ def to_sqlite(ddl: str) -> list:
         cols = []
         for line in body.splitlines():
             line = re.sub(r"\s+COMMENT '.*?'", "", line.strip().rstrip(","))
+            line = re.sub(r"\s+CHARACTER SET \w+(\s+COLLATE \w+)?", "", line)
             if not line or line.startswith("--") or line.startswith("KEY "):
                 continue
             if line == "PRIMARY KEY (id)":
@@ -136,8 +137,9 @@ def conn():
         c.close()
         return
     c = Connection()
-    for stmt in to_sqlite((ROOT / "migrations/001_init.sql").read_text(encoding="utf-8")):
-        c.raw.execute(stmt)
+    for path in sorted((ROOT / "migrations").glob("*.sql")):
+        for stmt in to_sqlite(path.read_text(encoding="utf-8")):
+            c.raw.execute(stmt)
     configpkg.clear_cache()
     yield c
 
@@ -181,9 +183,18 @@ class FakeFeishu:
         self._hit("search", table_id)
         rows = self.table(app_token, table_id)
         conds = ((body or {}).get("filter") or {}).get("conditions") or []
+        hidden = getattr(self, "search_hidden", set())    # 模拟飞书检索延迟：刚建的记录还搜不到
         for rid, fields in list(rows.items()):
+            if rid in hidden:
+                continue
             if all(fields.get(c["field_name"]) == c["value"][0] for c in conds):
                 yield {"record_id": rid, "fields": dict(fields)}
+
+    def download_media(self, file_token):
+        self._hit("download_media", file_token)
+        if file_token not in getattr(self, "media", {}):
+            raise RuntimeError("没有这个文件 " + file_token)
+        return self.media[file_token]
 
     def batch_get(self, app_token, table_id, record_ids):
         self._hit("batch_get", table_id)
