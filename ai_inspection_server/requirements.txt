@@ -10,3 +10,4 @@ cryptography>=42.0
 ddddocr==1.6.1
 numpy<2
 onnxruntime<1.17
+opencv-python-headless==4.11.0.86  # ddddocr 的依赖；1112 线上实装版本，有 manylinux2014 包
