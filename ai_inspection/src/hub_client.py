@@ -76,6 +76,18 @@ class HubClient:
         parsed = json.loads(body.decode("utf-8"))
         return parsed if isinstance(parsed, dict) else {"data": parsed}
 
+    def enroll(self, code: str, plot: str, sub_plot: str, version: str,
+               recent_records: list | None = None, timeout: float = 600) -> dict:
+        """用接入码换机器令牌。中台要先导入该地块飞书里跟踪中的记录，可能要一两分钟。"""
+        saved = self.timeout
+        self.timeout = timeout
+        try:
+            return self._request("POST", "/enroll", payload={
+                "code": code, "plot": plot, "sub_plot": sub_plot, "version": version,
+                "recent_records": list(recent_records or [])})
+        finally:
+            self.timeout = saved
+
     def health(self) -> dict:
         return self._request("GET", "/healthz")
 

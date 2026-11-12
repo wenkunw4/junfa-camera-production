@@ -99,13 +99,15 @@ notifier:
 
 # ─── 巡检中台（v3.0）─────────────────────────────────
 # enabled: false 时仍直接读写飞书，和 2.9 一样。
-# 改成 true 之前：先在中台登记这台机器，把令牌放进环境变量 AI_INSPECTION_MACHINE_TOKEN，
-# 再把该地块飞书里「AI跟踪中」的记录导入中台（见中台 README 的 import-tracking）。
+# 一般不用手改：3.0.1 起在版本发布表填「中台接入码」，程序自己写这一段（见中台 README「切换一个地块」）。
+# 手动打开时：先在中台登记这台机器，把令牌放进 .env 的 AI_INSPECTION_MACHINE_TOKEN，
+# 再把该地块飞书里「AI跟踪中」的记录导入中台（import-tracking）。
 # hub:
 #   enabled: true
 #   base_url: "https://chat.wy-jf.com:13121/ai_inspection/v1"
 #   token_env: "AI_INSPECTION_MACHINE_TOKEN"
-#   cache_hours: 24          # 中台连不上时，本地配置最多用这么久，超时后心跳会标「配置过期」
+#   cache_hours: 24          # 本地配置超过这么久没更新，心跳里标「配置过期」（巡检不停）
+#   data_dir: ''             # 本地库，默认安装目录的上一级 ai_inspection_hub（升级换目录不丢）
 
 # ─── 日志 ───────────────────────────────────────────
 logging:

@@ -445,21 +445,8 @@ def get_table_revision(api: FeishuAPI, table_id: str) -> int:
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
-def get_release_for_site(
-    api: FeishuAPI, site_name: str, sub_plot: str = "",
-) -> dict[str, Any] | None:
-    """按（标准地块, 子地块）读本机的升级指令；没有可执行的发布返回 None
-
-    结构刻意照抄 get_ai_provider_override —— 同一套"按地块下发运维配置"的模式，
-    同样的精确相等（不做前缀匹配，理由见那边的 134 地块前缀碰撞），
-    同样的"表里没有本地块 = 本机不受管"。
-
-    与模型配置表的区别只有一个：开关字段叫「是否升级」而不是「状态」，
-    **默认「否」**，运维显式改成「是」才会触发。客户端只读不写这个字段。
-
-    这里把所有"格式不对"的情况挡在下载之前 —— 下载一个 URL 是本机上
-    最危险的动作，能编辑这张表的人等于能让机器执行任意二进制。
-    """
+def get_release_row(api: FeishuAPI, site_name: str, sub_plot: str = "") -> dict | None:
+    """版本发布表里本地块那一行（原样），没有返回 None。升级和接入中台共用。"""
     table = api._cfg.tables.releases
     if not table:
         return None                       # 未配置该表 → 自动升级关闭
@@ -487,8 +474,29 @@ def get_release_for_site(
             "v2.7: 地块 (%s, %s) 在版本发布表命中 %d 行（应唯一），取第一行",
             site_name, sub_plot or "无子地块", len(hits),
         )
+    return hits[0]
+
+
+def get_release_for_site(
+    api: FeishuAPI, site_name: str, sub_plot: str = "",
+) -> dict[str, Any] | None:
+    """按（标准地块, 子地块）读本机的升级指令；没有可执行的发布返回 None
+
+    结构刻意照抄 get_ai_provider_override —— 同一套"按地块下发运维配置"的模式，
+    同样的精确相等（不做前缀匹配，理由见那边的 134 地块前缀碰撞），
+    同样的"表里没有本地块 = 本机不受管"。
+
+    与模型配置表的区别只有一个：开关字段叫「是否升级」而不是「状态」，
+    **默认「否」**，运维显式改成「是」才会触发。客户端只读不写这个字段。
+
+    这里把所有"格式不对"的情况挡在下载之前 —— 下载一个 URL 是本机上
+    最危险的动作，能编辑这张表的人等于能让机器执行任意二进制。
+    """
+    row = get_release_row(api, site_name, sub_plot)
+    if row is None:
+        return None
     return release_from_fields(
-        hits[0].get("fields", {}), hits[0].get("record_id", ""), site_name, sub_plot,
+        row.get("fields", {}), row.get("record_id", ""), site_name, str(sub_plot or "").strip(),
     )
 
 

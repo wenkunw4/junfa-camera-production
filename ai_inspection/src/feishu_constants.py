@@ -166,6 +166,7 @@ class FieldNames:
     F_REL_RESULT = "升级结果"
     F_REL_ERR_LOG = "报错日志"
     F_REL_NOTE = "备注"
+    F_REL_HUB_CODE = "中台接入码"            # v3.0.1：运维填一次性接入码，现场自己接入中台
 
     # 工单
     F_ORD_AUTO = "工单编号"

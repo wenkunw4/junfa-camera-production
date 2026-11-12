@@ -110,6 +110,9 @@ def main() -> int:
             os.environ[key] = value
             print(f"  [已加载] {key}")
 
+    # v3.0.1：告诉 main.py 环境变量是从 .env 解出来的。远程接入中台只把令牌写进 .env，
+    # 不经 set_env 启动的服务（老的 ps1 安装方式）重启后读不到令牌，所以不让它们接入。
+    os.environ["AI_INSPECTION_LAUNCHER"] = "set_env"
     print(f"[set_env] starting main.py with subprocess (not execvp, NSSM-friendly)...")
     # 王大人 2026-07-03 18:39 拍板: 用 subprocess 不替换当前进程
     # 原因: os.execvp 替换进程, NSSM 检测原 set_env.py 进程退出, 误判 PAUSED

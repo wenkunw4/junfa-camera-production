@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import shutil
 import signal
@@ -452,6 +453,7 @@ def _maybe_swap_ai_provider(inspector: Inspector) -> bool:
 def build_components(
     cfg: AppConfig,
     config_path: str = "config.yaml",
+    self_check: bool = False,
 ) -> tuple[FeishuAPI, Any, RTSPCapture, Notifier | None]:
     """构造外部依赖适配器
 
@@ -468,7 +470,7 @@ def build_components(
         from src.hub_client import HubError
         from src.hub_runtime import HubRuntime
         from src.utils import ConfigError
-        hub = HubRuntime.open(cfg)
+        hub = HubRuntime.open(cfg, pusher=not self_check)
         feishu.hub = hub
         try:
             hub.refresh(force=True)
@@ -982,7 +984,68 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
         except OSError as e:
             log.warning("v2.7: 写 pending.json 失败（升级结果将无法回写飞书）: %s", e)
 
-        return _spawn_updater(updater, install_dir, ver)
+        spawned = _spawn_updater(updater, install_dir, ver)
+        if spawned:
+            global _updater_spawned_at
+            _updater_spawned_at = time.monotonic()
+        return spawned
+
+
+_HUB_ENROLL_TTL_SEC = 600
+_hub_enroll_last_check: float = 0.0
+#: 本进程拉起更新器的时刻。更新器一开始就把 config.yaml/.env 拷去新目录，
+#: 这之后再接入中台，新版本带走的是接入前的配置。
+_updater_spawned_at: float = 0.0
+_hub_enroll_lock = threading.Lock()
+
+
+def _maybe_enroll_hub(inspector: Inspector) -> bool:
+    """v3.0.1：版本发布表里填了「中台接入码」就自己接入中台。返回是否已切换（调用方要重启进程）。"""
+    global _hub_enroll_last_check
+    cfg = inspector._cfg
+    if _explicit(inspector, "_hub") is not None or not cfg.feishu.tables.releases or not _config_path:
+        return False
+    with _hub_enroll_lock:
+        now = time.monotonic()
+        if _hub_enroll_last_check and now - _hub_enroll_last_check < _HUB_ENROLL_TTL_SEC:
+            return False
+        _hub_enroll_last_check = now
+        from src.feishu_business import get_release_row, release_from_fields
+        from src.hub_enroll import Enroller, code_from_fields
+        if _updater_spawned_at and now - _updater_spawned_at < 2 * 3600:
+            log.info("v3.0.1: 正在远程升级，接入中台等升级完成后再做")
+            return False
+        row = get_release_row(inspector._feishu, *cfg.plot_key())
+        fields = (row or {}).get("fields") or {}
+        code = code_from_fields(fields)
+        if not code:
+            return False
+        record_id = str((row or {}).get("record_id") or "")
+        # 发布表上还有没升的版本：先升级。升级和接入同时做，新目录会带走接入前的配置。
+        rel = release_from_fields(fields, record_id, *cfg.plot_key())
+        if rel and _parse_version(rel["version"]) > _parse_version(__version__) \
+                and rel["version"] not in _upgrade_blocked \
+                and not (_install_dir() / "updates" / f"BLOCKED_{rel['version']}").exists():
+            log.info("v3.0.1: 发布表上有待升级的 %s，先升级，接入中台留给新版本", rel["version"])
+            return False
+        enroller = Enroller(
+            install_dir=_install_dir(), config_path=Path(_config_path),
+            plot=cfg.plot_key()[0], sub_plot=cfg.plot_key()[1], version=__version__,
+            events=inspector._events,
+            report=lambda result, err: report_upgrade_result(inspector._feishu, record_id, result, err_log=err),
+        )
+        return enroller.run(code).state == "switched"
+
+
+def _restart_into_hub_mode() -> None:
+    """配置已经改好。退出进程，nssm（AppExit Default Restart）5 秒后按新配置拉起。"""
+    log.warning("已接入巡检中台，进程退出，服务管理器会按新配置重启")
+    for handler in logging.getLogger().handlers + logging.getLogger("ai_inspection").handlers:
+        try:
+            handler.flush()
+        except Exception:  # noqa: BLE001
+            pass
+    os._exit(0)
 
 
 def _find_payload_root(payload: Path) -> "Path | None":
@@ -1067,6 +1130,11 @@ def _safe_global_tick(
         _maybe_self_upgrade(inspector)
     except Exception as e:
         log.exception("v2.7 升级检查异常（不影响巡检）: %s", e)
+    try:
+        if _maybe_enroll_hub(inspector):
+            _restart_into_hub_mode()
+    except Exception as e:
+        log.exception("v3.0.1 接入中台异常（不影响巡检）: %s", e)
     try:
         _maybe_report_heartbeat(inspector)
     except Exception as e:
@@ -1398,7 +1466,7 @@ def main() -> int:
 
     # 4) 构造组件
     try:
-        feishu, ai, rtsp, notifier = build_components(cfg, args.config)
+        feishu, ai, rtsp, notifier = build_components(cfg, args.config, self_check=args.self_check)
     except Exception as e:
         log.exception("组件初始化失败")
         # 自检时多半是飞书暂时读不到（远端配置、缓存都拿不到）：按没就绪，不拉黑，下一轮再试

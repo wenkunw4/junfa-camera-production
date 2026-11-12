@@ -119,10 +119,48 @@ class EventWriter:
         self._recent: dict[str, dict[str, tuple[float, _Tracked]]] = {}
         self._closed: dict[str, dict[str, float]] = {}
         self._stale_warned: dict[str, str] = {}
+        # v3.0.1 接入中台：切换那几十秒不写飞书，否则中台导入之后飞书里又冒出新记录
+        self._paused = ""
+        self._inflight = 0
+        self._idle = threading.Condition()
+
+    # ─── 暂停（接入中台用）──────────────────────────────────
+
+    def pause(self, reason: str) -> None:
+        with self._idle:
+            self._paused = reason or "暂停写入"
+
+    def resume(self) -> None:
+        with self._idle:
+            self._paused = ""
+
+    def wait_idle(self, timeout: float) -> bool:
+        """等正在写的那几轮写完。返回是否等到了。"""
+        with self._idle:
+            return self._idle.wait_for(lambda: self._inflight == 0, timeout=timeout)
+
+    def recent_record_ids(self) -> list[str]:
+        """最近 10 分钟自己建过、改过的飞书记录号。飞书检索有延迟，接入中台时带给中台按号补读。"""
+        cutoff = time.monotonic() - RECENT_TTL_SEC
+        with self._lock:
+            return sorted({rid for per_point in self._recent.values()
+                           for rid, (at, _t) in per_point.items() if at >= cutoff})
 
     # ─── 入口 ──────────────────────────────────────────────
 
-    def process(
+    def process(self, **kw: Any) -> RoundResult:
+        with self._idle:
+            if self._paused:
+                return RoundResult(skipped=self._paused)
+            self._inflight += 1
+        try:
+            return self._process(**kw)
+        finally:
+            with self._idle:
+                self._inflight -= 1
+                self._idle.notify_all()
+
+    def _process(
         self, *, point: dict, rule: dict, cap: Any, ai_result: Any,
         point_name: str, point_auto: str, unit_name: str, rule_auto: str, duration_ms: int,
     ) -> RoundResult:

@@ -94,12 +94,17 @@ class HubRuntime:
         self._pusher: threading.Thread | None = None
 
     @classmethod
-    def open(cls, cfg: Any) -> "HubRuntime":
+    def open(cls, cfg: Any, pusher: bool = True) -> "HubRuntime":
+        """pusher=False 给升级自检用：本地库和老服务共用，自检进程不能也去推发件箱。"""
         store = HubStore(cfg.hub.data_dir)
         client = HubClient(cfg.hub.base_url, cfg.hub.token)
         runtime = cls(cfg, store, client)
         runtime.load()
-        runtime.start_pusher()
+        if pusher:
+            runtime.start_pusher()
+        else:
+            # 自检进程和老服务共用本地库：不拉回远端事件，免得把老服务刚关掉的事件写回 open
+            runtime._adopted = True
         return runtime
 
     def start_pusher(self) -> None:

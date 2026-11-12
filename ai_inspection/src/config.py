@@ -287,6 +287,22 @@ class NotifierConfig:
     webhook_url_env: str = "FEISHU_WEBHOOK_URL"
 
 
+def default_hub_data_dir(config_path: str) -> str:
+    """中台模式的本地库（配置缓存、未推送的事件、比对用的图）放在版本目录**之外**。
+
+    远程升级装的是新目录（D:\\ai_inspection_3.0.2），只搬 config.yaml/.env/config/python。
+    本地库放在版本目录里的话，升级一次就丢下还没推到中台的事件。
+    放在安装目录的上一级，新旧版本共用同一份。
+    """
+    install = Path(config_path).resolve().parent
+    shared = install.parent / "ai_inspection_hub"
+    legacy = install / "data" / "hub"
+    # 3.0.0 的默认位置在版本目录里。那里已经有库、新位置还没有的，继续用旧的，不丢未推送的事件。
+    if not (shared / "hub.sqlite3").exists() and (legacy / "hub.sqlite3").exists():
+        return str(legacy)
+    return str(shared)
+
+
 @dataclass
 class HubConfig:
     """v3.0 巡检中台。enabled=false 时行为和 2.9 一样，直接读写飞书。"""
@@ -403,7 +419,7 @@ class AppConfig:
         data = cls._read_yaml(path)
         cfg = cls._from_dict(data)
         if cfg.hub.enabled and not cfg.hub.data_dir:
-            cfg.hub.data_dir = str(Path(path).resolve().parent / "data" / "hub")
+            cfg.hub.data_dir = default_hub_data_dir(path)
         cfg.validate()
         return cfg
 
