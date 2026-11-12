@@ -58,6 +58,30 @@ _TREAT_AS_NORMAL = {STATUS_UNCERTAIN, STATUS_NO_IMAGE}
 # ─── 数据结构 ──────────────────────────────────────────────
 
 
+#: v3.0.2 问题类别。环境分保洁、绿化，其余都算秩序。
+CATEGORIES = ("保洁", "绿化", "秩序")
+
+#: 中台模式下追加在每条规则提示词后面：让模型在原有 JSON 里多给一个 category。
+#: 不改飞书规则表里的提示词，也不影响 status / reason / bboxes 的判断。
+CATEGORY_HINT = (
+    "\n\n【补充要求】在你输出的 JSON 里再加一个字段 \"category\"，表示发现的问题属于哪一类，只能是下面三个之一："
+    "\"保洁\"（垃圾、杂物、污渍、积水、垃圾桶满溢等环境卫生问题）、"
+    "\"绿化\"（草坪、树木、花草的枯死、倒伏、缺损、杂草、乱踩踏等）、"
+    "\"秩序\"（车辆违停、占道、人员行为、消防安全、门岗值守等其他问题）。"
+    "category 只用来给上面要求检查的问题归类：不要因为这里列了别的问题就扩大检查范围、改变判定结论。"
+    "没有发现问题时填 \"\"。其余字段和格式保持不变。"
+)
+
+
+def normalize_category(value: Any) -> str:
+    """模型给的类别归一：只认保洁 / 绿化 / 秩序（容忍「环境-保洁」「绿化类」这类写法），其余当没给"""
+    v = str(value or "").strip()
+    for c in CATEGORIES:
+        if c in v:
+            return c
+    return ""
+
+
 @dataclass
 class AIResult:
     """大模型分析结果
@@ -74,6 +98,8 @@ class AIResult:
     bboxes: list = field(default_factory=list)  # v2.4.50+ 王大人: 框选画图用
     #: v2.9.3 违规复核：框画偏了、整图确认确有问题 —— 违规成立，但不知道在哪（bboxes 为空）
     unplaced: bool = False
+    #: v3.0.2 问题类别：保洁 / 绿化 / 秩序（中台模式才让模型给，建天问单按它选分类）；没给是空串
+    category: str = ""
 
 
 @dataclass
@@ -634,7 +660,8 @@ class BaseAIProvider(AIProvider):
         bboxes_raw = data.get("bboxes", [])
         if not isinstance(bboxes_raw, list):
             bboxes_raw = []
-        return AIResult(status=status, reason=reason, raw=content, bboxes=bboxes_raw)
+        return AIResult(status=status, reason=reason, raw=content, bboxes=bboxes_raw,
+                        category=normalize_category(data.get("category")))
 
     @staticmethod
     def _normalize_response(content: str) -> str:

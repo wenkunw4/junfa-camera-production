@@ -105,7 +105,7 @@ def test_create_is_queued_then_image_and_retries(tmp_path: Path):
         point={"record_id": "recP"}, point_auto="P0001", point_name="垃圾房",
         unit_name="观云海", rule_auto="R1", scene="环境类", duration_ms=12,
         cap=SimpleNamespace(file_path=str(image)),
-        ai_result=SimpleNamespace(status="违规", reason="满溢"), _writer=writer,
+        ai_result=SimpleNamespace(status="违规", reason="满溢", category="保洁"), _writer=writer,
     )
     client.fail_events = 1
     runtime.apply(EventAction(Kind.CREATE, boxes=[Box(1, 2, 30, 40, "垃圾")]), None, ctx)
@@ -117,6 +117,7 @@ def test_create_is_queued_then_image_and_retries(tmp_path: Path):
     runtime.store._db.commit()
     runtime.flush()
     assert len(client.events) == 1 and client.events[0]["action"] == "create"
+    assert client.events[0]["category"] == "保洁"
     assert client.events[0]["seq"] == 1
     assert client.images[0][1] == "first"
     assert client.images[0][2] == b"jpeg-bytes"

@@ -377,3 +377,11 @@ def test_base_analyze_end_to_end_success(base: BaseAIProvider) -> None:
     s = base.get_stats()
     assert s["success"] == 1
     assert s["total"] == 1
+
+
+def test_base_parse_response_reads_category(base: BaseAIProvider) -> None:
+    r = base._parse_response('{"status": "违规", "reason": "草坪枯黄", "category": "绿化类"}')
+    assert r.category == "绿化"
+    assert base._parse_response('{"status": "违规", "reason": "x", "category": "环境-保洁"}').category == "保洁"
+    assert base._parse_response('{"status": "违规", "reason": "x", "category": "其他"}').category == ""
+    assert base._parse_response('{"status": "正常", "reason": "x"}').category == ""

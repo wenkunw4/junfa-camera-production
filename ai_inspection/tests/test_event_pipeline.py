@@ -154,6 +154,7 @@ class FakeAI:
         self.verified: list[tuple[bytes, str]] = []
 
     def analyze(self, image_bytes, prompt, point_id=""):
+        self.prompts = getattr(self, "prompts", []) + [prompt]
         if isinstance(self.result, Exception):
             raise self.result
         return deepcopy(self.result)
@@ -722,3 +723,19 @@ def test_drift_rescue_compares_every_open_record(site) -> None:
     round_(violation([450, 50, 550, 150]), [TRASH, CAR])              # 框漂到空处：局部否、整图是
     assert len(feishu.tracking()) == 2 and len(ai.asked) == 2
     assert sorted(r[FIELDS.F_REC_ALARM_STREAK] for r in feishu.tracking()) == [c + 1 for c in counts]
+
+
+# ─── v3.0.2 问题类别 ───────────────────────────────
+
+def test_category_hint_only_in_hub_mode(tmp_path) -> None:
+    from types import SimpleNamespace
+    from src.ai_provider.base import CATEGORY_HINT
+    cfg = make_config(output_dir=str(tmp_path / "shots"))
+    ai = FakeAI()
+    ins = Inspector(cfg, FakeFeishu(cfg), ai, FakeCamera(tmp_path / "shots"))
+    rules = {TEST_RULE_CODE: make_rule(**{FIELDS.F_RULES_PROMPT: "看垃圾，输出 JSON"})}
+    ins._inspect_point_phased([make_point()], rules)
+    assert ai.prompts[-1] == "看垃圾，输出 JSON"                      # 飞书模式：提示词原样
+    ins._hub = SimpleNamespace()
+    ins._inspect_point_phased([make_point()], rules)
+    assert ai.prompts[-1] == "看垃圾，输出 JSON" + CATEGORY_HINT       # 中台模式：要类别

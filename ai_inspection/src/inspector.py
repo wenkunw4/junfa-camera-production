@@ -46,6 +46,7 @@ from src.utils import (
     utcnow_iso,
 )
 from src.violation_check import check as check_violation
+from src.ai_provider.base import CATEGORY_HINT
 
 log = get_logger("inspector")
 
@@ -421,6 +422,9 @@ class Inspector:
                     _count(failed=1)
                     continue
                 prompt = rule.get("fields", {}).get(FIELDS.F_RULES_PROMPT, "")
+                if self._hub is not None and prompt:
+                    # v3.0.2 中台模式：让模型顺带给出问题类别（保洁/绿化/秩序），中台按它选天问分类
+                    prompt = prompt + CATEGORY_HINT
                 t_ai = time.monotonic()
                 try:
                     ai_result = self._ai.analyze(

@@ -395,6 +395,7 @@ class HubRuntime:
             "point_record_id": ctx.point["record_id"], "point_name": ctx.point_name,
             "unit_name": ctx.unit_name, "rule_code": ctx.rule_auto, "scene": ctx.scene,
             "count": count, "ai_status": ctx.ai_result.status, "ai_reason": ctx.ai_result.reason,
+            "category": str(getattr(ctx.ai_result, "category", "") or ""),
             "boxes": [b.to_bbox() for b in boxes], "duration_ms": int(ctx.duration_ms or 0),
         }
         self.store.enqueue("event", f"ev:{event_id}:{seq}", payload)
