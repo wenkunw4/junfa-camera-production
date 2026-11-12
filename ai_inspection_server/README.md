@@ -43,6 +43,7 @@ tests/              离线测试（SQLite + 假飞书 + 假天问）
 ## 部署
 
 2026-11-11 已部署到 47.109.95.204，三个服务都在运行，外网 `https://chat.wy-jf.com:13121` 可以访问。
+2026-11-12 更新到 64d1a7d（导入命令、存图更新事件时间、看板取图接口）。
 
 服务器上的目录（和看板 `/opt/ai-dashboard` 同样的摆法）：
 
@@ -64,7 +65,6 @@ git archive --format=tar.gz -o hub.tgz <提交号> ai_inspection_server && scp h
 # 服务器
 B=/opt/ai-inspection; mkdir -p $B/releases/<提交号>
 tar -xzf /tmp/hub.tgz -C $B/releases/<提交号> --strip-components=1
-cp $B/src/config.yaml $B/releases/<提交号>/config.yaml
 $B/.venv/bin/pip install --only-binary=:all: -r $B/releases/<提交号>/requirements.txt
 ln -sfn $B/releases/<提交号> $B/src
 $B/run.sh migrate
@@ -74,6 +74,7 @@ curl https://chat.wy-jf.com:13121/ai_inspection/v1/healthz
 
 部署时踩到的几处：
 
+- 线上没有 `config.yaml`，配置全部走 `env` 里的环境变量，发版时不用拷配置文件。
 - 装依赖要加 `--only-binary=:all:`。服务器是 CentOS 7，不加的话 Pillow 会从源码编译，系统自带的编译器太老，编不过。
 - `env` 是给 systemd 读的格式：值不加引号，也不要用 shell 的 `source` 去读它（密码里有特殊字符会被 shell 改掉）。
   手动执行运维命令一律用 `/opt/ai-inspection/run.sh <命令>`，它按 systemd 的方式读 `env`。
