@@ -61,6 +61,37 @@ def check_offline(conn, ctx: Ctx) -> int:
     return len(rows)
 
 
+def check_stalled(conn, ctx: Ctx) -> int:
+    """心跳正常、但现场定时任务很久没跑：巡检卡住了（3.0.3 起心跳不再跟着巡检停）。
+
+    只看心跳里 started_at:last_tick_at 这组值多久没变（中台时间），不比较现场时钟。
+    第一轮巡检还没跑完（last_tick_at=0）放宽到 stall_first_round_min。离线的交给离线检查。
+    假设现场全局任务间隔远小于 stall_min（现场 default_point_freq_sec=300 → 每 150 秒一次）；
+    把频率调到 3000 秒以上会周期性误报。"""
+    now = clock.now()
+    online = now - dt.timedelta(minutes=ctx.cfg.api.heartbeat_offline_min)
+    rows = db.query(conn, "SELECT id, machine_id, plot, sub_plot, tick_sig, tick_changed_at FROM ai_inspection_machine "
+                          "WHERE is_enabled=1 AND stall_alerted=0 AND tick_sig<>'' AND tick_changed_at IS NOT NULL "
+                          "AND last_heartbeat_at>=%s", (online,))
+    n = 0
+    for m in rows:
+        first_round = m["tick_sig"].endswith(":0")
+        limit = ctx.cfg.api.stall_first_round_min if first_round else ctx.cfg.api.stall_min
+        idle = (now - m["tick_changed_at"]).total_seconds() / 60
+        if idle < limit:
+            continue
+        # 带上 sig 条件：读完之后心跳刚好带来新值的，不能把新的一次也标成已告警
+        if not db.update(conn, "ai_inspection_machine", {"stall_alerted": 1},
+                         "id=%s AND tick_sig=%s AND stall_alerted=0", (m["id"], m["tick_sig"])):
+            continue
+        what = "重启后第一轮巡检 %d 分钟还没跑完" % idle if first_round else "定时任务 %d 分钟没有运行" % idle
+        sent = outbox.ops_alert(conn, "stall:%s:%s" % (m["machine_id"], m["tick_sig"]),
+                         "现场巡检可能卡住了：%s%s（%s），程序在线但%s。请远程看一下，必要时重启巡检服务" % (
+                             m["plot"], m["sub_plot"], m["machine_id"], what))
+        n += 1 if sent else 0                       # 同一次停滞（离线恢复后还是同一组值）只报一次
+    return n
+
+
 def check_backlog(conn) -> None:
     oldest = db.scalar(conn, "SELECT MIN(created_at) FROM ai_inspection_outbox WHERE state='pending'")
     if oldest and (clock.now() - oldest).total_seconds() > 1800:
@@ -142,6 +173,7 @@ def tick(conn, ctx: Ctx, store, sched: Schedule) -> int:
     sched.every("工单超时提醒", 300, lambda: tianwen.check_overdue(conn))
     sched.every("补排没人跟进的工单", 600, lambda: tianwen.recover_orphans(conn))
     sched.every("离线检查", 60, lambda: check_offline(conn, ctx))
+    sched.every("巡检停滞检查", 300, lambda: check_stalled(conn, ctx))
     sched.every("积压检查", 600, lambda: check_backlog(conn))
     sched.every("图片容量兜底", 3600, lambda: store.enforce_quota(conn).get("removed"))
     sched.daily(conn, "到期图片清理", 3, lambda: store.purge_expired(conn))

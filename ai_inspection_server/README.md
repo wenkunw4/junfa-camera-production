@@ -159,6 +159,7 @@ $R overview
 
 `{"version": "3.0.0", "config_version": "...", "config_stale": false, "stats": {}, "upgrade": {"record_id": "rec...", "result": "成功", "err_log": ""}}`
 建议 5 分钟一次。`upgrade` 只在升级完成后的第一次心跳里带。超过 15 分钟没有心跳，运维群会收到离线告警。
+现场 3.0.3 起心跳由后台线程发、`stats` 带 `started_at`/`last_tick_at`：心跳正常但这两个值 30 分钟没变（重启后第一轮巡检放宽到 60 分钟），运维群收到「现场巡检可能卡住了」，同一次停滞只报一次。只比较值有没有变（中台时间），不看现场时钟。
 
 ### `POST /points/status`
 

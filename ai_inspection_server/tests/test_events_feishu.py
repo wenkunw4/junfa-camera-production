@@ -659,3 +659,89 @@ def test_status_reported_during_sync_is_not_overwritten(client, conn, ctx, synce
     synced.search_records = search_then_report
     sync.run_once(conn, ctx)
     assert db.scalar(conn, "SELECT status FROM ai_inspection_point WHERE record_id='recP1'") == "有效"
+
+
+def _stats(started, tick):
+    return {"stats": {"started_at": started, "last_tick_at": tick}}
+
+
+def _beat_for(client, machine, now, minutes, started, tick):
+    """每 5 分钟一次心跳，持续 minutes 分钟（打点不变）"""
+    for _ in range(minutes // 5):
+        now.tick(minutes=5)
+        beat(client, machine, **_stats(started, tick))
+
+
+def test_stalled_inspection_alerts_once_and_resets_when_ticks_resume(client, conn, ctx, machine, now):
+    """3.0.3 起心跳由后台线程发：卡死的机器照样有心跳，要看定时任务的打点有没有在走"""
+    beat(client, machine, **_stats(1000, 5000))
+    for _ in range(6):                                  # 30 分钟里心跳照常，打点不动
+        now.tick(minutes=5)
+        beat(client, machine, **_stats(1000, 5000))
+    assert worker.check_stalled(conn, ctx) == 1
+    assert worker.check_stalled(conn, ctx) == 0          # 同一次停滞只报一次
+    alert = db.one(conn, "SELECT payload_json FROM ai_inspection_outbox WHERE kind='ops_alert'")
+    assert "gyh-01" in alert["payload_json"] and "定时任务" in alert["payload_json"]
+    beat(client, machine, **_stats(9000, 9500))          # 重启后又在走了
+    now.tick(minutes=10)
+    beat(client, machine, **_stats(9000, 9900))
+    assert worker.check_stalled(conn, ctx) == 0
+
+
+def test_ticking_machine_never_alerts(client, conn, ctx, machine, now):
+    """时间戳比中台慢几个小时也不误报：只看值有没有变，不和中台时钟比"""
+    t = clock.to_ms(now.now()) - 5 * 3600 * 1000
+    for _ in range(12):
+        beat(client, machine, **_stats(t - 60000, t))
+        t += 300000
+        now.tick(minutes=5)
+    assert worker.check_stalled(conn, ctx) == 0
+
+
+def test_first_round_gets_longer_grace(client, conn, ctx, machine, now):
+    beat(client, machine, **_stats(1000, 0))             # 刚重启，第一轮还没跑完
+    _beat_for(client, machine, now, 45, 1000, 0)
+    assert worker.check_stalled(conn, ctx) == 0
+    _beat_for(client, machine, now, 15, 1000, 0)
+    assert worker.check_stalled(conn, ctx) == 1
+    alert = db.one(conn, "SELECT payload_json FROM ai_inspection_outbox WHERE kind='ops_alert'")
+    assert "第一轮" in alert["payload_json"]
+
+
+def test_old_versions_and_offline_machines_are_not_stall_checked(client, conn, ctx, machine, now):
+    beat(client, machine)                                # 3.0.2 及以前不报这两个时间
+    now.tick(minutes=90)
+    beat(client, machine)
+    assert worker.check_stalled(conn, ctx) == 0
+    beat(client, machine, **_stats(1000, 5000))
+    now.tick(minutes=40)                                 # 心跳也停了：算离线，归离线检查管
+    assert worker.check_stalled(conn, ctx) == 0
+
+
+def test_resume_after_sleep_is_not_a_stall(client, conn, ctx, machine, now):
+    """电脑休眠两小时后醒来：第一次心跳还带着旧打点，不能马上报卡住"""
+    beat(client, machine, **_stats(1000, 5000))
+    now.tick(hours=2)
+    beat(client, machine, **_stats(1000, 5000))
+    assert worker.check_stalled(conn, ctx) == 0
+    _beat_for(client, machine, now, 30, 1000, 5000)      # 醒来后半小时还是没打点：这才是卡住
+    assert worker.check_stalled(conn, ctx) == 1
+
+
+def test_second_stall_after_recovery_alerts_again(client, conn, ctx, machine, now):
+    beat(client, machine, **_stats(1000, 5000))
+    _beat_for(client, machine, now, 30, 1000, 5000)
+    assert worker.check_stalled(conn, ctx) == 1
+    beat(client, machine, **_stats(1000, 9000))          # 恢复了
+    _beat_for(client, machine, now, 30, 1000, 9000)      # 又卡住
+    assert worker.check_stalled(conn, ctx) == 1
+    assert db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_outbox WHERE kind='ops_alert'") == 2
+
+
+def test_tick_sig_ignores_garbage():
+    from app.api import tick_sig
+    assert tick_sig({"started_at": 1000, "last_tick_at": 0}) == "1000:0"
+    for bad in ({}, {"started_at": "x"}, {"started_at": 10 ** 60, "last_tick_at": 1},
+                {"started_at": -5, "last_tick_at": 1}, {"started_at": 1, "last_tick_at": -1},
+                {"started_at": float("inf"), "last_tick_at": 1}, {"started_at": float("nan")}):
+        assert tick_sig(bad) == ""

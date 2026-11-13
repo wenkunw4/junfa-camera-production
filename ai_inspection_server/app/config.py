@@ -107,6 +107,8 @@ class APIConfig:
     url_secret: str = ""           # 图片链接签名
     closed_event_days: int = 3     # 配置包里带最近几天关闭的事件
     heartbeat_offline_min: int = 15
+    stall_min: int = 30             # 心跳正常但定时任务这么久没跑：巡检卡住了
+    stall_first_round_min: int = 60 # 重启后第一轮巡检还没跑完的宽限（200 个点位的地块第一轮要半小时）
     release_writeback_min: int = 30
     feishu_readback_sec: int = 300
     log_keep_days: int = 30

@@ -90,6 +90,17 @@ class RulePatch(BaseModel):
     tw_enabled: Optional[bool] = None
 
 
+def tick_sig(stats: dict) -> str:
+    """现场 3.0.3+ 心跳里的 started_at:last_tick_at；老版本不报就是空串（不参与停滞检查）"""
+    try:
+        started, tick = int(stats.get("started_at") or 0), int(stats.get("last_tick_at") or 0)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return ""
+    if not (0 < started < 10 ** 14 and 0 <= tick < 10 ** 14):     # 毫秒时间戳，库里列宽 40
+        return ""
+    return "%d:%d" % (started, tick)
+
+
 def _dump(model: BaseModel, **kw) -> dict:
     return model.model_dump(**kw) if hasattr(model, "model_dump") else model.dict(**kw)
 
@@ -188,6 +199,13 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                         "stats_json": json.dumps(body.stats, ensure_ascii=False)[:20000]}
         if body.version:
             values["cur_version"] = body.version[:32]
+        sig = tick_sig(body.stats)
+        was_offline = (m.get("last_heartbeat_at") is None
+                       or (now - m["last_heartbeat_at"]).total_seconds() > cfg.api.heartbeat_offline_min * 60)
+        if "tick_sig" in m and (sig != (m.get("tick_sig") or "") or was_offline):
+            # 离线（休眠、断网）刚恢复：定时任务要过一会儿才打点，从现在重新计时，不算停滞
+            # 只记「这组值什么时候变的」（中台时间），不拿现场时钟和中台时钟比：现场电脑常有几分钟到几小时的偏差
+            values.update({"tick_sig": sig, "tick_changed_at": now, "stall_alerted": 0})
         if body.upgrade and body.upgrade.get("result"):
             values.update({"upgrade_record_id": str(body.upgrade.get("record_id") or "")[:64],
                            "upgrade_result": str(body.upgrade["result"])[:500],
