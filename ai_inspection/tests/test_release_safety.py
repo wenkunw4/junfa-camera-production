@@ -1,5 +1,6 @@
 """上线闸门：凭证不落日志、自检路径正确、异常回滚及持续心跳。"""
 import json
+from types import SimpleNamespace
 import os
 import shutil
 import subprocess
@@ -92,8 +93,9 @@ def test_upgrade_gates_use_new_directory_and_launcher(tmp_path, monkeypatch):
     for op in ["stop-old", "install", "set", "start-new", "health"]
     for f in ["timeout", "nonzero"]
     # nssm stop 对已停止的服务返回非零，以最终状态为准，不算失败，
-    # 见 test_stopped_old_service_does_not_abort_upgrade
-    if (op, f) != ("stop-old", "nonzero")
+    # 见 test_stopped_old_service_does_not_abort_upgrade；
+    # nssm start 返回非零或超时也看服务实际状态（v3.0.5），见 test_slow_start_* / test_start_*
+    if (op, f) not in (("stop-old", "nonzero"), ("start-new", "nonzero"), ("start-new", "timeout"))
 ])
 def test_switch_failure_restores_old_service(tmp_path, operation, failure):
     old, new = _stage(tmp_path)
@@ -461,3 +463,166 @@ def test_scheduler_publishes_health_only_after_start_event(tmp_path, monkeypatch
     assert scheduler.add_job.call_args.kwargs["executor"] == "service_health"
     assert scheduler.add_executor.call_args.kwargs["alias"] == "service_health"
     assert not path.exists()
+
+
+class _Clock:
+    """假时钟：sleep 把时间往前推，服务状态按时间线变化 —— 能抓住「等待上限被改短」这种回退"""
+    def __init__(self, monkeypatch):
+        import time as real
+        self.now = 1_800_000_000.0
+        monkeypatch.setattr(au, "time", SimpleNamespace(
+            time=lambda: self.now, monotonic=lambda: self.now,
+            sleep=lambda s: setattr(self, "now", self.now + s),
+            strftime=real.strftime, localtime=real.localtime))
+
+
+def _fake_service(clock, *, new_running_after=None, new_stopped_after=None, old="RUNNING"):
+    """新服务启动后先 START_PENDING，new_running_after 秒后 RUNNING（None = 一直卡着）；
+    停止命令只在非 START_PENDING 时生效；taskkill 让它立刻 STOPPED。"""
+    st = {"AiInspection": old, "AiInspection_2_7_1": "", "started": None, "killed": False}
+    calls = []
+
+    def new_state():
+        if st["killed"] or st["AiInspection_2_7_1"] == "STOPPED":
+            return "STOPPED"
+        if st["started"] is None:
+            return st["AiInspection_2_7_1"]
+        age = clock.now - st["started"]
+        if new_stopped_after is not None and age >= new_stopped_after:
+            return "STOPPED"
+        if new_running_after is not None and age >= new_running_after:
+            return "RUNNING"
+        return "START_PENDING"
+
+    def sc_state(name):
+        return new_state() if name == "AiInspection_2_7_1" else st["AiInspection"]
+
+    def run(cmd, timeout=120, *, cwd=None):
+        cmd = [str(c) for c in cmd]
+        calls.append(cmd)
+        ok = MagicMock(returncode=0, stdout="", stderr="")
+        if cmd[1:3] == ["start", "AiInspection_2_7_1"]:
+            st["started"] = clock.now
+            clock.now += 3                               # nssm 自己等约 3 秒
+            return ok if new_state() == "RUNNING" else MagicMock(returncode=1, stdout="", stderr="SERVICE_START_PENDING")
+        if cmd[1:3] == ["stop", "AiInspection_2_7_1"] or cmd[:2] == ["sc", "stop"]:
+            if new_state() == "START_PENDING":
+                return MagicMock(returncode=1, stdout="", stderr="1061")
+            st["AiInspection_2_7_1"] = "STOPPED"
+            st["started"] = None
+            return ok
+        if cmd[:2] == ["sc", "queryex"]:
+            return MagicMock(returncode=0, stdout="        PID                : 4242", stderr="")
+        if cmd[0] == "taskkill":
+            st["killed"] = True
+            return ok
+        if cmd[1:3] == ["stop", "AiInspection"]:
+            st["AiInspection"] = "STOPPED"
+        if cmd[1:3] == ["start", "AiInspection"]:
+            st["AiInspection"] = "RUNNING"
+        return ok
+    return sc_state, run, calls
+
+
+def _upgrade(old, sc_state, run, healthy=True):
+    with patch.object(sys, "argv", ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1"]), \
+            patch.object(au, "run", side_effect=run), \
+            patch.object(au, "sc_state", side_effect=sc_state), \
+            patch.object(au, "wait_parent_pid_released", return_value=None), \
+            patch.object(au, "wait_service_healthy", return_value=healthy):
+        return au.main()
+
+
+def test_slow_start_pending_is_not_a_failure(tmp_path, monkeypatch):
+    """⭐ v3.0.5：慢机器上新服务 START_PENDING 一分钟才起来 —— 等它，不回滚"""
+    old, new = _stage(tmp_path)
+    clock = _Clock(monkeypatch)
+    sc_state, run, calls = _fake_service(clock, new_running_after=60)
+    assert _upgrade(old, sc_state, run) == 0
+    assert not any(c[1:3] == ["start", "AiInspection"] for c in calls), "慢启动被当失败回滚了"
+    assert json.loads((new / "updates" / "2.7.1" / "result.json").read_text())["ok"]
+
+
+def test_start_pending_past_limit_rolls_back_and_restores_old(tmp_path, monkeypatch):
+    """超过 120 秒还没起来才算失败：回滚时先等启动结束再停，老服务要起回来"""
+    old, _ = _stage(tmp_path)
+    clock = _Clock(monkeypatch)
+    sc_state, run, calls = _fake_service(clock, new_running_after=200)
+    assert _upgrade(old, sc_state, run) == 1
+    stop_new = next(i for i, c in enumerate(calls) if c[1:3] == ["stop", "AiInspection_2_7_1"])
+    assert not any(c[0] == "taskkill" for c in calls[:stop_new])
+    assert any(c[1:3] == ["start", "AiInspection"] for c in calls[stop_new:])
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text())
+    assert not result["ok"] and "120 秒内没起来" in result["reason"] and not result["reason"].startswith("需人工")
+
+
+def test_start_pending_forever_is_killed_and_old_service_restored(tmp_path, monkeypatch):
+    """⭐ 一直卡在 START_PENDING（芙蓉苑 10 月）：停止命令全 1061 → 强制结束进程 → 老服务照样起来"""
+    old, _ = _stage(tmp_path)
+    clock = _Clock(monkeypatch)
+    sc_state, run, calls = _fake_service(clock, new_running_after=None)
+    assert _upgrade(old, sc_state, run) == 1
+    kill = next(i for i, c in enumerate(calls) if c[0] == "taskkill")
+    assert any(c[1:3] == ["start", "AiInspection"] for c in calls[kill:]), "新旧都没起来"
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text())
+    assert not result["reason"].startswith("需人工")
+
+
+def test_start_then_stopped_fails_fast(tmp_path, monkeypatch):
+    """启动中直接掉成 STOPPED（1053）：马上判失败，不白等 120 秒"""
+    old, _ = _stage(tmp_path)
+    clock = _Clock(monkeypatch)
+    sc_state, run, calls = _fake_service(clock, new_stopped_after=10)
+    t0 = clock.now
+    assert _upgrade(old, sc_state, run) == 1
+    assert any(c[1:3] == ["start", "AiInspection"] for c in calls)
+    assert clock.now - t0 < 120, "已经 STOPPED 还在等"
+
+
+def test_old_service_that_cannot_restart_is_reported_as_manual(tmp_path, monkeypatch):
+    old, _ = _stage(tmp_path)
+    clock = _Clock(monkeypatch)
+    sc_state, run, calls = _fake_service(clock, new_stopped_after=5)
+    def run_old_dead(cmd, timeout=120, *, cwd=None):
+        cmd2 = [str(c) for c in cmd]
+        if cmd2[1:3] == ["start", "AiInspection"]:
+            calls.append(cmd2)
+            return MagicMock(returncode=1, stdout="", stderr="1053")
+        return run(cmd, timeout, cwd=cwd)
+    assert _upgrade(old, sc_state, run_old_dead) == 1
+    assert sum(c[1:3] == ["start", "AiInspection"] for c in calls) == 2      # 再试了一次
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text())
+    assert result["reason"].startswith("需人工处理：老服务") and "需人工处理" in result["retry"]
+    assert result["retry"].startswith("第1次")
+
+
+def test_old_service_start_timeout_still_waits_for_running(tmp_path, monkeypatch):
+    """回滚拉起老服务时 nssm start 卡住超时：看服务实际状态，起来了就不报需人工"""
+    import subprocess as sp
+    old, _ = _stage(tmp_path)
+    clock = _Clock(monkeypatch)
+    sc_state, run, calls = _fake_service(clock, new_stopped_after=5)
+    def run_old_slow(cmd, timeout=120, *, cwd=None):
+        cmd2 = [str(c) for c in cmd]
+        if cmd2[1:3] == ["start", "AiInspection"]:
+            run(cmd, timeout, cwd=cwd)              # 服务其实起来了
+            raise sp.TimeoutExpired(cmd2, timeout)
+        return run(cmd, timeout, cwd=cwd)
+    assert _upgrade(old, sc_state, run_old_slow) == 1
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text())
+    assert not result["reason"].startswith("需人工")
+
+
+def test_taskkill_failure_is_not_reported_as_killed(tmp_path, monkeypatch):
+    old, _ = _stage(tmp_path)
+    clock = _Clock(monkeypatch)
+    sc_state, run, calls = _fake_service(clock, new_running_after=None)
+    def run_kill_denied(cmd, timeout=120, *, cwd=None):
+        if str(cmd[0]) == "taskkill":
+            calls.append([str(c) for c in cmd])
+            return MagicMock(returncode=1, stdout="", stderr="拒绝访问")
+        return run(cmd, timeout, cwd=cwd)
+    assert _upgrade(old, sc_state, run_kill_denied) == 1
+    assert not any(c[1:3] == ["start", "AiInspection"] for c in calls), "新服务没停掉却拉起了老服务"
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text())
+    assert result["reason"].startswith("需人工处理")

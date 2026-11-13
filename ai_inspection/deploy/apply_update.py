@@ -65,7 +65,9 @@ CARRY_OVER_IN_DEPLOY = ("nssm.exe",)
 _NEVER_CARRY = ("logs", "screenshots", "updates", "backup", "ffmpeg")
 
 STOP_TIMEOUT_SEC = 60
-START_TIMEOUT_SEC = 20
+#: v3.0.5：新服务从 START_PENDING 到 RUNNING 最多等多久。nssm start 自己只等 3 秒左右，
+#: 10 月松云雅苑、伊顿 A15、芙蓉苑的慢机器都还在 START_PENDING 就被当失败回滚了
+NEW_START_TIMEOUT_SEC = 120
 # 首轮截图/AI 分析在调度器启动前执行，较多点位可能需要数分钟。
 HEALTH_WAIT_SEC = 1800
 # 连续稳定 60s 才算活：能挡住调度器跑起来后很快又崩的重启循环；
@@ -167,13 +169,94 @@ def sc_state(name: str) -> str:
     return m.group(1) if m else ""
 
 
-def wait_state(name: str, want: str, timeout: int) -> bool:
+def wait_while_starting(name: str, timeout: int) -> bool:
+    """服务处在 START_PENDING 就等它离开这个状态（最多 timeout 秒）；返回是否等过。
+    查不到状态（sc query 超时）连续 3 次才放弃，免得负载高时一次没查到就去撞 1061。"""
+    waited = False
+    blanks = 0
+    st = ""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if sc_state(name) == want:
+        try:
+            st = sc_state(name)
+        except Exception:
+            st = ""
+        if not st:
+            blanks += 1
+            if blanks >= 3:
+                break
+        elif st != "START_PENDING":
+            break
+        else:
+            blanks = 0
+            if not waited:
+                log(f"  新服务 {name} 还在启动中（启动中不接受停止命令），等它起完再停，最多 {timeout} 秒")
+            waited = True
+        time.sleep(2)
+    if waited:
+        log(f"  等启动结束：{name} 现在是 {st or '查不到'}")
+    return waited
+
+
+def wait_state(name: str, want: str, timeout: int, fail_on: tuple = ()) -> bool:
+    """等服务进入 want；途中出现 fail_on 里的状态就提前判失败（例如启动中直接掉成 STOPPED）"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        st = sc_state(name)
+        if st == want:
             return True
+        if st and st in fail_on:
+            return False
         time.sleep(2)
     return False
+
+
+def start_and_wait(nssm: Path, name: str, timeout: int) -> str:
+    """nssm start 并等到 RUNNING；成功返回 ''，失败返回原因。
+
+    v3.0.5：nssm start 自己只等约 3 秒，慢机器上服务还在 START_PENDING 就返回 1
+    （10 月松云雅苑、伊顿 A15、芙蓉苑）。返回非零时以服务实际状态为准：
+    START_PENDING / RUNNING / 暂时查不到都继续等；其他状态才算失败。"""
+    try:
+        proc = run([nssm, "start", name], timeout=90)
+    except subprocess.TimeoutExpired:
+        # nssm 自己只等 3 秒，90 秒还没返回多半是机器卡；服务可能正在起，看状态再说
+        log(f"  nssm start {name} 90 秒没返回，按服务实际状态判断")
+        proc = None
+    if proc is not None and proc.returncode != 0:
+        st = sc_state(name)
+        if st and st not in ("START_PENDING", "RUNNING"):
+            out = _output(proc)
+            return (f"命令失败（exit={proc.returncode}，服务状态 {st}）: {nssm} start {name}"
+                    + (f" | 输出: {out[-300:]}" if out else ""))
+        log(f"  nssm start {name} 退出码 {proc.returncode}，服务是 {st or '暂时查不到'}：慢机器启动要好几秒，继续等")
+    if wait_state(name, "RUNNING", timeout, fail_on=("STOPPED",)):
+        return ""
+    return f"{name} {timeout} 秒内没起来（状态 {sc_state(name) or '查不到'}）"
+
+
+def kill_service_process(name: str) -> bool:
+    """停止命令都不管用时的兜底：按服务 PID 强制结束进程树，Windows 随后会把服务置为 STOPPED"""
+    try:
+        proc = run(["sc", "queryex", name], timeout=20)
+        m = re.search(r"PID\s+:\s+(\d+)", str(proc.stdout or ""))
+    except Exception:
+        return False
+    if not m or m.group(1) == "0":
+        return False
+    # PID 是刚查的；服务这会儿已经停了的话 PID 可能被别的进程复用，不能再按它杀
+    if sc_state(name) not in ("START_PENDING", "RUNNING", "STOP_PENDING", "PAUSED"):
+        return False
+    try:
+        kp = run(["taskkill", "/F", "/T", "/PID", m.group(1)], timeout=30)
+    except Exception as e:
+        log(f"  taskkill 失败: {e}")
+        return False
+    if kp.returncode != 0:
+        log(f"  taskkill 失败（exit={kp.returncode}）: {_output(kp)[-200:]}")
+        return False
+    log(f"  强制结束了新服务 {name} 的进程（PID {m.group(1)}）")
+    return True
 
 
 def existing_service(nssm: Path) -> str | None:
@@ -651,11 +734,16 @@ def main() -> int:
         # 先用 sc 再停一次并确认，避免新旧服务同时向飞书写重复记录。
         stopped = not new_start_attempted
         if new_start_attempted:
+            # 还在启动中的服务不接受停止命令（1061），芙蓉苑 10 月就是这样新旧都没起来：先等它起完再停
+            wait_while_starting(new_svc, NEW_START_TIMEOUT_SEC)
             best_effort([nssm, "stop", new_svc])
             stopped = wait_during_rollback(new_svc, "STOPPED", STOP_TIMEOUT_SEC)
             if not stopped:
                 best_effort(["sc", "stop", new_svc])
                 stopped = wait_during_rollback(new_svc, "STOPPED", STOP_TIMEOUT_SEC)
+            if not stopped and kill_service_process(new_svc):
+                # 两次停止都失败（多半还卡在 START_PENDING）：不兜底的话就是芙蓉苑那样新旧都不起
+                stopped = wait_during_rollback(new_svc, "STOPPED", 30)
         if stopped:
             if new_install_attempted and new_svc != old_svc and not sc_state(new_svc):
                 # nssm install 本身就失败了：新服务不存在，没有要清理的
@@ -689,15 +777,26 @@ def main() -> int:
             reason = "需人工处理：" + reason      # 放最前面：报错日志只留前 500 字
         # 回滚的失败按现在算，不按拉起时刻：健康检查可能等了半小时，按拉起时刻算的话
         # 老服务刚起回来就到期了，会紧接着再停一次自己
-        retry = retry_note(record_failure(old_dir, new_dir, version=version, reason=reason, sha256=sha256),
-                           manual=manual)
-        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir, retry=retry)
+        count = record_failure(old_dir, new_dir, version=version, reason=reason, sha256=sha256)
+        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir,
+                     retry=retry_note(count, manual=manual))
         if stopped and old_svc:
-            best_effort([nssm, "start", old_svc])
-            if wait_during_rollback(old_svc, "RUNNING", START_TIMEOUT_SEC):
+            try:
+                err = start_and_wait(nssm, old_svc, NEW_START_TIMEOUT_SEC)
+                if err and sc_state(old_svc) == "STOPPED":
+                    log(f"  老服务第一次没起来（{err}），再试一次")
+                    err = start_and_wait(nssm, old_svc, NEW_START_TIMEOUT_SEC)
+            except Exception as e:
+                err = str(e)
+            if not err:
                 log(f"✅ 老服务 {old_svc} 已恢复运行")
             else:
-                log(f"🔥 老服务 {old_svc} 没能起回来，需要人工介入")
+                log(f"🔥 老服务 {old_svc} 没能起回来，需要人工介入: {err}")
+                # 不管原来是不是已经需人工，都要写进结果：新旧两边都停着，处理优先级最高
+                head = f"需人工处理：老服务 {old_svc} 没能起回来（{err[:200]}）；"
+                reason = head + reason[len("需人工处理："):] if reason.startswith("需人工处理：") else head + reason
+                write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir,
+                             retry=retry_note(count, manual=True))
         return 1
 
     # 从第一次停服尝试起，到健康检查通过为止，统一捕获异常回滚。
@@ -729,9 +828,9 @@ def main() -> int:
         health_path.unlink(missing_ok=True)
         not_before = time.time()
         new_start_attempted = True
-        checked_run([nssm, "start", new_svc], timeout=90)
-        if not wait_state(new_svc, "RUNNING", START_TIMEOUT_SEC):
-            raise RuntimeError("新服务起不来")
+        err = start_and_wait(nssm, new_svc, NEW_START_TIMEOUT_SEC)
+        if err:
+            raise RuntimeError(f"新服务起不来: {err}")
         if not wait_service_healthy(health_path, version, new_svc, not_before):
             raise RuntimeError(f"新服务 {HEALTH_WAIT_SEC}s 内未通过持续调度心跳检查")
     except Exception as e:
