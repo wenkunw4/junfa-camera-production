@@ -471,6 +471,8 @@ def build_components(
         from src.hub_runtime import HubRuntime
         from src.utils import ConfigError
         hub = HubRuntime.open(cfg, pusher=not self_check)
+        if not self_check:
+            hub.app_version = __version__     # 有了版本号，后台心跳线程才开始发
         feishu.hub = hub
         try:
             hub.refresh(force=True)
@@ -1116,6 +1118,9 @@ def _safe_global_tick(
     写回飞书引起频繁重建，导致其他点位一直等不到下一次执行。
     """
     global _global_tick_first_run
+    hub = _explicit(inspector, "_hub")
+    if hub is not None:
+        hub.note_tick()
     # v2.6 热切换：放在调度锁**之外**——它要访问飞书，可能耗时数秒，
     # 不该延长 _scheduler_rebuild_lock 的持有时间。自带 try/except 与
     # TTL 节流，失败不影响后续的点位热重载。

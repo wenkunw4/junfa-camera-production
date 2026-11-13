@@ -156,6 +156,118 @@ def test_point_status_and_heartbeat_carry_upgrade_once(tmp_path: Path):
     assert "outbox_pending" in client.heartbeats[-1]["stats"]
 
 
+def test_heartbeat_reports_start_and_tick_times(tmp_path: Path):
+    runtime, client = _runtime(tmp_path)
+    assert runtime.maybe_heartbeat("3.0.3", force=True) is True
+    stats = client.heartbeats[-1]["stats"]
+    assert stats["started_at"] > 0
+    assert stats["last_tick_at"] == 0          # 第一轮巡检还没跑完，全局兜底任务没转过
+    runtime.note_tick()
+    assert runtime.maybe_heartbeat("3.0.3", force=True) is True
+    assert client.heartbeats[-1]["stats"]["last_tick_at"] >= stats["started_at"]
+
+
+def test_failed_heartbeat_backs_off_but_force_still_sends(tmp_path: Path, monkeypatch):
+    import time as real_time
+
+    import src.hub_runtime as hr
+
+    runtime, client = _runtime(tmp_path)
+    clock = [1000.0]
+    monkeypatch.setattr(hr, "time", SimpleNamespace(
+        monotonic=lambda: clock[0], time=real_time.time, sleep=real_time.sleep,
+        strftime=real_time.strftime, localtime=real_time.localtime))
+    calls = []
+
+    def down(payload):
+        calls.append(payload)
+        raise HubError(503, "retry", "中台维护")
+
+    client.heartbeat = down
+    assert runtime.maybe_heartbeat("3.0.3") is False
+    clock[0] += 15
+    assert runtime.maybe_heartbeat("3.0.3") is False      # 后台线程下一圈：还在退避，不发
+    assert len(calls) == 1
+    clock[0] += 50
+    assert runtime.maybe_heartbeat("3.0.3") is False      # 过了 60 秒：再试一次
+    assert len(calls) == 2
+    assert runtime.maybe_heartbeat("3.0.3", force=True) is False   # 启动 / 升级回写照样立刻发
+    assert len(calls) == 3
+
+
+def test_background_thread_beats_without_global_tick(tmp_path: Path, monkeypatch):
+    """v3.0.3：重启后第一轮巡检期间全局兜底任务不转，心跳也要照常发"""
+    import time
+
+    import src.hub_runtime as hr
+
+    monkeypatch.setattr(hr, "_HEARTBEAT_LOOP_SEC", 0.05)
+    runtime, client = _runtime(tmp_path)
+    runtime.start_pusher()
+    try:
+        time.sleep(0.3)
+        assert client.heartbeats == []             # 还没给版本号，不发
+        runtime.app_version = "3.0.3"
+        deadline = time.time() + 5
+        while not client.heartbeats and time.time() < deadline:
+            time.sleep(0.1)
+        assert client.heartbeats and client.heartbeats[0]["version"] == "3.0.3"
+        time.sleep(0.3)
+        assert len(client.heartbeats) == 1         # 发成功后 5 分钟内不再发
+    finally:
+        runtime.stop_threads()
+    assert not runtime._beater.is_alive() and not runtime._pusher.is_alive()
+
+
+def test_upgrade_noted_while_heartbeat_in_flight_is_not_lost(tmp_path: Path):
+    runtime, client = _runtime(tmp_path)
+    runtime.note_upgrade("recOld", "旧结果", "")
+    sent = []
+    noted = []
+
+    def beat(payload):
+        sent.append(payload.get("upgrade"))
+        if not noted:                              # 发送途中另一条线程记下新的升级结果
+            import threading
+            t = threading.Thread(target=lambda: runtime.note_upgrade("recNew", "新结果", ""))
+            t.start()
+            noted.append(t)
+            t.join(0.2)                            # 锁被心跳占着，记不进去，只能等心跳发完
+        return {"ok": True}
+
+    client.heartbeat = beat
+    assert runtime.maybe_heartbeat("3.0.3", force=True) is True
+    noted[0].join(5)
+    assert not noted[0].is_alive(), "记升级结果的线程没在 5 秒内拿到锁"
+    assert sent[0]["result"] == "旧结果"
+    assert runtime.maybe_heartbeat("3.0.3", force=True) is True
+    assert sent[1] and sent[1]["result"] == "新结果"
+
+
+def test_self_check_runtime_starts_no_threads(tmp_path: Path, monkeypatch):
+    import src.hub_runtime as hr
+
+    cfg = SimpleNamespace(hub=SimpleNamespace(data_dir=str(tmp_path), base_url="https://hub", token="t",
+                                              cache_hours=24))
+    monkeypatch.setattr(hr, "HubClient", lambda *_a, **_k: FakeHub())
+    runtime = hr.HubRuntime.open(cfg, pusher=False)
+    assert runtime._pusher is None and runtime._beater is None
+
+
+def test_global_tick_marks_hub_tick(monkeypatch):
+    import main
+
+    for name in ("_maybe_swap_ai_provider", "_maybe_self_upgrade", "_maybe_report_heartbeat",
+                 "_report_pending_upgrade"):
+        monkeypatch.setattr(main, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(main, "_maybe_enroll_hub", lambda *_a, **_k: False)
+    hub = SimpleNamespace(ticks=0)
+    hub.note_tick = lambda: setattr(hub, "ticks", hub.ticks + 1)
+    inspector = SimpleNamespace(_hub=hub, _check_and_reload=lambda: None, _points_cache=[])
+    main._safe_global_tick(inspector, scheduler=None)
+    assert hub.ticks == 1
+
+
 def test_timeout_and_rejected_token_do_not_drop_events(tmp_path: Path, monkeypatch):
     def boom(*_a, **_k):
         raise TimeoutError("timed out")

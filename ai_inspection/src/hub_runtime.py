@@ -28,6 +28,8 @@ from src.utils import get_logger
 log = get_logger("hub")
 
 _HEARTBEAT_SEC = 300
+_HEARTBEAT_RETRY_SEC = 60     # 心跳失败后多久再试：后台线程每 15 秒转一圈，不能每圈都去撞断线的中台
+_HEARTBEAT_LOOP_SEC = 15
 _POINT_SUMMARY_SEC = 3600
 _REFRESH_SEC = 30
 
@@ -90,8 +92,16 @@ class HubRuntime:
         self._flush_lock = threading.Lock()
         self._last_refresh = 0.0
         self._last_heartbeat = 0.0
+        self._last_heartbeat_try = 0.0
+        self._heartbeat_lock = threading.Lock()
         self._adopted = False
         self._pusher: threading.Thread | None = None
+        self._beater: threading.Thread | None = None
+        self._stop = threading.Event()
+        # v3.0.3 心跳改由后台线程发，进程活着就有心跳；巡检是否在走，另报这两个时间给中台判断
+        self.app_version = ""
+        self.started_at = time.time()
+        self.last_tick_at = 0.0
 
     @classmethod
     def open(cls, cfg: Any, pusher: bool = True) -> "HubRuntime":
@@ -109,14 +119,39 @@ class HubRuntime:
 
     def start_pusher(self) -> None:
         """发件箱在后台推。不能放在巡检线程里，中台一超时就会把这一轮巡检拖住。"""
-        if self._pusher and self._pusher.is_alive():
-            return
-        self._pusher = threading.Thread(target=self._push_loop, name="hub-outbox", daemon=True)
-        self._pusher.start()
+        if not (self._pusher and self._pusher.is_alive()):
+            self._pusher = threading.Thread(target=self._push_loop, name="hub-outbox", daemon=True)
+            self._pusher.start()
+        # v3.0.3：心跳原来挂在全局兜底任务上，重启后要等所有点位先巡检一轮才开始转，
+        # 点位多的地块（H3 123 个点停了 15 分钟）会被中台误报离线。
+        # 单独一条线程，也不和发件箱挤：传图慢的时候心跳不跟着等。
+        if not (self._beater and self._beater.is_alive()):
+            self._beater = threading.Thread(target=self._heartbeat_loop, name="hub-heartbeat", daemon=True)
+            self._beater.start()
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                if self.app_version:
+                    self.maybe_heartbeat(self.app_version)
+            except Exception:  # noqa: BLE001 - 心跳线程不能退出
+                log.exception("心跳异常")
+            self._stop.wait(_HEARTBEAT_LOOP_SEC)
+
+    def stop_threads(self, timeout: float = 5.0) -> None:
+        """停掉发件箱和心跳两条后台线程（测试用；服务退出时进程直接结束，不需要调）"""
+        self._stop.set()
+        for t in (self._pusher, self._beater):
+            if t and t.is_alive():
+                t.join(timeout)
+
+    def note_tick(self) -> None:
+        """全局兜底任务跑了一次：说明调度器在转（第一轮巡检跑完后才开始转）"""
+        self.last_tick_at = time.time()
 
     def _push_loop(self) -> None:
         last_purge = 0.0
-        while True:
+        while not self._stop.is_set():
             try:
                 self.flush()
                 if time.time() - last_purge >= 3600:
@@ -124,7 +159,7 @@ class HubRuntime:
                     last_purge = time.time()
             except Exception:  # noqa: BLE001 - 推送线程不能退出
                 log.exception("发件箱推送异常")
-            time.sleep(5)
+            self._stop.wait(5)
 
     def load(self) -> None:
         version, package, fetched = self.store.load_config()
@@ -511,9 +546,18 @@ class HubRuntime:
         return True
 
     def maybe_heartbeat(self, version: str, force: bool = False) -> bool:
-        now = time.monotonic()
-        if not force and self._last_heartbeat and now - self._last_heartbeat < _HEARTBEAT_SEC:
-            return False
+        # 后台心跳线程、全局兜底任务、启动和升级回写都会调到这里：串行，免得同一刻发两次
+        with self._heartbeat_lock:
+            now = time.monotonic()
+            if not force:
+                if self._last_heartbeat and now - self._last_heartbeat < _HEARTBEAT_SEC:
+                    return False
+                if self._last_heartbeat_try and now - self._last_heartbeat_try < _HEARTBEAT_RETRY_SEC:
+                    return False
+            self._last_heartbeat_try = now
+            return self._send_heartbeat(version, now)
+
+    def _send_heartbeat(self, version: str, now: float) -> bool:
         upgrade = None
         raw = self.store.kv_get("upgrade")
         if raw:
@@ -530,6 +574,9 @@ class HubRuntime:
                 "outbox_pending": counts["outbox_pending"],
                 "outbox_dead": counts["outbox_dead"],
                 "last_push_error": self.store.kv_get("last_push_error"),
+                # 毫秒；last_tick_at=0 表示重启后第一轮巡检还没跑完
+                "started_at": int(self.started_at * 1000),
+                "last_tick_at": int(self.last_tick_at * 1000),
             },
         }
         if isinstance(upgrade, dict) and upgrade.get("result"):
@@ -545,9 +592,11 @@ class HubRuntime:
         return True
 
     def note_upgrade(self, record_id: str, result: str, err_log: str) -> None:
-        self.store.kv_set("upgrade", json.dumps({
-            "record_id": record_id, "result": result[:500], "err_log": err_log[:500],
-        }, ensure_ascii=False))
+        # 拿心跳锁：后台心跳发送成功后会清空 upgrade，不能把发送途中新记下的结果一起清掉
+        with self._heartbeat_lock:
+            self.store.kv_set("upgrade", json.dumps({
+                "record_id": record_id, "result": result[:500], "err_log": err_log[:500],
+            }, ensure_ascii=False))
 
     def self_check(self) -> list[str]:
         problems = []
