@@ -232,7 +232,7 @@ def wait_service_healthy(
 
 def write_result(new_dir: Path, version: str, old_version: str,
                  record_id: str, ok: bool, reason: str = "",
-                 mirror: Path | None = None) -> None:
+                 mirror: Path | None = None, retry: str = "") -> None:
     """结果落到 updates/<ver>/result.json，由**起来的那个服务**读它并回写飞书
 
     更新器自己够不到飞书（它正在替换的就是 src 树，解 .env 的凭证链在它
@@ -248,26 +248,96 @@ def write_result(new_dir: Path, version: str, old_version: str,
             (d / "result.json").write_text(json.dumps({
                 "version": version, "from": old_version, "record_id": record_id,
                 "ok": ok, "reason": reason, "at": time.time(),
+                "retry": retry,     # v3.0.4「第N次，HH:MM 后自动重试」，主程序拼进「升级结果」，不怕原因太长被截掉
             }, ensure_ascii=False), encoding="utf-8")
         except OSError as e:
             log(f"  ⚠️ 写 result.json 失败 ({base}): {e}")
 
 
-def block_version(*dirs: Path, version: str, reason: str) -> None:
-    """拉黑：老目录和新目录各写一份，哪边起来都不会再重试这个版本
+#: v3.0.4 起失败不拉黑，按次数退避重试（与 main.py 同一套规则、同一个文件 updates/FAILED_<版本>.json）
+RETRY_BASE_SEC = 1800
+RETRY_MAX_SEC = 4 * 3600
+RETRY_SLACK_SEC = 300
 
-    两边都写：升级失败后可能是老服务继续跑（大多数情况），也可能是新的
-    起来了但验证没过 —— 只写一边的话，另一边启动时照样会再拉一次坏包。
-    """
+
+def retry_delay(count: int) -> int:
+    return min(RETRY_BASE_SEC * 2 ** max(count - 1, 0), RETRY_MAX_SEC)
+
+
+def read_failure(base: Path, version: str, sha256: str = "") -> dict | None:
+    """base 目录下这个版本（这个包）的失败记录；SHA256 对不上（发布表换了包）就当没失败过"""
+    try:
+        data = json.loads((base / "updates" / f"FAILED_{version}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("sha256") and sha256 and str(data["sha256"]).lower() != sha256.lower():
+        return None
+    return data
+
+
+def retry_wait_sec(base: Path, version: str, sha256: str = "") -> float:
+    data = read_failure(base, version, sha256)
+    if not data:
+        return 0.0
+    try:
+        count, last = int(data.get("count") or 1), float(data.get("at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    now = time.time()
+    if last > now + RETRY_SLACK_SEC:
+        return 0.0      # 记录时电脑时间偏快、后来校正了：这条不作数，这一轮就试（再失败会按校正后的时间重记）
+    delay = retry_delay(count)
+    wait = last + delay - now
+    # 留 5 分钟余量：失败时间记在下载/闸门之后，比检查晚几分钟，不留余量每档会白等一个检查周期
+    if wait <= RETRY_SLACK_SEC:
+        return 0.0
+    return wait
+
+
+def record_failure(*dirs: Path, version: str, reason: str, sha256: str = "", at: float = 0.0) -> int:
+    """记一次失败（不拉黑），返回这是第几次。老目录和新目录各写一份：
+    升级失败后多半是老服务继续跑，也可能新的起来了但验证没过，哪边起来都按同一个次数退避。"""
+    count = 0
+    for base in dirs:
+        prev = read_failure(base, version, sha256) or {}
+        try:
+            count = max(count, int(prev.get("count") or 0))
+        except (TypeError, ValueError):
+            pass
+    count += 1
+    now = time.time()
+    # 退避从拉起更新器的时刻算（自检、健康检查可能跑半小时以上，从结束时算每档会白等一个检查周期）
+    when = at if 0 < at <= now else now
+    body = json.dumps({"count": count, "at": when, "sha256": sha256, "reason": reason[:500]},
+                      ensure_ascii=False)
     for base in dirs:
         try:
             d = base / "updates"
             d.mkdir(parents=True, exist_ok=True)
-            (d / f"BLOCKED_{version}").write_text(
-                f"{time.strftime('%Y-%m-%d %H:%M:%S')} {reason}\n", encoding="utf-8",
-            )
+            (d / f"FAILED_{version}.json").write_text(body, encoding="utf-8")
         except OSError:
             pass
+    return count
+
+
+def retry_note(count: int, manual: bool = False) -> str:
+    at = time.strftime("%H:%M", time.localtime(time.time() + retry_delay(count)))
+    if manual:
+        return f"第{count}次，需人工处理，{at} 会再检查一次"
+    return f"第{count}次，{at} 后自动重试"
+
+
+def registered_state(name: str) -> str:
+    """服务注册了就返回 sc query 的 STATE（RUNNING/STOPPED/…），没注册返回 ''。
+    升级前查残留用，单独一份：sc_state 在状态轮询里被大量替换，混用会让这道检查失真。"""
+    try:
+        proc = run(["sc", "query", name], timeout=20)
+        m = re.search(r"STATE\s+:\s+\d+\s+(\w+)", str(proc.stdout or ""))
+    except Exception:
+        return ""
+    return m.group(1) if m else ""
 
 
 def _find_payload_root(payload: Path) -> Path | None:
@@ -399,12 +469,6 @@ def main() -> int:
     if not acquire_instance_lock(old_dir / "updates"):
         log(f"另一个更新器正在运行，本进程退出（未做任何改动，目标 {version}）")
         return 0
-    # 2.8.5 及以前的老服务只在启动时读 BLOCKED_*，闸门失败后它不重启，
-    # 每 30 分钟还会重下、重拉起更新器 —— 在这里挡住，别再重复铺目录、跑闸门
-    if (old_dir / "updates" / f"BLOCKED_{version}").exists():
-        log(f"版本 {version} 已被拉黑（见 updates/BLOCKED_{version}），本进程退出")
-        return 0
-
     pending = {}
     try:
         pending = json.loads((work / "pending.json").read_text(encoding="utf-8"))
@@ -412,6 +476,18 @@ def main() -> int:
         pass
     old_version = str(pending.get("from") or "?")
     record_id = str(pending.get("record_id") or "")
+    sha256 = str(pending.get("sha256") or "")      # 3.0.3 及以前的老服务不写，退避就只看时间
+    try:
+        spawned_at = float(pending.get("at") or 0)
+    except (TypeError, ValueError):
+        spawned_at = 0.0
+
+    # 3.0.3 及以前的老服务不认 FAILED_*，每 30 分钟就会重下、重拉起更新器 ——
+    # 在这里按退避挡住，别每半小时就停一次服务、跑一遍闸门
+    wait = retry_wait_sec(old_dir, version, sha256)
+    if wait > 0:
+        log(f"版本 {version} 上次升级失败，还要等 {int(wait // 60) + 1} 分钟再试，本进程退出（未做任何改动）")
+        return 0
 
     log("=" * 60)
     log(f"升级开始: {old_version} → {version}")
@@ -431,12 +507,21 @@ def main() -> int:
     old_svc = existing_service(nssm)
     log(f"  老服务: {old_svc or '（未注册）'}")
     if old_svc == new_svc:
-        # 目标版本的服务名已经注册（上次回滚 remove 失败后人工清了 BLOCKED 重推等）。
+        # 目标版本的服务名已经注册（上次回滚 remove 失败后又重推了同一个版本等）。
         # 这不是升级而是同版本原地重装：回滚里 remove 新服务会把这个唯一的服务删掉。
-        reason = f"服务 {new_svc} 已存在，同版本原地重装不在自动升级范围内，需人工处理"
+        reason = f"需人工处理：服务 {new_svc} 已存在，同版本原地重装不在自动升级范围内"
         log(f"❌ {reason}（现有服务未受影响）")
-        block_version(old_dir, version=version, reason=reason)
-        write_result(old_dir, version, old_version, record_id, False, reason)
+        retry = retry_note(record_failure(old_dir, version=version, reason=reason, sha256=sha256, at=spawned_at), manual=True)
+        write_result(old_dir, version, old_version, record_id, False, reason, retry=retry)
+        return 1
+    leftover = registered_state(new_svc)
+    if leftover:
+        # 上次回滚没删掉的新服务（remove 失败 / 停不下来）。不拦的话会删目录、停老服务，
+        # 到 nssm install 才撞上它再回滚；它要是还在跑，删目录等于拆它的家。
+        reason = f"需人工处理：上次升级残留的服务 {new_svc}（{leftover}）还在，清理掉再升级"
+        log(f"❌ {reason}（现有服务未受影响）")
+        retry = retry_note(record_failure(old_dir, version=version, reason=reason, sha256=sha256, at=spawned_at), manual=True)
+        write_result(old_dir, version, old_version, record_id, False, reason, retry=retry)
         return 1
 
     # ── 1) 铺新目录 ────────────────────────────────────────
@@ -448,7 +533,9 @@ def main() -> int:
         shutil.copytree(payload_root, new_dir)
     except Exception as e:
         log(f"❌ 铺新目录失败: {e}（老服务未受影响）")
-        block_version(old_dir, version=version, reason=f"铺新目录失败: {e}")
+        reason = f"铺新目录失败: {e}"
+        retry = retry_note(record_failure(old_dir, version=version, reason=reason, sha256=sha256, at=spawned_at))
+        write_result(old_dir, version, old_version, record_id, False, reason, retry=retry)
         return 1
 
     # ── 2) 搬本机专属的配置 ────────────────────────────────
@@ -468,7 +555,9 @@ def main() -> int:
             log(f"  · {name} ✓")
         except Exception as e:
             log(f"❌ 搬 {name} 失败: {e}（老服务未受影响）")
-            block_version(old_dir, new_dir, version=version, reason=f"搬 {name} 失败: {e}")
+            reason = f"搬 {name} 失败: {e}"
+            retry = retry_note(record_failure(old_dir, new_dir, version=version, reason=reason, sha256=sha256, at=spawned_at))
+            write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir, retry=retry)
             return 1
     for name in CARRY_OVER_IN_DEPLOY:
         src, dst = old_dir / "deploy" / name, new_dir / "deploy" / name
@@ -481,8 +570,9 @@ def main() -> int:
             log(f"  · deploy/{name} ✓")
         except Exception as e:
             log(f"❌ 搬 deploy/{name} 失败: {e}（老服务未受影响）")
-            block_version(old_dir, new_dir, version=version,
-                          reason=f"搬 deploy/{name} 失败: {e}")
+            reason = f"搬 deploy/{name} 失败: {e}"
+            retry = retry_note(record_failure(old_dir, new_dir, version=version, reason=reason, sha256=sha256, at=spawned_at))
+            write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir, retry=retry)
             return 1
     # 截图目录：config.yaml 里是绝对路径，指着老目录。**有意不改** ——
     # 新旧版共用同一个截图目录，历史不会被升级切成两半。
@@ -528,8 +618,8 @@ def main() -> int:
     except Exception as e:
         reason = f"配置闸门失败: {e}"
         log(f"❌ {reason}（老服务未受影响）")
-        block_version(old_dir, new_dir, version=version, reason=reason)
-        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir)
+        retry = retry_note(record_failure(old_dir, new_dir, version=version, reason=reason, sha256=sha256, at=spawned_at))
+        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir, retry=retry)
         return 1
 
     new_install_attempted = False
@@ -555,6 +645,7 @@ def main() -> int:
             return False
 
     def rollback(reason: str) -> int:
+        manual = False
         log(f"↩️ 回滚: {reason}")
         # 清理命令失败不能跳过旧服务恢复。但如果新服务可能仍在运行，
         # 先用 sc 再停一次并确认，避免新旧服务同时向飞书写重复记录。
@@ -578,21 +669,29 @@ def main() -> int:
                     hint = ("已禁用自启动，不会开机拉起" if disabled
                             else "自启动也没关掉，开机会和旧服务一起起来，重启前务必手工处理")
                     log(f"🔥 新服务 {new_svc} 移除失败（{hint}），需人工清理: {e}")
+                    manual = True
+                    # 要进 reason：远端看的是飞书记录，不是这台机器的 update.log
+                    reason += f"；新服务 {new_svc} 移除失败，需人工清理"
                     if not disabled:
-                        # 要进 reason：远端看的是飞书记录，不是这台机器的 update.log
                         reason += "（新服务自启动未能关闭，重启前务必手工处理）"
         else:
             # 新服务可能还在跑、旧服务已停：操作员多半会重启机器，此时两边都是自启动
             # 就会一起起来。至少把新服务的自启动关掉，让重启后只剩旧服务。
             disabled = new_install_attempted and disable_new_autostart()
+            manual = True
             reason += "；无法确认新服务已停止，为避免重复巡检未启动旧服务，需要人工介入"
             if new_install_attempted and not disabled:
                 reason += "（新服务自启动未能关闭，重启前务必手工处理）"
             log(f"🔥 {reason}")
-        # 先拉黑、写结果，再起老服务：老服务只在启动时读一次 BLOCKED_* 和 result.json，
-        # 起得比这两个文件早，它就会立刻重下这个坏版本、再停一次自己，失败也回写不了飞书。
-        block_version(old_dir, new_dir, version=version, reason=reason)
-        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir)
+        # 先记失败、写结果，再起老服务：老服务起得比这两个文件早，它会立刻重下这个版本、
+        # 再停一次自己（3.0.3 及以前还认 BLOCKED_*，这里不再写；退避靠更新器开头那道检查）。
+        if manual:
+            reason = "需人工处理：" + reason      # 放最前面：报错日志只留前 500 字
+        # 回滚的失败按现在算，不按拉起时刻：健康检查可能等了半小时，按拉起时刻算的话
+        # 老服务刚起回来就到期了，会紧接着再停一次自己
+        retry = retry_note(record_failure(old_dir, new_dir, version=version, reason=reason, sha256=sha256),
+                           manual=manual)
+        write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir, retry=retry)
         if stopped and old_svc:
             best_effort([nssm, "start", old_svc])
             if wait_during_rollback(old_svc, "RUNNING", START_TIMEOUT_SEC):

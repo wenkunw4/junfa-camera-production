@@ -6,6 +6,7 @@
 """
 import hashlib
 import json
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -149,26 +150,97 @@ def test_oversize_download_aborts(tmp_path: Path) -> None:
     assert not dest.exists()
 
 
-# ─── 拉黑名单 ──────────────────────────────────────────────
+# ─── 失败重试（v3.0.4 起不再拉黑）──────────────────────────────
 
-def test_blocked_versions_loaded_from_markers(tmp_path: Path, monkeypatch) -> None:
-    """没有这层持久化，一个坏发布会跨重启每 30 分钟重下一次"""
+def test_legacy_block_markers_are_removed(tmp_path: Path, monkeypatch) -> None:
+    """老版本写的 BLOCKED_* 让版本永不重试（金俊广场断网下载失败就再没动过），3.0.4 启动时删掉"""
     (tmp_path / "updates").mkdir()
     (tmp_path / "updates" / "BLOCKED_2.7.1").write_text("bad sha", encoding="utf-8")
     monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
-    main_mod._upgrade_blocked.clear()
-    main_mod._load_blocked_versions()
-    assert "2.7.1" in main_mod._upgrade_blocked
-    main_mod._upgrade_blocked.clear()
+    main_mod._clear_legacy_blocks()
+    assert not (tmp_path / "updates" / "BLOCKED_2.7.1").exists()
 
 
-def test_block_version_writes_marker(tmp_path: Path, monkeypatch) -> None:
+def test_retry_delay_doubles_then_caps() -> None:
+    assert [main_mod._retry_delay(n) for n in (1, 2, 3, 4, 5, 9)] == [
+        1800, 3600, 7200, 14400, 14400, 14400]
+
+
+def test_failure_counts_up_and_reports(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
-    main_mod._upgrade_blocked.clear()
-    main_mod._block_version("2.7.1", "校验失败")
-    assert (tmp_path / "updates" / "BLOCKED_2.7.1").exists()
-    assert "2.7.1" in main_mod._upgrade_blocked
-    main_mod._upgrade_blocked.clear()
+    reported = []
+    monkeypatch.setattr(main_mod, "report_upgrade_result",
+                        lambda feishu, rid, summary, err_log="": reported.append((rid, summary, err_log)) or True)
+    rel = {"version": "2.7.1", "sha256": GOOD_SHA, "record_id": "recRel"}
+    main_mod._upgrade_failed(_inspector(tmp_path), rel, "下载失败")
+    main_mod._upgrade_failed(_inspector(tmp_path), rel, "下载失败")
+    data = json.loads((tmp_path / "updates" / "FAILED_2.7.1.json").read_text(encoding="utf-8"))
+    assert data["count"] == 2 and data["sha256"] == GOOD_SHA
+    assert reported[-1][0] == "recRel" and "第2次" in reported[-1][1] and "自动重试" in reported[-1][1]
+    assert reported[-1][2] == "下载失败"
+    assert not (tmp_path / "updates" / "BLOCKED_2.7.1").exists()
+
+
+def test_failure_in_hub_mode_goes_out_with_heartbeat(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    hub = MagicMock()
+    ins = _inspector(tmp_path)
+    ins.__dict__["_hub"] = hub
+    main_mod._upgrade_failed(ins, {"version": "2.7.1", "sha256": GOOD_SHA, "record_id": "recRel"}, "解压失败")
+    rid, summary, err = hub.note_upgrade.call_args.args
+    assert rid == "recRel" and "第1次" in summary and err == "解压失败"
+    hub.maybe_heartbeat.assert_called_once()
+
+
+def test_retry_wait_capped_and_has_slack(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    (tmp_path / "updates").mkdir()
+    path = tmp_path / "updates" / "FAILED_2.7.1.json"
+    path.write_text(json.dumps({"count": 1, "at": time.time() + 365 * 86400}), encoding="utf-8")
+    assert main_mod._retry_wait_sec("2.7.1", GOOD_SHA) == 0        # 记录在未来 = 当时时间偏快：不作数，马上试
+    path.write_text(json.dumps({"count": 1, "at": time.time() - 1600}), encoding="utf-8")
+    assert main_mod._retry_wait_sec("2.7.1", GOOD_SHA) == 0        # 只差几分钟（失败记在下载之后）：这一轮就试
+
+
+def test_startup_cleanup_keeps_only_newer_failures(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    monkeypatch.setattr(main_mod, "__version__", "3.0.4")
+    (tmp_path / "updates").mkdir()
+    for name in ("BLOCKED_3.0.3", "FAILED_3.0.3.json", "FAILED_3.0.4.json", "FAILED_3.0.5.json"):
+        (tmp_path / "updates" / name).write_text("{}", encoding="utf-8")
+    main_mod._clear_legacy_blocks()
+    assert sorted(p.name for p in (tmp_path / "updates").iterdir()) == ["FAILED_3.0.5.json"]
+
+
+def test_pending_result_summary_shows_retry(tmp_path: Path, monkeypatch) -> None:
+    """更新器那一侧失败：「第N次、几点重试」进「升级结果」一栏，不靠报错日志（会被截掉）"""
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    d = tmp_path / "updates" / "2.7.1"
+    d.mkdir(parents=True)
+    (d / "result.json").write_text(json.dumps({
+        "version": "2.7.1", "from": "2.7.0", "record_id": "recRel", "ok": False,
+        "reason": "配置闸门失败: x" * 100, "retry": "第2次，15:30 后自动重试", "at": time.time()},
+        ensure_ascii=False), encoding="utf-8")
+    got = []
+    monkeypatch.setattr(main_mod, "report_upgrade_result",
+                        lambda feishu, rid, summary, err_log="": got.append(summary) or True)
+    main_mod._report_pending_upgrade(MagicMock())
+    assert got and got[0].endswith("失败（第2次，15:30 后自动重试）")
+    assert not (d / "result.json").exists()
+
+
+def test_retry_wait_follows_backoff_and_resets_on_new_package(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    (tmp_path / "updates").mkdir()
+    path = tmp_path / "updates" / "FAILED_2.7.1.json"
+    now = time.time()
+    path.write_text(json.dumps({"count": 2, "at": now - 3000, "sha256": GOOD_SHA}), encoding="utf-8")
+    assert 500 < main_mod._retry_wait_sec("2.7.1", GOOD_SHA) <= 600       # 第 2 次失败等 1 小时
+    assert main_mod._retry_wait_sec("2.7.1", "b" * 64) == 0                # 发布表换了包：马上试
+    path.write_text(json.dumps({"count": 2, "at": now - 3700, "sha256": GOOD_SHA}), encoding="utf-8")
+    assert main_mod._retry_wait_sec("2.7.1", GOOD_SHA) == 0
+    path.write_text("坏了", encoding="utf-8")
+    assert main_mod._retry_wait_sec("2.7.1", GOOD_SHA) == 0                # 记录读不懂就照常试
 
 
 # ─── _maybe_self_upgrade 整体 ───────────────────────────────
@@ -183,10 +255,8 @@ def _inspector(tmp_path: Path, releases: str = "tbl_rel") -> MagicMock:
 @pytest.fixture(autouse=True)
 def _reset_ttl():
     main_mod._upgrade_last_check = 0.0
-    main_mod._upgrade_blocked.clear()
     yield
     main_mod._upgrade_last_check = 0.0
-    main_mod._upgrade_blocked.clear()
 
 
 def test_feature_off_short_circuits(tmp_path: Path) -> None:
@@ -222,22 +292,11 @@ def test_same_version_is_noop(tmp_path: Path, monkeypatch) -> None:
         dl.assert_not_called()
 
 
-def test_blocked_version_is_skipped(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(main_mod, "get_release_for_site",
-                        lambda *a: {"version": "9.9.9", "url": "https://x/p.zip",
-                                    "sha256": GOOD_SHA, "record_id": "r"})
-    main_mod._upgrade_blocked.add("9.9.9")
-    with patch.object(main_mod, "_download_and_verify") as dl:
-        assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
-        dl.assert_not_called()
-
-
-
-def test_blocked_marker_on_disk_is_honored(tmp_path: Path, monkeypatch) -> None:
-    """更新器在闸门处失败只写磁盘标记、老服务不重启 —— 不看磁盘就会每 30 分钟重下一次坏包"""
+def test_recent_failure_waits_for_backoff(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
     (tmp_path / "updates").mkdir()
-    (tmp_path / "updates" / "BLOCKED_9.9.9").write_text("配置闸门失败", encoding="utf-8")
+    (tmp_path / "updates" / "FAILED_9.9.9.json").write_text(
+        json.dumps({"count": 1, "at": time.time() - 60, "sha256": GOOD_SHA}), encoding="utf-8")
     monkeypatch.setattr(main_mod, "get_release_for_site",
                         lambda *a: {"version": "9.9.9", "url": "https://x/p.zip",
                                     "sha256": GOOD_SHA, "record_id": "r"})
@@ -245,16 +304,35 @@ def test_blocked_marker_on_disk_is_honored(tmp_path: Path, monkeypatch) -> None:
         assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
         dl.assert_not_called()
 
-def test_sha_mismatch_blocks_and_never_spawns(tmp_path: Path, monkeypatch) -> None:
+
+def test_download_failure_retries_after_backoff(tmp_path: Path, monkeypatch) -> None:
+    """⭐ 下载失败（断网、超时）不拉黑：记一次失败，到点再下"""
     monkeypatch.setattr(main_mod, "_install_dir", lambda: tmp_path)
+    monkeypatch.setattr(main_mod, "report_upgrade_result", lambda *a, **k: True)
     monkeypatch.setattr(main_mod, "get_release_for_site",
                         lambda *a: {"version": "9.9.9", "url": "https://x/p.zip",
                                     "sha256": GOOD_SHA, "record_id": "r"})
-    monkeypatch.setattr(main_mod, "_download_and_verify", lambda *a: False)
+    calls = []
+    monkeypatch.setattr(main_mod, "_download_and_verify", lambda *a: calls.append(a) and False)
     with patch.object(main_mod, "_spawn_updater") as spawn:
         assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
         spawn.assert_not_called()
-    assert "9.9.9" in main_mod._upgrade_blocked
+    assert len(calls) == 1
+    failed = tmp_path / "updates" / "FAILED_9.9.9.json"
+    assert json.loads(failed.read_text(encoding="utf-8"))["count"] == 1
+    assert not (tmp_path / "updates" / "BLOCKED_9.9.9").exists()
+
+    main_mod._upgrade_last_check = 0.0          # 30 分钟后的下一次检查：还在退避期内，不下
+    assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
+    assert len(calls) == 1
+
+    data = json.loads(failed.read_text(encoding="utf-8"))
+    data["at"] -= 1801                          # 退避期过了：重新下载
+    failed.write_text(json.dumps(data), encoding="utf-8")
+    main_mod._upgrade_last_check = 0.0
+    assert main_mod._maybe_self_upgrade(_inspector(tmp_path)) is False
+    assert len(calls) == 2
+    assert json.loads(failed.read_text(encoding="utf-8"))["count"] == 2
 
 
 def test_spawn_uses_detached_flags(tmp_path: Path) -> None:

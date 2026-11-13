@@ -97,7 +97,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<title>AI Inspection Service Monitor v3.0.3</title>
+<title>AI Inspection Service Monitor v3.0.4</title>
 <style>
   * { box-sizing: border-box; }
   body { font-family: "Segoe UI", "Microsoft YaHei", sans-serif; margin: 0; padding: 0; background: #1e1e1e; color: #d4d4d4; }
@@ -132,7 +132,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <div class="header">
-  <h1>AI Inspection Service Monitor (v3.0.3)</h1>
+  <h1>AI Inspection Service Monitor (v3.0.4)</h1>
   <span>状态:</span>
   <span id="status" class="status Unknown">查询中</span>
   <span class="info" id="meta">读取中…</span>
@@ -271,10 +271,16 @@ def _last_upgrade() -> str:
     except OSError:
         return "无记录"
     if not files:
-        blocked = sorted((INSTALL_DIR / "updates").glob("BLOCKED_*")) \
-            if (INSTALL_DIR / "updates").is_dir() else []
-        if blocked:
-            return "曾失败并已拉黑: " + ", ".join(b.name[len("BLOCKED_"):] for b in blocked)
+        failed = []
+        for f in (sorted((INSTALL_DIR / "updates").glob("FAILED_*.json"))
+                  if (INSTALL_DIR / "updates").is_dir() else []):
+            try:
+                count = int(json.loads(f.read_text(encoding="utf-8")).get("count") or 1)
+            except (OSError, ValueError, TypeError, AttributeError):
+                count = 1
+            failed.append(f"{f.stem[len('FAILED_'):]}（第{count}次）")
+        if failed:
+            return "升级失败，会自动重试: " + ", ".join(failed)
         return "无记录"
     try:
         d = json.loads(files[0].read_text(encoding="utf-8"))

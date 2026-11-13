@@ -6,6 +6,7 @@
 """
 import json
 import sys
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -84,17 +85,20 @@ def test_rejects_non_package(tmp_path: Path) -> None:
     assert au._find_payload_root(tmp_path / "nope") is None
 
 
-# ─── 拉黑标记两边都写 ──────────────────────────────────────
+# ─── 失败记录两边都写（v3.0.4 起不拉黑，按退避重试）──────────────
 
-def test_block_version_writes_to_both_dirs(tmp_path: Path) -> None:
-    """升级失败后可能是老服务继续跑，也可能新的起来了但验证没过 ——
-    只写一边的话，另一边启动时照样会再拉一次坏包。"""
+def test_record_failure_writes_to_both_dirs_and_counts_up(tmp_path: Path) -> None:
+    """升级失败后可能是老服务继续跑，也可能新的起来了但验证没过 —— 两边按同一个次数退避"""
     old, new = tmp_path / "old", tmp_path / "new"
     old.mkdir(); new.mkdir()
-    au.block_version(old, new, version="2.7.1", reason="校验失败")
-    assert (old / "updates" / "BLOCKED_2.7.1").exists()
-    assert (new / "updates" / "BLOCKED_2.7.1").exists()
-    assert "校验失败" in (old / "updates" / "BLOCKED_2.7.1").read_text(encoding="utf-8")
+    assert au.record_failure(old, new, version="2.7.1", reason="校验失败", sha256="a" * 64) == 1
+    assert au.record_failure(old, new, version="2.7.1", reason="校验失败", sha256="a" * 64) == 2
+    for base in (old, new):
+        data = json.loads((base / "updates" / "FAILED_2.7.1.json").read_text(encoding="utf-8"))
+        assert data["count"] == 2 and data["reason"] == "校验失败"
+        assert not (base / "updates" / "BLOCKED_2.7.1").exists()
+    # 发布表换了包：从第 1 次重新算
+    assert au.record_failure(old, version="2.7.1", reason="x", sha256="b" * 64) == 1
 
 
 # ─── 结果落盘（新版本启动时读它回写飞书）────────────────────
@@ -164,7 +168,10 @@ def test_check_config_failure_never_touches_old_service(tmp_path: Path) -> None:
     assert rc == 1
     issued = " ".join(" ".join(str(c) for c in call.args[0]) for call in run_mock.call_args_list)
     assert "stop" not in issued, "配置校验没过却停了老服务"
-    assert (old / "updates" / "BLOCKED_2.7.1").exists()
+    assert (old / "updates" / "FAILED_2.7.1.json").exists()
+    assert not (old / "updates" / "BLOCKED_2.7.1").exists()
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text(encoding="utf-8"))
+    assert result["retry"].startswith("第1次") and "自动重试" in result["retry"]
 
 
 def test_self_check_failure_never_touches_old_service(tmp_path: Path) -> None:
@@ -297,16 +304,107 @@ def test_second_updater_backs_off(tmp_path: Path, monkeypatch, fake_msvcrt) -> N
 
 
 
-def test_blocked_version_exits_before_touching_anything(tmp_path: Path, monkeypatch, fake_msvcrt) -> None:
-    """2.8.5 及以前的老服务不重启就不知道版本已拉黑，每 30 分钟还会拉起更新器 ——
-    更新器自己看到 BLOCKED 就退出，不再重复铺目录、跑闸门"""
+def test_recent_failure_exits_before_touching_anything(tmp_path: Path, monkeypatch, fake_msvcrt) -> None:
+    """3.0.3 及以前的老服务不认 FAILED_*，每 30 分钟就拉起更新器 ——
+    更新器自己按退避挡住，不每半小时停一次服务、跑一遍闸门"""
     old, new = _stage(tmp_path)
     monkeypatch.setattr(sys, "platform", "win32")
-    (old / "updates" / "BLOCKED_2.7.1").write_text("配置闸门失败", encoding="utf-8")
+    (old / "updates" / "FAILED_2.7.1.json").write_text(
+        json.dumps({"count": 2, "at": time.time() - 1900}), encoding="utf-8")   # 第 2 次要等 1 小时
     rc, run_mock = _run_main(old, {})
     assert rc == 0
     run_mock.assert_not_called()
     assert not new.exists()
+
+
+def test_new_package_skips_backoff(tmp_path: Path, monkeypatch, fake_msvcrt) -> None:
+    """发布表换了包（pending.json 里的 SHA256 和失败记录不同）：不等退避"""
+    old, new = _stage(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    pending = old / "updates" / "2.7.1" / "pending.json"
+    data = json.loads(pending.read_text(encoding="utf-8")) if pending.exists() else {"from": "2.7.0"}
+    data["sha256"] = "b" * 64
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(json.dumps(data), encoding="utf-8")
+    (old / "updates" / "FAILED_2.7.1.json").write_text(
+        json.dumps({"count": 3, "at": time.time() - 60, "sha256": "a" * 64}), encoding="utf-8")
+    rc, _ = _run_main(old, {})
+    assert rc == 0 and new.exists()
+
+
+def test_backoff_capped_when_clock_was_ahead(tmp_path: Path) -> None:
+    """失败时电脑时间偏快、后来校正回来：最多等一档，不能变成又一次拉黑"""
+    (tmp_path / "updates").mkdir()
+    (tmp_path / "updates" / "FAILED_2.7.1.json").write_text(
+        json.dumps({"count": 1, "at": time.time() + 365 * 86400}), encoding="utf-8")
+    assert au.retry_wait_sec(tmp_path, "2.7.1") == 0          # 记录在未来 = 当时时间偏快：不作数，马上试
+    (tmp_path / "updates" / "FAILED_2.7.1.json").write_text(
+        json.dumps({"count": 1, "at": time.time() - 1700}), encoding="utf-8")
+    assert au.retry_wait_sec(tmp_path, "2.7.1") == 0          # 只差不到 5 分钟：这一轮就试
+
+
+def test_failure_time_counts_from_updater_spawn(tmp_path: Path) -> None:
+    """停老服务之前的失败（铺目录、配置闸门）：退避从拉起更新器的时刻算"""
+    spawned = time.time() - 2400
+    au.record_failure(tmp_path, version="2.7.1", reason="x", at=spawned)
+    data = json.loads((tmp_path / "updates" / "FAILED_2.7.1.json").read_text(encoding="utf-8"))
+    assert data["at"] == spawned
+    assert au.retry_wait_sec(tmp_path, "2.7.1") == 0
+    au.record_failure(tmp_path, version="2.7.2", reason="x", at=time.time() + 9999)   # 不合理的时刻：用现在
+    data = json.loads((tmp_path / "updates" / "FAILED_2.7.2.json").read_text(encoding="utf-8"))
+    assert abs(data["at"] - time.time()) < 5
+
+
+def test_rollback_failure_counts_from_now(tmp_path: Path) -> None:
+    """⭐ 健康检查等了半小时才回滚：按拉起时刻算的话老服务刚起回来就到期，会紧接着再停一次"""
+    old, _ = _stage(tmp_path)
+    pending = old / "updates" / "2.7.1" / "pending.json"
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    pending.write_text(json.dumps({"from": "2.7.0", "at": time.time() - 2400}), encoding="utf-8")
+    with patch.object(sys, "argv", ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1", "--detached"]), \
+            patch.object(au, "run", return_value=MagicMock(returncode=0, stdout="", stderr="")), \
+            patch.object(au, "sc_state", return_value="STOPPED"), \
+            patch.object(au, "wait_state", return_value=True), \
+            patch.object(au, "wait_service_healthy", return_value=False):
+        assert au.main() == 1
+    data = json.loads((old / "updates" / "FAILED_2.7.1.json").read_text(encoding="utf-8"))
+    assert abs(data["at"] - time.time()) < 5
+    assert au.retry_wait_sec(old, "2.7.1") > 1700
+
+
+def test_leftover_new_service_is_refused_before_touching_anything(tmp_path: Path) -> None:
+    """上次回滚没删掉的新服务还在：不删目录、不停老服务，报需人工处理"""
+    old, new = _stage(tmp_path)
+    new.mkdir(exist_ok=True)
+    (new / "keep.txt").write_text("残留服务正在用", encoding="utf-8")
+    issued = []
+
+    def fake_run(cmd, timeout=120, *, cwd=None):
+        text = " ".join(str(c) for c in cmd)
+        issued.append(text)
+        if text == "sc query AiInspection_2_7_1":
+            return MagicMock(returncode=0, stdout="STATE              : 4  RUNNING", stderr="")
+        return MagicMock(returncode=0, stdout="", stderr="")
+
+    argv = ["apply_update.py", "--install-dir", str(old), "--version", "2.7.1", "--detached"]
+    with patch.object(sys, "argv", argv), patch.object(au, "run", side_effect=fake_run), \
+            patch.object(au, "existing_service", return_value="AiInspection_2_7_0"):
+        assert au.main() == 1
+    assert (new / "keep.txt").exists(), "残留服务的目录被删了"
+    assert not any(" stop " in c or " install " in c for c in issued)
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text(encoding="utf-8"))
+    assert result["reason"].startswith("需人工处理") and "需人工处理" in result["retry"]
+
+
+def test_failure_past_backoff_is_retried(tmp_path: Path, monkeypatch, fake_msvcrt) -> None:
+    old, new = _stage(tmp_path)
+    monkeypatch.setattr(sys, "platform", "win32")
+    (old / "updates" / "BLOCKED_2.7.1").write_text("老版本写的拉黑标记", encoding="utf-8")
+    (old / "updates" / "FAILED_2.7.1.json").write_text(
+        json.dumps({"count": 1, "at": time.time() - 1900}), encoding="utf-8")
+    rc, _ = _run_main(old, {})
+    assert rc == 0 and new.exists()
+
 
 def test_waits_until_parent_pid_released(monkeypatch) -> None:
     """原父进程号被别的进程（如 ffmpeg）复用时，等它退出再停老服务"""
@@ -331,10 +429,10 @@ def test_parent_pid_check_happens_before_stopping_old_service(tmp_path: Path, mo
     assert tasklist < stop_old
 
 
-def test_rollback_blocks_before_restarting_old_service(tmp_path: Path) -> None:
-    """⭐ 老服务只在启动时读 BLOCKED_* —— 先起老服务再拉黑，它会立刻重下这个坏版本"""
+def test_rollback_records_failure_before_restarting_old_service(tmp_path: Path) -> None:
+    """⭐ 先记失败再起老服务 —— 反过来的话老服务会立刻重下这个版本、再停一次自己"""
     old, _ = _stage(tmp_path)
-    marker = old / "updates" / "BLOCKED_2.7.1"
+    marker = old / "updates" / "FAILED_2.7.1.json"
     seen = {}
 
     def fake_run(cmd, timeout=120, *, cwd=None):
@@ -386,16 +484,18 @@ def test_self_check_not_ready_aborts_without_blacklisting(tmp_path: Path) -> Non
         rc = au.main()
     assert rc == 1
     assert not (old / "updates" / "BLOCKED_2.7.1").exists()
+    assert not (old / "updates" / "FAILED_2.7.1.json").exists(), "没就绪不算失败，下次检查直接再试"
     issued = " ".join(" ".join(str(c) for c in call.args[0]) for call in run_mock.call_args_list)
     assert " stop " not in issued, "没就绪却停了老服务"
     result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text(encoding="utf-8"))
     assert result["ok"] is False and "巡检记录表缺字段「恢复照片」" in result["reason"]
 
 
-def test_other_self_check_failures_still_blacklist(tmp_path: Path) -> None:
+def test_other_self_check_failures_retry_with_backoff(tmp_path: Path) -> None:
     old, _ = _stage(tmp_path)
     rc, _ = _run_main(old, {"--self-check": 1})
-    assert rc == 1 and (old / "updates" / "BLOCKED_2.7.1").exists()
+    assert rc == 1 and (old / "updates" / "FAILED_2.7.1.json").exists()
+    assert not (old / "updates" / "BLOCKED_2.7.1").exists()
 
 
 

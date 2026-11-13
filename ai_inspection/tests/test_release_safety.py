@@ -129,7 +129,8 @@ def test_switch_failure_restores_old_service(tmp_path, operation, failure):
         assert au.main() == 1
     assert any(c[1:3] == ["start", old_svc] for c in calls)
     assert not any(c[1:3] == ["remove", old_svc] for c in calls)
-    assert (old / "updates" / "BLOCKED_2.7.1").exists()
+    assert (old / "updates" / "FAILED_2.7.1.json").exists()      # v3.0.4：记失败、按退避重试，不再拉黑
+    assert not (old / "updates" / "BLOCKED_2.7.1").exists()
     assert not json.loads((new / "updates" / "2.7.1" / "result.json").read_text())["ok"]
     # 回滚后起来的是老服务，失败结果必须在老目录也有一份，否则永远回写不到飞书
     assert not json.loads((old / "updates" / "2.7.1" / "result.json").read_text())["ok"]
@@ -171,9 +172,9 @@ def test_same_named_service_is_refused_before_touching_anything(tmp_path):
         assert au.main() == 1
     assert calls == [], "拒绝必须发生在任何 nssm/sc 命令之前"
     assert not new.exists()
-    assert (old / "updates" / "BLOCKED_2.7.1").exists()
+    assert (old / "updates" / "FAILED_2.7.1.json").exists()
     result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text())
-    assert result["ok"] is False and "人工" in result["reason"]
+    assert result["ok"] is False and result["reason"].startswith("需人工处理") and "需人工处理" in result["retry"]
 
 
 def test_rollback_disables_autostart_when_new_service_cannot_be_removed(tmp_path):
@@ -199,6 +200,10 @@ def test_rollback_disables_autostart_when_new_service_cannot_be_removed(tmp_path
     assert disable < remove
     assert any(c[1:3] == ["start", "AiInspection"] for c in calls)
     assert not any(c[1:3] == ["remove", "AiInspection"] for c in calls)
+    # 自启动关掉了也得报需人工：残留的新服务会挡住之后每一次升级
+    result = json.loads((old / "updates" / "2.7.1" / "result.json").read_text())
+    assert result["reason"].startswith("需人工处理") and "移除失败" in result["reason"]
+    assert "需人工处理" in result["retry"]
 
 
 def test_rollback_cleanup_exception_does_not_skip_old_service_start(tmp_path):

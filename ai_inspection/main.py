@@ -722,9 +722,12 @@ def _point_job_matches(
 _UPGRADE_TTL_SEC = 1800
 _upgrade_lock = threading.Lock()
 _upgrade_last_check: float = 0.0
-#: 已经失败过的目标版本，不再重试。启动时从 updates/BLOCKED_* 恢复 ——
-#: 没有这层持久化，一个坏发布会跨重启每 30 分钟重下一次，直到有人发现。
-_upgrade_blocked: set[str] = set()
+#: v3.0.4 起升级失败不再拉黑，记在 updates/FAILED_<版本>.json 里按次数退避重试：
+#: 30 分钟、1 小时、2 小时，之后每 4 小时一次。发布表换了包（SHA256 变了）立刻重来。
+#: 以前写 BLOCKED_<版本> 永不重试，金俊广场 1113 断网时下载失败就再没动过，表上也看不出来。
+_UPGRADE_RETRY_BASE_SEC = 1800
+_UPGRADE_RETRY_MAX_SEC = 4 * 3600
+_UPGRADE_RETRY_SLACK_SEC = 300
 
 #: 下载安装包的硬上限。业务包实测 ~100MB，500MB 足够，同时挡住
 #: "URL 填错指向一个超大文件"把系统盘写满这种事故。
@@ -746,35 +749,94 @@ def _parse_version(v: str) -> tuple[int, ...]:
         return ()
 
 
-def _load_blocked_versions() -> None:
-    """启动时把 updates/BLOCKED_* 标记读进内存"""
+def _clear_legacy_blocks() -> None:
+    """v3.0.4：删掉老版本留下的 updates/BLOCKED_* 拉黑标记（失败的版本改为按退避重试），
+    以及不比本机新的版本的失败记录（已经升上来了或发布表撤回了，留着只会让状态页一直报失败）"""
     updates = _install_dir() / "updates"
     if not updates.is_dir():
         return
-    for marker in updates.glob("BLOCKED_*"):
-        ver = marker.name[len("BLOCKED_"):]
-        if ver:
-            _upgrade_blocked.add(ver)
-    if _upgrade_blocked:
-        log.warning(
-            "v2.7: 以下版本曾升级失败，已被拉黑不再重试: %s"
-            "（确认修好后删掉 updates/BLOCKED_<版本> 即可解封）",
-            sorted(_upgrade_blocked),
-        )
+    cur = _parse_version(__version__)
+    stale = list(updates.glob("BLOCKED_*")) + [
+        f for f in updates.glob("FAILED_*.json") if _parse_version(f.stem[len("FAILED_"):]) <= cur]
+    for marker in stale:
+        try:
+            marker.unlink()
+            log.info("v3.0.4: 删掉 %s（拉黑标记不再使用 / 失败记录已过时）", marker.name)
+        except OSError as e:
+            log.warning("v3.0.4: 删 %s 失败: %s", marker.name, e)
 
 
-def _block_version(ver: str, reason: str) -> None:
-    """把某个版本拉黑：内存 + 磁盘标记"""
-    _upgrade_blocked.add(ver)
+def _failure_path(ver: str) -> Path:
+    return _install_dir() / "updates" / f"FAILED_{ver}.json"
+
+
+def _retry_delay(count: int) -> int:
+    return min(_UPGRADE_RETRY_BASE_SEC * 2 ** max(count - 1, 0), _UPGRADE_RETRY_MAX_SEC)
+
+
+def _read_failure(ver: str, sha256: str) -> dict | None:
+    """这个版本、这个包之前失败的记录；发布表换了包（SHA256 不同）就当没失败过"""
     try:
-        updates = _install_dir() / "updates"
-        updates.mkdir(parents=True, exist_ok=True)
-        (updates / f"BLOCKED_{ver}").write_text(
-            f"{time.strftime('%Y-%m-%d %H:%M:%S')} {reason}\n", encoding="utf-8",
-        )
+        data = json.loads(_failure_path(ver).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("sha256") and sha256 and str(data["sha256"]).lower() != sha256.lower():
+        return None
+    return data
+
+
+def _retry_wait_sec(ver: str, sha256: str) -> float:
+    """离下次允许重试还有多少秒；0 = 现在就可以试"""
+    data = _read_failure(ver, sha256)
+    if not data:
+        return 0.0
+    try:
+        count, last = int(data.get("count") or 1), float(data.get("at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    now = time.time()
+    if last > now + _UPGRADE_RETRY_SLACK_SEC:
+        return 0.0      # 记录时电脑时间偏快、后来校正了：这条不作数，这一轮就试（再失败会按校正后的时间重记）
+    delay = _retry_delay(count)
+    wait = last + delay - now
+    # 留 5 分钟余量：失败时间记在下载之后，比这次检查晚几分钟，不留余量每档会白等一个检查周期
+    if wait <= _UPGRADE_RETRY_SLACK_SEC:
+        return 0.0
+    return wait
+
+
+def _upgrade_failed(inspector: Inspector, rel: dict, reason: str) -> None:
+    """升级在本机这一侧失败（下载、校验、解压、拉更新器）：记次数、回写结果，到点再试"""
+    ver, sha = rel["version"], str(rel.get("sha256") or "")
+    prev = _read_failure(ver, sha) or {}
+    try:
+        count = int(prev.get("count") or 0) + 1
+    except (TypeError, ValueError):
+        count = 1
+    now = time.time()
+    try:
+        path = _failure_path(ver)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"count": count, "at": now, "sha256": sha, "reason": reason[:500]},
+                                   ensure_ascii=False), encoding="utf-8")
     except OSError as e:
-        log.error("v2.7: 写 BLOCKED 标记失败（重启后会重试该版本）: %s", e)
-    log.error("v2.7: 版本 %s 已拉黑，不再重试。原因: %s", ver, reason)
+        log.error("v3.0.4: 写升级失败记录失败（下次检查会照常重试）: %s", e)
+    retry_at = time.strftime("%H:%M", time.localtime(now + _retry_delay(count)))
+    summary = (f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(now))} {__version__}→{ver} "
+               f"失败（第{count}次，{retry_at} 后自动重试）")
+    log.error("v3.0.4: 升级到 %s 失败（第 %d 次），%s 后重试。原因: %s", ver, count, retry_at, reason)
+    record_id = str(rel.get("record_id") or "")
+    try:
+        hub = _explicit(inspector, "_hub")
+        if hub is not None:
+            hub.note_upgrade(record_id, summary, reason)
+            hub.maybe_heartbeat(__version__, force=True)
+        elif record_id:
+            report_upgrade_result(inspector._feishu, record_id, summary, err_log=reason)
+    except Exception as e:  # noqa: BLE001 - 回写失败不影响下次重试
+        log.warning("v3.0.4: 升级失败结果回写失败: %s", e)
 
 
 def _download_and_verify(url: str, dest: Path, sha256: str) -> bool:
@@ -916,14 +978,6 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
             return False
 
         ver = rel["version"]
-        # 更新器在闸门处失败时只写磁盘标记、老服务不重启，内存里的黑名单不知道 ——
-        # 不看磁盘的话会每 30 分钟重下一次同一个坏版本
-        if (_install_dir() / "updates" / f"BLOCKED_{ver}").exists():
-            _upgrade_blocked.add(ver)
-        if ver in _upgrade_blocked:
-            log.info("v2.7: 版本 %s 在拉黑名单里，跳过", ver)
-            return False
-
         cur, target = _parse_version(__version__), _parse_version(ver)
         if not target:
             log.error("v2.7: 目标版本 %r 解析不了，跳过", ver)
@@ -938,13 +992,18 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
                 __version__, ver,
             )
             return False
+        # 失败过的版本按退避重试。更新器那一侧（换服务、自检）的失败也记在同一个文件里
+        wait = _retry_wait_sec(ver, str(rel.get("sha256") or ""))
+        if wait > 0:
+            log.info("v3.0.4: %s 上次升级失败，%d 分钟后再试", ver, int(wait // 60) + 1)
+            return False
 
         log.warning("v2.7: 检测到新版本 %s → %s，开始下载", __version__, ver)
         install_dir = _install_dir()
         work = install_dir / "updates" / ver
         pkg = work / "pkg.zip"
         if not _download_and_verify(rel["url"], pkg, rel["sha256"]):
-            _block_version(ver, "下载或 SHA256 校验失败")
+            _upgrade_failed(inspector, rel, "下载或 SHA256 校验失败（网络不通、超时或包不对）")
             return False
 
         payload = work / "payload"
@@ -954,17 +1013,17 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
             with zipfile.ZipFile(pkg) as zf:
                 zf.extractall(payload)
         except Exception as e:
-            _block_version(ver, f"解压失败: {e}")
+            _upgrade_failed(inspector, rel, f"解压失败: {e}")
             return False
 
         root = _find_payload_root(payload)
         if root is None:
-            _block_version(ver, "包里找不到 main.py / src / deploy，不是有效的业务包")
+            _upgrade_failed(inspector, rel, "包里找不到 main.py / src / deploy，不是有效的业务包")
             return False
         got_ver = (root / "VERSION").read_text(encoding="utf-8").strip() \
             if (root / "VERSION").exists() else ""
         if got_ver != ver:
-            _block_version(ver, f"包里的 VERSION 是 {got_ver!r}，与目标版本对不上")
+            _upgrade_failed(inspector, rel, f"包里的 VERSION 是 {got_ver!r}，与目标版本对不上")
             return False
 
         # 更新器必须住在它要操作的目录树**之外** —— 它马上就要覆盖 deploy/
@@ -972,7 +1031,7 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
         try:
             shutil.copy2(root / "deploy" / "apply_update.py", updater)
         except OSError as e:
-            _block_version(ver, f"取不出更新器脚本: {e}")
+            _upgrade_failed(inspector, rel, f"取不出更新器脚本: {e}")
             return False
 
         # 记下这次升级是从哪一行飞书记录来的，新版本起来后照着回写结果
@@ -981,6 +1040,7 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
                 "version": ver,
                 "from": __version__,
                 "record_id": rel.get("record_id", ""),
+                "sha256": rel.get("sha256", ""),
                 "at": time.time(),
             }, ensure_ascii=False), encoding="utf-8")
         except OSError as e:
@@ -1026,8 +1086,8 @@ def _maybe_enroll_hub(inspector: Inspector) -> bool:
         # 发布表上还有没升的版本：先升级。升级和接入同时做，新目录会带走接入前的配置。
         rel = release_from_fields(fields, record_id, *cfg.plot_key())
         if rel and _parse_version(rel["version"]) > _parse_version(__version__) \
-                and rel["version"] not in _upgrade_blocked \
-                and not (_install_dir() / "updates" / f"BLOCKED_{rel['version']}").exists():
+                and _read_failure(rel["version"], str(rel.get("sha256") or "")) is None:
+            # 这个版本升级失败过就不等它了，先接入中台（升级照常按退避重试）
             log.info("v3.0.1: 发布表上有待升级的 %s，先升级，接入中台留给新版本", rel["version"])
             return False
         enroller = Enroller(
@@ -1078,9 +1138,10 @@ def _report_pending_upgrade(feishu: FeishuAPI) -> None:
         record_id = str(data.get("record_id") or "")
         ok = bool(data.get("ok"))
         ts = time.strftime("%Y-%m-%d %H:%M", time.localtime(data.get("at") or time.time()))
+        retry = "" if ok else str(data.get("retry") or "")
         summary = (
             f"{ts} {data.get('from', '?')}→{data.get('version', '?')} "
-            f"{'成功' if ok else '失败'}"
+            f"{'成功' if ok else '失败'}{f'（{retry}）' if retry else ''}"
         )
         err_log = "" if ok else str(data.get("reason") or "")
         hub = _explicit(feishu, "hub")
@@ -1499,7 +1560,7 @@ def main() -> int:
     #    版本上报放在这里而不是更新器里：更新器够不到飞书（它正在替换 src 树）。
     #    升级完新版本起来走的就是这条路，所以"升级后同步新版本"是自动的。
     try:
-        _load_blocked_versions()
+        _clear_legacy_blocks()
         if cfg.hub.enabled:
             feishu.hub.maybe_heartbeat(__version__, force=True)
         else:
@@ -1583,7 +1644,7 @@ def _self_check(inspector: Inspector) -> int:
     } - {""}
     # v2.9 报警事件化：飞书表结构、推送群、大模型都到位才允许切换
     if not cfg.feishu.tables.models:
-        # 只能现场改 config.yaml，远程改表修不好 —— 按硬失败处理（拉黑），别每 30 分钟重下一次包
+        # 只能现场改 config.yaml，远程改表修不好 —— 按硬失败处理（记失败、按退避重试，别每 30 分钟重下一次包）
         log.error("自检失败: config.yaml 没有配置模型配置表（tables.models），取不到推送群和业务表")
         return 1
     while True:
