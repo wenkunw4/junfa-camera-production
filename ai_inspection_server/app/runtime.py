@@ -51,3 +51,7 @@ def kv_set(conn, key: str, value: str) -> None:
     if not db.update(conn, "ai_inspection_kv", {"v": value, "updated_at": now}, "k=%s", (key,)):
         if not db.insert(conn, "ai_inspection_kv", {"k": key, "v": value, "updated_at": now}, ignore=True):
             db.update(conn, "ai_inspection_kv", {"v": value, "updated_at": now}, "k=%s", (key,))
+
+
+def kv_delete(conn, key: str) -> int:
+    return db.execute(conn, "DELETE FROM ai_inspection_kv WHERE k=%s", (key,))

@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Callable, Dict
 
-from . import auto_enroll, clock, db, notify, outbox, runtime
+from . import auto_enroll, cells, clock, db, notify, outbox, runtime
 from .channels import feishu_biz, tianwen
 from .runtime import Ctx
 
@@ -56,8 +56,9 @@ def check_offline(conn, ctx: Ctx) -> int:
     for m in rows:
         db.update(conn, "ai_inspection_machine", {"offline_alerted": 1}, "id=%s", (m["id"],))
         outbox.ops_alert(conn, "offline:%s:%s" % (m["machine_id"], m["last_heartbeat_at"].strftime("%Y%m%d%H%M")),
-                         "现场电脑离线：%s%s（%s），最后心跳 %s" % (
-                             m["plot"], m["sub_plot"], m["machine_id"], m["last_heartbeat_at"].strftime("%m-%d %H:%M")))
+                         "现场电脑离线：%s（%s），最后心跳 %s" % (
+                             cells.site_label(m["plot"], m["sub_plot"]), m["machine_id"],
+                             m["last_heartbeat_at"].strftime("%m-%d %H:%M")))
     return len(rows)
 
 
@@ -86,8 +87,8 @@ def check_stalled(conn, ctx: Ctx) -> int:
             continue
         what = "重启后第一轮巡检 %d 分钟还没跑完" % idle if first_round else "定时任务 %d 分钟没有运行" % idle
         sent = outbox.ops_alert(conn, "stall:%s:%s" % (m["machine_id"], m["tick_sig"]),
-                         "现场巡检可能卡住了：%s%s（%s），程序在线但%s。请远程看一下，必要时重启巡检服务" % (
-                             m["plot"], m["sub_plot"], m["machine_id"], what))
+                         "现场巡检可能卡住了：%s（%s），程序在线但%s。请远程看一下，必要时重启巡检服务" % (
+                             cells.site_label(m["plot"], m["sub_plot"]), m["machine_id"], what))
         n += 1 if sent else 0                       # 同一次停滞（离线恢复后还是同一组值）只报一次
     return n
 
@@ -106,7 +107,8 @@ def purge_logs(conn, ctx: Ctx, batch: int = 5000, max_batches: int = 40) -> int:
     cutoff = clock.now() - dt.timedelta(days=ctx.cfg.api.log_keep_days)
     total = 0
     for sql in ("DELETE FROM ai_inspection_call_log WHERE created_at<%s LIMIT %s",
-                "DELETE FROM ai_inspection_outbox WHERE state IN ('done','dead') AND done_at<%s LIMIT %s"):
+                "DELETE FROM ai_inspection_outbox WHERE state IN ('done','dead') AND done_at<%s LIMIT %s",
+                "DELETE FROM ai_inspection_kv WHERE k LIKE 'tianwen:image:%%' AND updated_at<%s LIMIT %s"):
         for _ in range(max_batches):
             n = db.execute(conn, sql, (cutoff, batch))
             total += n

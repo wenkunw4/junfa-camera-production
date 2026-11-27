@@ -14,7 +14,8 @@ BOXES = [{"label": "垃圾", "box_2d": [100, 200, 400, 600]}]
 
 def new_event(client, machine, **over):
     eid = str(uuid.uuid4())
-    body = {"event_id": eid, "seq": 1, "action": "create", "point_record_id": "recP1", "unit_name": "云中苑环境",
+    body = {"event_id": eid, "seq": 1, "action": "create", "at": clock.to_ms(clock.now()),
+            "point_record_id": "recP1", "unit_name": "云中苑环境",
             "ai_status": "违规", "ai_reason": "垃圾桶满溢", "boxes": BOXES, "duration_ms": 1200}
     body.update(over)
     r = client.post(API + "/events", json=body, headers=machine)

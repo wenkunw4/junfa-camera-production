@@ -12,7 +12,7 @@ import re
 from typing import Optional
 
 from . import clock, db, outbox, sync
-from .runtime import Ctx, kv_get
+from .runtime import Ctx, kv_get, kv_set
 
 log = logging.getLogger(__name__)
 
@@ -141,6 +141,13 @@ def clean_category(value) -> str:
     """现场 AI 给的类别：只认保洁 / 绿化 / 秩序，其余当没给（建天问单时按摄像头场景兜底）"""
     v = str(value or "").strip()
     return v if v in CATEGORIES else ""
+
+
+def mark_tianwen_cutover(conn, site_id: int, now=None) -> str:
+    """记录地块切到天问的时间（毫秒时间戳），防止切换前产生的迟到事件补建天问单。"""
+    ts = str(clock.to_ms(now or clock.now()))
+    kv_set(conn, f"tianwen:cutover:{site_id}", ts)
+    return ts
 
 
 def new_event_channel(conn, site: dict, body: dict, now) -> str:

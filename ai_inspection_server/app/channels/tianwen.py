@@ -380,13 +380,15 @@ def unsafe_point_reason(conn, ev: dict, rule: dict) -> str:
 
 
 def skip_order(conn, ev: dict, order: dict, reason: str) -> None:
+    from .. import runtime
     # 取消记录保留事件唯一键：修好配置后也不追补这一条旧事件。
     _set(conn, order, state="cancelled", is_closed=1, closed_at=clock.now(),
          last_error="未建单：" + reason)
+    runtime.kv_delete(conn, "tianwen:image:" + ev["event_id"])
     notify(conn, ev, "first")  # 未建单也保留业务提醒；同事件 first 已排过时自动去重
     outbox.ops_alert(conn, f"tw-skip:{ev['event_id']}",
-                     "天问未建单（不确定点位）：%s%s·%s，%s。补齐配置后仅新事件建单。事件号 %s"
-                     % (ev["plot"], ev["sub_plot"], ev["point_name"], reason, event_tag(ev["event_id"])))
+                     "天问未建单（不确定点位）：%s·%s，%s。补齐配置后仅新事件建单。事件号 %s"
+                     % (cells.site_label(ev["plot"], ev["sub_plot"]), ev["point_name"], reason, event_tag(ev["event_id"])))
 
 
 def on_event(conn, ctx: Ctx, site: dict, ev: dict, action: str) -> None:
@@ -454,9 +456,11 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
     if ev is None or order is None or order["state"] not in ("pending", "pending_config", "failed"):
         return                                      # 已建单、在查证或转人工的，这里不碰
     if ev["status"] != "open":
+        from .. import runtime
         # 排队期间事件已经关了（现场恢复、判了误报、运维关闭）：不再建单
         _set(conn, order, state="cancelled", is_closed=1, closed_at=clock.now(),
              last_error="建单前事件已关闭：" + ev["close_reason"])
+        runtime.kv_delete(conn, "tianwen:image:" + ev["event_id"])
         return
     cfg = ctx.cfg.tianwen
     if order["attempts"] >= cfg.max_attempts:
@@ -477,10 +481,11 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
     if missing:
         # 映射缺项不建单，不发不完整的请求；运维补齐映射后会重新排队
         if order["state"] != "pending_config":
+            label = cells.site_label(ev["plot"], ev["sub_plot"])
             _set(conn, order, state="pending_config", last_error="缺：" + "、".join(missing))
-            outbox.ops_alert(conn, f"tw-config:{ev['plot']}{ev['sub_plot']}:{ev['rule_code']}:{clock.now():%Y%m%d}",
-                             "天问建单缺映射，事件进入「待配置」：%s%s 规则 %s，缺 %s"
-                             % (ev["plot"], ev["sub_plot"], ev["rule_name"] or ev["rule_code"], "、".join(missing)))
+            outbox.ops_alert(conn, f"tw-config:{label}:{ev['rule_code']}:{clock.now():%Y%m%d}",
+                             "天问建单缺映射，事件进入「待配置」：%s 规则 %s，缺 %s"
+                             % (label, ev["rule_name"] or ev["rule_code"], "、".join(missing)))
         return
     since = clock.now().replace(hour=0, minute=0, second=0)
     sent_today = db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_order WHERE sent_at>=%s", (since,)) or 0
@@ -541,8 +546,10 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
 
 
 def _linked(conn, ev: dict, order: dict, order_id: str, detail_url: str = "", status: str = "") -> None:
+    from .. import runtime
     _set(conn, order, state="created", tw_order_id=order_id, last_error="", tw_detail_url=detail_url or None,
          tw_status=status, synced_at=clock.now())
+    runtime.kv_delete(conn, "tianwen:image:" + ev["event_id"])
     notify(conn, ev, "first", "order")              # 首次报警提醒在建单成功后发，带工单号
 
 

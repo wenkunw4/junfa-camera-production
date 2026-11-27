@@ -715,7 +715,7 @@ def test_cutover_time_prevents_late_old_events_from_ordering(client, conn, ctx, 
     site = db.one(conn, 'SELECT id FROM ai_inspection_site WHERE plot=%s', (PLOT_A,))
     cutoff = clock.to_ms(clock.now())
     runtime.kv_set(conn, 'tianwen:cutover:%s' % site['id'], str(cutoff))
-    fields = {} if age is None else {'at': cutoff + age}
+    fields = {'at': None} if age is None else {'at': cutoff + age}
     eid = new_event(client, tw_site, **fields)
     put_image(client, tw_site, eid)
     run_all(conn, ctx, store, now)
@@ -782,6 +782,7 @@ def test_upload_timeout_never_sends_order_and_retries_safely(client, conn, ctx, 
 
 
 def test_uploaded_image_reused_after_explicit_create_rejection(client, conn, ctx, store, tw_site, now):
+    from app import runtime
     ctx.tianwen.next_error = tw.TianwenError(500, "分类不存在")
     eid = alarm(client, tw_site, conn, ctx, store, now)
     run_all(conn, ctx, store, now)
@@ -789,3 +790,65 @@ def test_uploaded_image_reused_after_explicit_create_rejection(client, conn, ctx
     assert len(ctx.tianwen.created) == 2
     assert len(ctx.tianwen.uploaded) == 1
     assert len(ctx.tianwen.orders) == 1
+    # 建单成功后自动清理图片缓存键，避免 ai_inspection_kv 无限增长
+    assert runtime.kv_get(conn, "tianwen:image:" + eid) is None
+
+
+def test_cutover_kv_auto_recorded_on_channel_switch_and_not_overwritten(client, conn, machine, now):
+    from app import manage, runtime
+    site = db.one(conn, "SELECT id, channel FROM ai_inspection_site WHERE plot=%s", (PLOT_A,))
+    assert site["channel"] == "feishu"
+    assert runtime.kv_get(conn, f"tianwen:cutover:{site['id']}") is None
+
+    # 通过管理接口首次切换到天问：自动写入 cutover 时间戳
+    assert client.patch(API + "/admin/sites", headers=ADMIN, json={
+        "plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "OWNER-1"}).status_code == 200
+    first_cutover = runtime.kv_get(conn, f"tianwen:cutover:{site['id']}")
+    assert first_cutover == str(clock.to_ms(now.now()))
+
+    # 已是天问渠道时重复 patch 不前移切换时间
+    now.tick(minutes=10)
+    assert client.patch(API + "/admin/sites", headers=ADMIN, json={
+        "plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "OWNER-2"}).status_code == 200
+    assert runtime.kv_get(conn, f"tianwen:cutover:{site['id']}") == first_cutover
+
+    # 切回飞书后再用 CLI set-site 切回天问：写入新的切换时间
+    assert client.patch(API + "/admin/sites", headers=ADMIN, json={
+        "plot": PLOT_A, "channel": "feishu"}).status_code == 200
+    now.tick(minutes=5)
+    from contextlib import contextmanager
+    @contextmanager
+    def _fake_session(*_a, **_kw):
+        yield conn
+    orig_session = db.session
+    try:
+        db.session = _fake_session
+        assert manage.main(["set-site", PLOT_A, "--channel", "tianwen"]) == 0
+    finally:
+        db.session = orig_session
+    assert runtime.kv_get(conn, f"tianwen:cutover:{site['id']}") == str(clock.to_ms(now.now()))
+
+
+def test_purge_logs_cleans_stale_tianwen_image_kv_only(conn, ctx, now):
+    from app import runtime
+    runtime.kv_set(conn, "tianwen:image:old-evt", "https://twhr.wy-jf.com/crm/common/download?fileName=/old.jpg&delete=false")
+    runtime.kv_set(conn, "tianwen:cutover:1", "1794300000000")
+    now.tick(days=ctx.cfg.api.log_keep_days + 1)
+    runtime.kv_set(conn, "tianwen:image:fresh-evt", "https://twhr.wy-jf.com/crm/common/download?fileName=/new.jpg&delete=false")
+    assert worker.purge_logs(conn, ctx) >= 1
+    assert runtime.kv_get(conn, "tianwen:image:old-evt") is None
+    assert runtime.kv_get(conn, "tianwen:image:fresh-evt") is not None
+    assert runtime.kv_get(conn, "tianwen:cutover:1") == "1794300000000"
+
+
+def test_ops_alerts_do_not_duplicate_same_plot_and_sub_plot(conn, ctx, now):
+    from app import crypto
+    db.insert(conn, "ai_inspection_machine", {
+        "machine_id": "dup-01", "plot": "观云海云漫岭", "sub_plot": "观云海云漫岭",
+        "token_hash": crypto.token_hash("dup-tok"), "is_enabled": 1,
+        "last_heartbeat_at": now.now() - dt.timedelta(minutes=30), "created_at": now.now(),
+    })
+    assert worker.check_offline(conn, ctx) == 1
+    alert = db.one(conn, "SELECT payload_json FROM ai_inspection_outbox WHERE kind='ops_alert' ORDER BY id DESC LIMIT 1")
+    assert "观云海云漫岭（dup-01）" in alert["payload_json"]
+    assert "观云海云漫岭观云海云漫岭" not in alert["payload_json"]

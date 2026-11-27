@@ -20,10 +20,10 @@ image:
   keep_misjudge_days: 180
 
 tianwen:
-  base_url: http://twhr.wy-jf.com:9998
-  reporter: AI视频巡检     # 待和天问账号逐字核对
+  base_url: https://twhr.wy-jf.com
+  reporter: AI视频巡检
   phone: "10000000001"   # 虚拟号，所有地块统一
-  closed_states: [已完成, 已关闭, 已结单, 已办结]   # 待天问方确认状态枚举
+  closed_states: [已完成, 已关闭, 已结单, 已办结]
   void_states: [已作废, 已撤销, 无效报事, 误报]
 
 api:

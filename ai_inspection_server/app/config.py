@@ -78,7 +78,6 @@ class TianwenConfig:
     reporter: str = "AI视频巡检"
     phone: str = "10000000001"
     incident_method: int = 8       # 报事方式：自查报事
-    incident_source: int = 8       # 报事来源：自查报事
     #: AI 类别 → 天问分类 id（物业类下的叶子）
     type_ids: Dict[str, str] = field(default_factory=lambda: {
         "秩序": "76b4bbea-0b15-4261-b8db-94e5da1065df",

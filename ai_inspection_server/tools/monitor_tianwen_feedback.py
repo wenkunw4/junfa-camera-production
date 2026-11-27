@@ -21,7 +21,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.config import FeishuConfig
 from app.feishu import Feishu, FeishuError
 
-STATE = Path("/var/lib/ai-inspection-tw-feedback/state.sqlite3")
+STATE = Path(os.environ.get("TW_FEEDBACK_STATE_PATH") or "/var/lib/ai-inspection-tw-feedback/state.sqlite3")
+IMAGE_ROOT = Path(os.environ.get("AI_INSPECTION_IMAGE_ROOT") or "/data/ai_inspection_images")
+TW_BASE_URL = (os.environ.get("AI_INSPECTION_TW_BASE_URL") or "https://twhr.wy-jf.com").rstrip("/")
 CHAT_NAME = "AI视频巡检运维群"
 MARKERS = r"误判|误报|识别(?:错误|有误)|错报"
 UNCONFIRMED = re.compile(r"(?:并非|排除|不是|不属于|非|没有|无|可能|疑似|怀疑|是否|有无|如有|若有|如果|避免|防止|以免|减少|排查是否|待核实)(?:是|存在|属于|发生)?(?:AI|系统|摄像头|监控|模型)?$", re.I)
@@ -129,13 +131,14 @@ def jpeg(raw, max_edge=1800):
 
 def fetch_image(url):
     target = urlsplit(url)
+    expected = urlsplit(TW_BASE_URL)
     qs = parse_qs(target.query)
     names = qs.get("fileName", [])
-    if (target.scheme != 'https' or target.netloc != 'twhr.wy-jf.com'
+    if (target.scheme != expected.scheme or target.netloc != expected.netloc
             or target.path not in ('/crm/common/download', '/crm/common/download/all')
             or len(names) != 1 or not re.fullmatch(r'/[0-9]{4}/[0-9]{1,2}/[0-9]{1,2}/[a-zA-Z0-9_.-]+', names[0])):
         raise ValueError("无法识别的天问附件地址")
-    safe = 'https://twhr.wy-jf.com' + target.path + '?' + urlencode({'fileName': names[0], 'delete': 'false'})
+    safe = f"{expected.scheme}://{expected.netloc}{target.path}?" + urlencode({'fileName': names[0], 'delete': 'false'})
     with requests.get(safe, stream=True, timeout=(4, 12), allow_redirects=False) as response:
         if response.status_code != 200:
             raise ValueError(f"附件 HTTP {response.status_code}")
@@ -152,7 +155,7 @@ def retained_path(content):
     day = re.search(r"首次发现 (\d{4})-(\d{2})-(\d{2})", content)
     if event and day:
         event_id = event.group().split("AIX-")[1][:-1]
-        return Path("/data/ai_inspection_images").joinpath(*day.groups(), event_id + "_first.jpg")
+        return IMAGE_ROOT.joinpath(*day.groups(), event_id + "_first.jpg")
 
 
 def picture_card(row, text, bot):

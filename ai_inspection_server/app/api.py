@@ -357,8 +357,11 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             if k in values:
                 values[k] = 1 if values[k] else 0
         if values:
-            values["updated_at"] = clock.now()
+            now = clock.now()
+            values["updated_at"] = now
             db.update(conn, "ai_inspection_site", values, "id=%s", (row["id"],))
+            if values.get("channel") == "tianwen" and row["channel"] != "tianwen":
+                events.mark_tianwen_cutover(conn, row["id"], now)
             sync.bump_site(conn, body.plot, body.sub_plot)
         requeued = tianwen.requeue_pending_config(conn, plot=body.plot)
         return {"ok": True, "requeued": requeued}

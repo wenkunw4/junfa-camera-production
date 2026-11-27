@@ -88,8 +88,9 @@ def send(conn, ctx: Ctx, store, job: dict) -> None:
         chats = cells.id_list(json.loads(site["push_group_json"])) if site.get("push_group_json") else []
     if not chats:
         # 没有群可发：告诉运维一次，这条提醒就此结束，不反复重试
-        outbox.ops_alert(conn, "no-group:%s%s" % (ev["plot"], ev["sub_plot"]),
-                         "地块 %s%s 没有配置推送群（模型配置表「推送群」），提醒发不出去" % (ev["plot"], ev["sub_plot"]))
+        label = cells.site_label(ev["plot"], ev["sub_plot"])
+        outbox.ops_alert(conn, "no-group:%s" % label,
+                         "地块 %s 没有配置推送群（模型配置表「推送群」），提醒发不出去" % label)
         return
     image_key = None
     if kind not in ("order_failed", "order_unknown"):

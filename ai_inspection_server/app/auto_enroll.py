@@ -16,11 +16,6 @@ from .runtime import Ctx
 
 log = logging.getLogger(__name__)
 
-
-def _label(plot: str, sub: str) -> str:
-    plot, sub = (plot or "").strip(), (sub or "").strip()
-    return plot if plot == sub else plot + sub
-
 #: 现场从这个版本起才会读接入码
 MIN_VERSION = (3, 0, 1)
 #: 飞书模式下「上报时间」每 30 分钟写一次。超过这么久没写，当现场不在跑
@@ -97,7 +92,7 @@ def _just_used(conn, plot: str, sub: str, now: dt.datetime) -> bool:
 def decide(conn, fields: dict, now: dt.datetime, offline_min: int) -> dict:
     """一个发布表行该不该发码。action 是 enroll 或 skip。"""
     plot, sub = cells.field(fields, "标准地块"), cells.field(fields, "子地块")
-    label = _label(plot, sub)
+    label = cells.site_label(plot, sub)
     current = cells.field(fields, "当前版本")
 
     def skip(reason: str, machine_id: str = "") -> dict:
@@ -146,7 +141,7 @@ def decide(conn, fields: dict, now: dt.datetime, offline_min: int) -> dict:
                              "WHERE machine_id=%s", (machine_id,))
         if other is not None:
             if (other["plot"], other["sub_plot"]) != (plot, sub):
-                return skip("机器 ID %s 已经属于 %s" % (machine_id, _label(other["plot"], other["sub_plot"])))
+                return skip("机器 ID %s 已经属于 %s" % (machine_id, cells.site_label(other["plot"], other["sub_plot"])))
             if not other["is_enabled"] or other["revoked_at"]:
                 return skip("机器 %s 已吊销" % machine_id, machine_id)
     if _pending_code(conn, plot, sub, now):

@@ -6,7 +6,10 @@
   python -m app.manage add-machine <机器ID> <标准地块> [子地块]   登记机器并打印令牌
   python -m app.manage revoke-machine <机器ID>
   python -m app.manage machines
-  python -m app.manage set-site <标准地块> [子地块] --channel feishu|tianwen|none
+  python -m app.manage set-site <标准地块> [子地块] --channel feishu|tianwen|none [--tw-comm <项目ID>]
+  python -m app.manage tw-login                         立即登录天问并打印 token 到期时间
+  python -m app.manage tw-link <事件号> <工单号>         把结果不明的单关联到天问工单号
+  python -m app.manage tw-resend <事件号>                确认天问未落单后重新建单
   python -m app.manage overview
   python -m app.manage import-tracking <标准地块> [子地块] [--dry-run]
   python -m app.manage enroll <机器ID> <标准地块> [子地块] [--hours 24]   生成一次性接入码
@@ -21,7 +24,7 @@ import logging
 import secrets
 import sys
 
-from . import clock, config, crypto, db, migrate, runtime, sync
+from . import cells, clock, config, crypto, db, events, migrate, runtime, sync
 
 
 def main(argv=None) -> int:
@@ -84,7 +87,8 @@ def main(argv=None) -> int:
         elif args.cmd == "add-machine":
             from .api import register_machine
             token = register_machine(conn, args.machine_id, args.plot, args.sub_plot)
-            print("机器 %s（%s%s）令牌，只显示这一次：\n%s" % (args.machine_id, args.plot, args.sub_plot, token))
+            print("机器 %s（%s）令牌，只显示这一次：\n%s" % (
+                args.machine_id, cells.site_label(args.plot, args.sub_plot), token))
         elif args.cmd == "revoke-machine":
             n = db.update(conn, "ai_inspection_machine", {"is_enabled": 0, "revoked_at": clock.now()},
                           "machine_id=%s", (args.machine_id,))
@@ -92,11 +96,12 @@ def main(argv=None) -> int:
         elif args.cmd == "machines":
             for m in db.query(conn, "SELECT machine_id, plot, sub_plot, is_enabled, cur_version, last_heartbeat_at "
                                     "FROM ai_inspection_machine ORDER BY plot, sub_plot"):
-                print("%-24s %s%s  版本 %s  心跳 %s  %s" % (
-                    m["machine_id"], m["plot"], m["sub_plot"], m["cur_version"] or "-",
+                print("%-24s %s  版本 %s  心跳 %s  %s" % (
+                    m["machine_id"], cells.site_label(m["plot"], m["sub_plot"]), m["cur_version"] or "-",
                     m["last_heartbeat_at"] or "-", "" if m["is_enabled"] else "（已吊销）"))
         elif args.cmd == "set-site":
-            values = {"updated_at": clock.now()}
+            now = clock.now()
+            values = {"updated_at": now}
             if args.channel:
                 values["channel"] = args.channel
             if args.tw_comm is not None:
@@ -104,13 +109,19 @@ def main(argv=None) -> int:
             if len(values) == 1:
                 print("要改什么？--channel 或 --tw-comm")
                 return 2
-            n = db.update(conn, "ai_inspection_site", values, "plot=%s AND sub_plot=%s", (args.plot, args.sub_plot))
+            site = db.one(conn, "SELECT id, channel FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
+                          (args.plot, args.sub_plot))
+            if site is None:
+                print("没有这个地块")
+                return 0
+            db.update(conn, "ai_inspection_site", values, "id=%s", (site["id"],))
+            if args.channel == "tianwen" and site["channel"] != "tianwen":
+                events.mark_tianwen_cutover(conn, site["id"], now)
             sync.bump_site(conn, args.plot, args.sub_plot)
-            if n and args.tw_comm:
+            if args.tw_comm:
                 from .channels import tianwen
                 print("补齐映射后重新排队的工单：%s" % tianwen.requeue_pending_config(conn, plot=args.plot))
-            print("已更新：%s" % ", ".join("%s=%s" % kv for kv in values.items() if kv[0] != "updated_at")
-                  if n else "没有这个地块")
+            print("已更新：%s" % ", ".join("%s=%s" % kv for kv in values.items() if kv[0] != "updated_at"))
         elif args.cmd in ("tw-link", "tw-resend"):
             from .channels import tianwen
             eid = args.event_id.strip().lower().removeprefix("aix-")
