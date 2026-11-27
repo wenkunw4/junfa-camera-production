@@ -374,6 +374,8 @@ def finish_prepared():
 
 if __name__=='__main__':
     mode=sys.argv[1]
+    if mode != 'verify_only':
+        raise SystemExit('历史V1.3反馈初始化已停用：2026-11-15起不再收集飞书反馈，请使用当前接入流程。')
     if mode=='first':prepare_many([next(i for i in PLAN['bases'] if not i['pilot'])])
     elif mode=='all':prepare_many(PLAN['bases'])
     elif mode=='retry':prepare_many([i for i in PLAN['bases'] if not (OUT/i['base']/'status.json').exists()])

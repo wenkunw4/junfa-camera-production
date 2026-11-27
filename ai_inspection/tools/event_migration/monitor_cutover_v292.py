@@ -207,6 +207,7 @@ def cycle():
     print('POLL '+json.dumps({'at':summary['at'],'eligible':len(eligible),'api_ready':len(states),'complete':len(summary['complete']),'ui_pending':len(summary['ui_pending']),'errors':len(errors)},ensure_ascii=False),flush=True)
 
 if __name__=='__main__':
+    raise SystemExit('历史2.9.2切换监控已停用：其中旧切换逻辑会启用反馈回写，不适用于2026-11-15后的无反馈方案。')
     parser=argparse.ArgumentParser();parser.add_argument('--watch',action='store_true');args=parser.parse_args()
     while True:
         try: cycle()

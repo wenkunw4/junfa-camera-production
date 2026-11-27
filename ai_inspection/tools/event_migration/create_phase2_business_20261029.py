@@ -322,4 +322,4 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit('历史一次性接入脚本已停用：2026-11-15起不再配置飞书反馈入口，请使用当前接入脚本和模板。')

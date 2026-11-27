@@ -19,6 +19,7 @@ import feishu as F
 from feishu import (MAIN_APP, T_MODELS, T_ROSTER, T_POINTS, T_RELEASE,
                     SCHED_APP, T_SCHED, TEMPLATE_APP, BIZ_FOLDER,
                     FUNC_HEAD, SCENES, WORKFLOWS_ON, api, search, txt, people)
+from feedback_policy import feedback_retirement_issues
 
 OK, WARN, BAD = "✅", "⚠", "❌"
 
@@ -251,6 +252,14 @@ def cmd_create(site: str, chat_hint: str, sub: str | None, dry: bool) -> int:
                 params={"page_size": 50})["items"]}
     print(f"    6 张表: {list(tbls)}")
 
+    # Feedback collection was retired on 2026-11-15. A stale copy must not be
+    # activated or silently re-opened by onboarding.
+    feedback_issues = feedback_retirement_issues(api, app_token, tbls)
+    if feedback_issues:
+        print(f"{BAD} 反馈入口检查未通过：" + "；".join(feedback_issues))
+        print("请先按取消反馈方案修正模板/业务表，再继续接入；未继续填人、绑定或启用流程。")
+        return 2
+
     # 2 责任人
     print("\n[2] 填责任人表")
     recs = search(app_token, tbls["责任人"], page_size=50)
@@ -342,6 +351,8 @@ def cmd_verify(site: str) -> int:
     tbls = {t["name"]: t["table_id"] for t in
             api("GET", f"/bitable/v1/apps/{tok}/tables", params={"page_size": 50})["items"]}
     chk(len(tbls) == 6, "业务表 6 张表", str(list(tbls)))
+    feedback_issues = feedback_retirement_issues(api, tok, tbls)
+    chk(not feedback_issues, "反馈入口已停用", "；".join(feedback_issues))
 
     duty = search(tok, tbls["责任人"], page_size=50)
     for it in duty:

@@ -81,4 +81,5 @@ def main():
     print('CREATED_AND_FEEDBACK_READY '+prepared['url'],flush=True)
 
 
-if __name__=='__main__':main()
+if __name__ == '__main__':
+    raise SystemExit('历史水晶俊园接入脚本已停用：不得重新开启飞书反馈入口，请使用当前接入流程。')

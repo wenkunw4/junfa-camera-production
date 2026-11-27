@@ -241,6 +241,7 @@ def invite_approved_members():
 
 
 if __name__ == '__main__':
+    raise SystemExit('历史伊顿A16接入脚本已停用：不得重新开启飞书反馈入口，请使用当前接入流程。')
     import sys
     {'prepare': setup, 'group': group, 'activate': activate,
      'finalize-approved': lambda: activate(complete_feedback=True),

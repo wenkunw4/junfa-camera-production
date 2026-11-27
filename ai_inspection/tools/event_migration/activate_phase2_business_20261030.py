@@ -298,4 +298,6 @@ def verify_green_api():
 if __name__ == '__main__':
     commands={'audit':audit,'apply':apply,'verify':verify,'report':report,'verify-green':verify_green_api}
     assert len(sys.argv)==2 and sys.argv[1] in commands
+    if sys.argv[1] == 'apply':
+        raise SystemExit('历史反馈初始化已停用：不得重新开启分享、反馈按钮或反馈回写流程。请使用当前接入流程。')
     commands[sys.argv[1]]()

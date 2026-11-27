@@ -120,5 +120,6 @@ def activate(complete_feedback=False):
 
 
 if __name__ == '__main__':
+    raise SystemExit('历史嵩山溪谷二期接入脚本已停用：不得重新开启飞书反馈入口，请使用当前接入流程。')
     {'prepare': prepare, 'group': group, 'group-approved': lambda: group(invite=True),
      'activate': activate, 'finalize-approved': lambda: activate(complete_feedback=True)}[sys.argv[1]]()

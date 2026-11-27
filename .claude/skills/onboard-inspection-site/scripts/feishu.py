@@ -83,9 +83,12 @@ def api(method: str, path: str, **kw):
     last = None
     for i in range(6):
         try:
+            headers = {"Authorization": "Bearer " + token(),
+                       "Content-Type": "application/json; charset=utf-8"}
+            if path.startswith("/base/v3/"):
+                headers["X-App-Id"] = _creds()[0]
             r = requests.request(method, BASE + path,
-                                 headers={"Authorization": "Bearer " + token(),
-                                          "Content-Type": "application/json; charset=utf-8"},
+                                 headers=headers,
                                  timeout=60, **kw)
             j = r.json()
             if j.get("code") == 0:
