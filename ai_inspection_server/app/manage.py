@@ -11,6 +11,7 @@
   python -m app.manage import-tracking <标准地块> [子地块] [--dry-run]
   python -m app.manage enroll <机器ID> <标准地块> [子地块] [--hours 24]   生成一次性接入码
   python -m app.manage enrolls                          最近的接入码和使用情况
+  python -m app.manage auto-enroll [--dry-run]         把已经能进中台的地块接上
 """
 from __future__ import annotations
 
@@ -61,6 +62,8 @@ def main(argv=None) -> int:
     p.add_argument("--hours", type=int, default=24)
     p.add_argument("--force", action="store_true", help="机器 ID 已属于别的地块或已吊销时仍然发码")
     sub.add_parser("enrolls")
+    p = sub.add_parser("auto-enroll")
+    p.add_argument("--dry-run", action="store_true", help="只打印决定，不生成接入码")
     args = ap.parse_args(argv)
 
     if args.cmd == "gen-keys":
@@ -142,6 +145,15 @@ def main(argv=None) -> int:
                 args.machine_id, args.plot, args.sub_plot, args.hours, code))
             print("填进飞书版本发布表该地块那一行的「中台接入码」。现场程序 3.0.1 及以上最多 10 分钟内读到。",
                   file=sys.stderr)
+        elif args.cmd == "auto-enroll":
+            from . import auto_enroll
+            rows = auto_enroll.scan(conn, runtime.build(cfg), dry_run=args.dry_run)
+            for d in rows:
+                if args.dry_run or d["action"] == "enroll":
+                    print("%-6s %s  %s  %s" % (d["action"], d["label"], d["machine_id"] or "-", d["reason"]))
+            if args.dry_run:
+                n = sum(1 for d in rows if d["action"] == "enroll")
+                print("会接入 %d 个" % n)
         elif args.cmd == "enrolls":
             from . import enroll
             for r in enroll.recent(conn):

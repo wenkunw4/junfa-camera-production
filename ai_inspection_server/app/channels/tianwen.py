@@ -18,19 +18,20 @@ import logging
 import time
 import uuid
 from typing import Callable, List, Optional
+from urllib.parse import urlsplit, parse_qs
 
 import requests
 
-from .. import clock, configpkg, db, events, outbox
+from .. import cells, clock, configpkg, db, events, outbox
 from ..config import TianwenConfig
 from ..runtime import Ctx
 
 log = logging.getLogger(__name__)
 
 OPEN_STATES = ("pending_config", "pending", "sending", "failed", "verifying", "manual")
-ESCALATE_COUNTS = (2, 3, 4, 5, 6)
 CATEGORIES = ("保洁", "绿化", "秩序")
 TOKEN_KV = "tianwen:token"
+PUBLIC_PLACE_NAME = "AI巡检摄像头"
 
 
 class TianwenError(RuntimeError):
@@ -293,12 +294,36 @@ class TianwenClient:
                 self._log(action, started, code, err)
         raise TianwenError("http401", "重新登录后仍然 401")
 
+    def valid_image_url(self, url: str) -> bool:
+        if not isinstance(url, str):
+            return False
+        target = urlsplit(url)
+        base = urlsplit(self.cfg.base_url)
+        query = parse_qs(target.query)
+        return (target.scheme == base.scheme and target.netloc == base.netloc
+                and target.path == self.cfg.crm_prefix.rstrip("/") + "/common/download"
+                and bool(query.get("fileName", [""])[0])
+                and query.get("delete") == ["false"])
+
+    def upload_image(self, raw: bytes, filename: str) -> str:
+        """只上传附件；失败时尚未发出建单请求，可以安全重试。"""
+        if not raw:
+            raise TianwenError("image", "图片内容为空")
+        result = self._request("POST", "/common/upload/domain", "image/upload",
+                               files={"file": (filename, raw, "image/jpeg")})
+        url = result.get("data") or result.get("url")
+        if not self.valid_image_url(url):
+            raise TianwenError("image", "上传未返回有效的天问图片地址")
+        return url
+
     def create_order(self, *, comm_id: str, type_id: str, place_name: str, content: str,
                      reserve: dt.datetime, image_urls: List[str]) -> str:
+        if not image_urls or not all(self.valid_image_url(url) for url in image_urls):
+            raise TianwenError("image", "必须先成功上传图片到天问，禁止空附件建单")
         body = {
             "commId": comm_id, "bigtypeId": type_id, "incidentPlace": 1, "regionPlaceName": place_name,
             "incidentContent": content, "incidentman": self.cfg.reporter, "linktel": self.cfg.phone,
-            "incident_method": self.cfg.incident_method, "incident_source": self.cfg.incident_source,
+            "incidentMethod": str(self.cfg.incident_method),
             "reservedate": reserve.strftime("%Y-%m-%d %H:%M:%S"),
         }
         if image_urls:
@@ -335,6 +360,35 @@ def notify(conn, ev: dict, kind: str, extra: str = "") -> None:
                    event_id=ev["event_id"])
 
 
+def unsafe_point_reason(conn, ev: dict, rule: dict) -> str:
+    """只允许档案明确、规则有效且与事件一致的点位建单；不靠现场传参补猜。"""
+    point = db.one(conn, "SELECT * FROM ai_inspection_point WHERE record_id=%s AND is_deleted=0",
+                   (ev.get("point_record_id") or "",))
+    if not point:
+        return "点位档案不存在或已删除"
+    if (point["plot"], point["sub_plot"]) != (ev["plot"], ev["sub_plot"]):
+        return "点位所属地块不一致"
+    if point["fs_status"] != "有效" or point["status"] == "无效":
+        return "点位未确认有效"
+    if not str(point["name"] or "").strip() or not str(ev.get("point_name") or "").strip():
+        return "摄像头名称缺失"
+    if not point["rule_code"] or point["rule_code"] != ev["rule_code"]:
+        return "点位规则缺失或与事件不一致"
+    if not rule or rule["fs_status"] != "有效" or not rule["tw_enabled"]:
+        return "规则不存在、无效或未启用天问建单"
+    return ""
+
+
+def skip_order(conn, ev: dict, order: dict, reason: str) -> None:
+    # 取消记录保留事件唯一键：修好配置后也不追补这一条旧事件。
+    _set(conn, order, state="cancelled", is_closed=1, closed_at=clock.now(),
+         last_error="未建单：" + reason)
+    notify(conn, ev, "first")  # 未建单也保留业务提醒；同事件 first 已排过时自动去重
+    outbox.ops_alert(conn, f"tw-skip:{ev['event_id']}",
+                     "天问未建单（不确定点位）：%s%s·%s，%s。补齐配置后仅新事件建单。事件号 %s"
+                     % (ev["plot"], ev["sub_plot"], ev["point_name"], reason, event_tag(ev["event_id"])))
+
+
 def on_event(conn, ctx: Ctx, site: dict, ev: dict, action: str) -> None:
     """事件新建 / 累加 / 恢复之后：该不该建单、该发哪条提醒"""
     order = get_order(conn, ev["event_id"])
@@ -343,6 +397,15 @@ def on_event(conn, ctx: Ctx, site: dict, ev: dict, action: str) -> None:
             notify(conn, ev, "recovered")           # 天问接口不支持关单，提醒人去结
         return
     rule = _rule(conn, ev["rule_code"]) or {}
+    reason = unsafe_point_reason(conn, ev, rule) if order is None else ""
+    if reason:
+        now = clock.now()
+        if db.insert(conn, "ai_inspection_order", {
+                "event_id": ev["event_id"], "channel": "tianwen", "state": "cancelled", "is_closed": 1,
+                "closed_at": now, "last_error": "未建单：" + reason,
+                "tw_owner_id": site["tw_owner_id"], "created_at": now, "updated_at": now}, ignore=True):
+            skip_order(conn, ev, get_order(conn, ev["event_id"]), reason)
+        return
     threshold = int(rule.get("order_threshold") or 1)
     count = int(ev["alarm_count"])
     if order is None and count >= threshold and rule.get("tw_enabled", 1):
@@ -353,8 +416,6 @@ def on_event(conn, ctx: Ctx, site: dict, ev: dict, action: str) -> None:
             outbox.enqueue(conn, "tw_create", f"tw_create:{ev['event_id']}", event_id=ev["event_id"])
     elif order is None and action == "create":
         notify(conn, ev, "first")                   # 没到建单阈值的规则：事件新建时就提醒
-    if action == "bump" and count in ESCALATE_COUNTS:
-        notify(conn, ev, "escalate", str(count))
 
 
 # ── 建单 ──
@@ -373,12 +434,12 @@ def category_of(ev: dict) -> str:
 
 
 def place_of(ev: dict) -> str:
-    """天问公区名称：直接用摄像头名称（天问不校验）"""
-    return (ev["point_name"] or ev["point_key"] or "").strip()[:100]
+    """统一公区档案；具体摄像头名称仍保留在报事内容中。"""
+    return PUBLIC_PLACE_NAME
 
 
 def content_for(ev: dict) -> str:
-    place = "%s%s·%s" % (ev["plot"], ev["sub_plot"], ev["point_name"] or ev["point_key"])
+    place = "%s·%s" % (cells.site_label(ev["plot"], ev["sub_plot"]), ev["point_name"] or ev["point_key"])
     reason = (ev["ai_reason"] or "").strip().replace("\n", " ")[:120]
     # 事件号放在最前面：查证靠它在天问里找单，内容被截断也不会丢
     return "【AI巡检 %s】%s·%s：%s。首次发现 %s。AI 视频巡检自动报事，如有疑问请联系信息部。" % (
@@ -405,10 +466,14 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
         return
     site = configpkg.site_row(conn, ev["plot"], ev["sub_plot"])
     rule = _rule(conn, ev["rule_code"]) or {}
+    reason = unsafe_point_reason(conn, ev, rule)
+    if reason:
+        skip_order(conn, ev, order, reason)
+        return
     category = category_of(ev)
     type_id = (cfg.type_ids or {}).get(category, "")
     missing = [name for name, val in (("天问项目", site["tw_owner_id"]), ("天问分类（%s）" % category, type_id),
-                                      ("摄像头名称", place_of(ev))) if not val]
+                                      ("摄像头名称", ev["point_name"])) if not val]
     if missing:
         # 映射缺项不建单，不发不完整的请求；运维补齐映射后会重新排队
         if order["state"] != "pending_config":
@@ -424,9 +489,12 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
         raise Wait("今日建单已到上限", 600)
     imgs = store.ready(conn, ev["event_id"])
     age = (clock.now() - ev["created_at"]).total_seconds()
-    if "first" not in imgs and age < cfg.first_image_wait_sec:
-        raise Wait("首次报警图还没到")              # 最多等 5 分钟，等不到先建单
-    urls = [store.signed_url(ev["event_id"], "first")] if "first" in imgs else []
+    if "first" not in imgs:
+        _set(conn, order, last_error="等待首次报警图：禁止无图建单")
+        if age >= cfg.first_image_wait_sec:
+            outbox.ops_alert(conn, f"tw-image-missing:{ev['event_id']}",
+                             f"天问建单等待图片超过 {cfg.first_image_wait_sec} 秒，继续等待，不建空附件单：{event_tag(ev['event_id'])}")
+        raise Wait("首次报警图还没到，继续等待", 60)
     due = ev["first_alarm_at"] + dt.timedelta(minutes=int(rule.get("sla_minutes") or 120))
     try:
         ctx.tianwen.token()                         # 先登录：登不上不算一次建单，也不进「发送中」
@@ -434,6 +502,21 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
         outbox.ops_alert(conn, f"tw-login:{clock.now():%Y%m%d}",
                          "天问登录失败，建单暂停、10 分钟后再试：%s。可在服务器上执行 run.sh tw-login" % e)
         raise Wait("天问登录失败：%s" % e, 600)
+    # 上传在 sending 之前：即使上传超时，重试也不会重复建工单。
+    from .. import runtime
+    image_key = "tianwen:image:" + ev["event_id"]
+    try:
+        url = runtime.kv_get(conn, image_key)
+        if not url or not ctx.tianwen.valid_image_url(url):
+            raw = store.read(imgs["first"], marked=True)
+            url = ctx.tianwen.upload_image(raw, ev["event_id"] + ".jpg")
+            runtime.kv_set(conn, image_key, url)
+        urls = [url]
+    except Exception as e:  # 上传失败不消耗建单次数；始终禁止降级成无图建单
+        _set(conn, order, last_error=("图片上传失败：" + type(e).__name__)[:512])
+        outbox.ops_alert(conn, f"tw-image-upload:{clock.now():%Y%m%d%H}",
+                         f"天问图片上传失败，建单暂停并重试：{event_tag(ev['event_id'])}，{type(e).__name__}")
+        raise Wait("图片上传失败，尚未建单：" + type(e).__name__, 60)
     _set(conn, order, state="sending", attempts=order["attempts"] + 1, sent_at=clock.now(),
          tw_owner_id=site["tw_owner_id"], due_at=due)
     try:
@@ -581,24 +664,10 @@ def poll(conn, ctx: Ctx, store) -> dict:
                     _set(conn, o, **values)
                     # 结单就停止跟踪：结单后问题还在，现场下一轮会新建事件，也就会开新单
                     events.close(conn, store, ev, "tianwen_void" if void else "tianwen_closed", misjudge=void)
-                    if not void:
-                        notify(conn, ev, "order_closed")
                     result["closed"] += 1
                     continue
                 _set(conn, o, **values)
     return result
-
-
-def check_overdue(conn) -> int:
-    """建了单、过了处理时限、事件还开着：提醒一次（不依赖天问查询）"""
-    rows = db.query(conn, "SELECT o.* FROM ai_inspection_order o JOIN ai_inspection_event e "
-                          "ON e.event_id=o.event_id WHERE o.state='created' AND o.is_closed=0 "
-                          "AND o.overdue_notified=0 AND o.due_at IS NOT NULL AND o.due_at<%s AND e.status='open'",
-                    (clock.now(),))
-    for o in rows:
-        _set(conn, o, overdue_notified=1)
-        notify(conn, events.get(conn, o["event_id"]), "overdue")
-    return len(rows)
 
 
 def untrack_closed(conn) -> int:

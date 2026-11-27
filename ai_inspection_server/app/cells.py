@@ -58,3 +58,9 @@ def ids(cell: Any) -> List[dict]:
 
 def id_list(cell: Any) -> List[str]:
     return [x["id"] for x in ids(cell)]
+
+
+def site_label(plot: str, sub_plot: str = "") -> str:
+    """展示名称：同名地块只显示一次；不同名称保留原有拼接格式。"""
+    plot, sub_plot = str(plot or "").strip(), str(sub_plot or "").strip()
+    return plot if plot == sub_plot else plot + sub_plot

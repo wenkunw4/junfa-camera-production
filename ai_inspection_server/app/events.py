@@ -12,7 +12,7 @@ import re
 from typing import Optional
 
 from . import clock, db, outbox, sync
-from .runtime import Ctx
+from .runtime import Ctx, kv_get
 
 log = logging.getLogger(__name__)
 
@@ -143,6 +143,24 @@ def clean_category(value) -> str:
     return v if v in CATEGORIES else ""
 
 
+def new_event_channel(conn, site: dict, body: dict, now) -> str:
+    """切换前产生但迟到的事件仍走飞书；无可信产生时间也不补建天问单。"""
+    channel = site["channel"]
+    if channel != "tianwen":
+        return channel
+    cutoff = kv_get(conn, f"tianwen:cutover:{site['id']}")
+    if not cutoff:  # 兼容尚未启用切换时间保护的历史配置
+        return channel
+    try:
+        created_ms = int(body.get("at") or 0)
+        cutoff_ms = int(cutoff)
+        if created_ms < cutoff_ms or created_ms > clock.to_ms(now + dt.timedelta(minutes=5)):
+            return "feishu"
+    except (TypeError, ValueError, OverflowError):
+        return "feishu"
+    return channel
+
+
 def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int, at, now) -> dict:
     rid = str(body.get("point_record_id") or "")
     if not rid.isascii():
@@ -164,7 +182,7 @@ def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int
         "unit_name": str(body.get("unit_name") or "")[:128],
         "rule_code": rule_code, "rule_name": (rule or {}).get("scene", ""),
         "scene": str(body.get("scene") or point.get("scene") or "")[:64],
-        "channel": site["channel"], "status": "open", "alarm_count": max(1, int(body.get("count") or 1)),
+        "channel": new_event_channel(conn, site, body, now), "status": "open", "alarm_count": max(1, int(body.get("count") or 1)),
         "last_seq": seq, "ai_status": str(body.get("ai_status") or "违规")[:32],
         "ai_reason": str(body.get("ai_reason") or ""),
         "category": clean_category(body.get("category")),

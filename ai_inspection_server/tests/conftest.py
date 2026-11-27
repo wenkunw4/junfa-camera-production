@@ -259,6 +259,13 @@ class FakeTianwen:
         self.queries: list = []
         self._n = 0
 
+    def valid_image_url(self, url):
+        return isinstance(url, str) and url.startswith("https://twhr.wy-jf.com/crm/common/download?")
+
+    def upload_image(self, raw, filename):
+        self.uploaded = getattr(self, "uploaded", []) + [(raw, filename)]
+        return "https://twhr.wy-jf.com/crm/common/download?fileName=/" + filename + "&delete=false"
+
     def create_order(self, **kw):
         self.created.append(kw)
         err, self.next_error = self.next_error, None

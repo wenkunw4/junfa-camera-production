@@ -1,0 +1,14 @@
+[Unit]
+Description=Sync external roster then refresh inspection contacts
+
+[Service]
+Type=oneshot
+User=nobody
+WorkingDirectory=/opt/ai-inspection/src
+EnvironmentFile=/opt/ai-inspection/env
+Environment=PYTHONPATH=/opt/ai-inspection/src
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStartPre=/opt/ai-inspection/.venv/bin/python /opt/ai-inspection/roster/sync_roster_source.py --apply
+ExecStart=/opt/ai-inspection/.venv/bin/python /opt/ai-inspection/roster/refresh_roster_people.py --apply
+NoNewPrivileges=true
+PrivateTmp=true

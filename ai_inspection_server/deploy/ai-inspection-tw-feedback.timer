@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Tianwen inspection feedback every 15 minutes
+
+[Timer]
+OnCalendar=*-*-* *:00,15,30,45:00
+Persistent=true
+AccuracySec=10s
+Unit=ai-inspection-tw-feedback.service
+
+[Install]
+WantedBy=timers.target

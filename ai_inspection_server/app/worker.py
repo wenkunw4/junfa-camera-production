@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Callable, Dict
 
-from . import clock, db, notify, outbox, runtime
+from . import auto_enroll, clock, db, notify, outbox, runtime
 from .channels import feishu_biz, tianwen
 from .runtime import Ctx
 
@@ -170,9 +170,9 @@ def tick(conn, ctx: Ctx, store, sched: Schedule) -> int:
         sched.every("事件关闭后停止跟踪工单", 600, lambda: tianwen.untrack_closed(conn))
     else:
         sched.every("取消事件已关的待配置工单", 600, lambda: tianwen.cancel_stale_pending_config(conn))
-    sched.every("工单超时提醒", 300, lambda: tianwen.check_overdue(conn))
     sched.every("补排没人跟进的工单", 600, lambda: tianwen.recover_orphans(conn))
     sched.every("离线检查", 60, lambda: check_offline(conn, ctx))
+    sched.every("自动接入", 600, lambda: auto_enroll.run(conn, ctx))
     sched.every("巡检停滞检查", 300, lambda: check_stalled(conn, ctx))
     sched.every("积压检查", 600, lambda: check_backlog(conn))
     sched.every("图片容量兜底", 3600, lambda: store.enforce_quota(conn).get("removed"))

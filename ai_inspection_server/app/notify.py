@@ -1,6 +1,8 @@
 """提醒：天问渠道地块由中台用飞书机器人发卡片；飞书渠道地块仍由业务表自动化发，这里不重复发。
 
-每条提醒在排队时就以「事件 ID + 类型 + 次数」去重，发送时再带 uuid，重试不会发出两条。
+推送群里一个事件只发两条：首次报警、现场已恢复，都不 @ 人。建单失败、结果不明只进运维群。
+每条提醒在排队时就以「事件 ID + 类型」去重，发送时再带 uuid，重试不会发出两条。
+不在 TITLES 里的类型（以前排进队列的升级、超时、结单提醒）到点直接丢弃。
 """
 from __future__ import annotations
 
@@ -10,20 +12,14 @@ import logging
 from typing import List, Optional
 
 from . import cells, configpkg, db, events, outbox
-from .channels import feishu_biz, tianwen
+from .channels import tianwen
 from .runtime import Ctx
 
 log = logging.getLogger(__name__)
 
-# 次数升级时 @ 谁：沿用业务表里的责任人字段，一级一级往上
-ESCALATE_AT = {2: "责任人", 3: "项目责任人", 4: "地块主任", 5: "项目总", 6: "职能负责人"}
-
 TITLES = {
     "first": ("AI 巡检发现问题", "red"),
-    "escalate": ("问题持续未处理", "orange"),
-    "overdue": ("工单超时未处理", "red"),
     "recovered": ("现场已恢复，请到天问结单", "green"),
-    "order_closed": ("工单已结单", "green"),
     "order_failed": ("天问建单失败，需人工处理", "grey"),
     "order_unknown": ("天问建单结果不明，请先到天问查重", "grey"),
 }
@@ -44,34 +40,28 @@ def _image_key(conn, ctx: Ctx, store, ev: dict, kind_pref: List[str]) -> Optiona
     return None
 
 
-def build_card(kind: str, ev: dict, order: Optional[dict], extra: str = "", at_ids: Optional[List[str]] = None,
+def build_card(kind: str, ev: dict, order: Optional[dict], extra: str = "",
                image_key: Optional[str] = None) -> dict:
     title, color = TITLES[kind]
-    if kind == "escalate":
-        title = "%s（第 %s 次报警）" % (title, extra)
     lines = [
-        "**地块**：%s%s" % (ev["plot"], ev["sub_plot"]),
+        "**地块**：%s" % cells.site_label(ev["plot"], ev["sub_plot"]),
         "**位置**：%s" % (ev["point_name"] or ev["point_key"]),
         "**问题**：%s" % (ev["rule_name"] or ev["rule_code"]),
         "**首次发现**：%s　**报警次数**：%s" % (ev["first_alarm_at"].strftime("%m-%d %H:%M"), ev["alarm_count"]),
     ]
-    if ev["ai_reason"] and kind in ("first", "escalate"):
+    if ev["ai_reason"] and kind == "first":
         lines.append("**AI 结论**：%s" % ev["ai_reason"].strip()[:200])
     if order and order["tw_order_id"]:
         line = "**天问工单号**：%s" % order["tw_order_id"]
         if order["tw_status"]:
             line += "（%s）" % order["tw_status"]
         lines.append(line)
-    if kind == "overdue" and order and order["due_at"]:
-        lines.append("**应处理时限**：%s" % order["due_at"].strftime("%m-%d %H:%M"))
     if kind in ("order_failed", "order_unknown") and order:
         lines.append("**原因**：%s" % (order["last_error"] or "未知"))
         lines.append("**事件号**：%s" % tianwen.event_tag(ev["event_id"]))
     if kind == "order_unknown":
         lines.append("天问里按事件号搜内容：查到了执行 `run.sh tw-link <事件号> <工单号>`；"
                      "确认没有执行 `run.sh tw-resend <事件号>`。不要手工另建一张。")
-    if at_ids:
-        lines.append("".join("<at id=%s></at>" % i for i in at_ids))
     elements: list = [{"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(lines)}}]
     if image_key:
         elements.append({"tag": "img", "img_key": image_key,
@@ -101,16 +91,11 @@ def send(conn, ctx: Ctx, store, job: dict) -> None:
         outbox.ops_alert(conn, "no-group:%s%s" % (ev["plot"], ev["sub_plot"]),
                          "地块 %s%s 没有配置推送群（模型配置表「推送群」），提醒发不出去" % (ev["plot"], ev["sub_plot"]))
         return
-    at_ids: List[str] = []
-    if kind in ("escalate", "overdue"):
-        owners = feishu_biz.owner_fields(conn, ctx, ev, site)
-        column = ESCALATE_AT.get(int(extra)) if kind == "escalate" and extra.isdigit() else "地块主任"
-        at_ids = [x["id"] for x in owners.get(column or "", [])]
     image_key = None
     if kind not in ("order_failed", "order_unknown"):
         prefer = ["recovery", "latest", "first"] if kind == "recovered" else ["latest", "first"]
         image_key = _image_key(conn, ctx, store, ev, prefer)
-    card = build_card(kind, ev, order, extra, at_ids, image_key)
+    card = build_card(kind, ev, order, extra, image_key=image_key)
     for chat in chats:
         uuid = hashlib.md5(("%s|%s" % (job["dedup_key"], chat)).encode("utf-8")).hexdigest()
         ctx.feishu.send_card(chat, card, uuid=uuid)

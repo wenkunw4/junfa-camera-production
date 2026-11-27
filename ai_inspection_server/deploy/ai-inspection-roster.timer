@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Feishu inspection roster refresh at midnight
+
+[Timer]
+OnCalendar=*-*-* 00:00:00
+AccuracySec=1s
+Persistent=true
+Unit=ai-inspection-roster.service
+
+[Install]
+WantedBy=timers.target

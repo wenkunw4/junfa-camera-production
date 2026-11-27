@@ -7,7 +7,7 @@ import json
 
 import pytest
 
-from app import clock, db, worker
+from app import clock, db, events, worker
 from app.channels import tianwen as tw
 from app.config import TianwenConfig
 from conftest import ADMIN, API, BIZ_APP, BIZ_TABLE, PLOT_A
@@ -152,7 +152,7 @@ def test_401_logs_in_again_and_retries_once(client_tw, expired):
     s = client_tw._sess
     s.answers = [expired, Resp({"code": 200, "msg": "提交成功", "data": "f0cd83ad-uuid"})]
     assert client_tw.create_order(comm_id="C", type_id="T", place_name="P", content="x",
-                                  reserve=dt.datetime(2026, 11, 13, 10), image_urls=[]) == "f0cd83ad-uuid"
+                                  reserve=dt.datetime(2026, 11, 13, 10), image_urls=["https://twhr.wy-jf.com/crm/common/download?fileName=/a.jpg&delete=false"]) == "f0cd83ad-uuid"
     assert len(s.logins) == 2 and s.calls[0]["token"] != s.calls[1]["token"]
 
 
@@ -173,14 +173,14 @@ def test_token_store_error_is_a_login_error_not_a_crash(client_tw):
     client_tw.tokens = Broken()
     with pytest.raises(tw.LoginError):
         client_tw.create_order(comm_id="C", type_id="T", place_name="P", content="x",
-                               reserve=dt.datetime(2026, 11, 13, 10), image_urls=[])
+                               reserve=dt.datetime(2026, 11, 13, 10), image_urls=["https://twhr.wy-jf.com/crm/common/download?fileName=/a.jpg&delete=false"])
 
 
 def test_create_body_and_failure_classes(client_tw, now):
     import requests
     s = client_tw._sess
     kw = dict(comm_id="00C24387", type_id=CLEAN, place_name="G1-3栋1楼大堂", content="【AI巡检 AIX-1】内容",
-              reserve=dt.datetime(2026, 11, 13, 10), image_urls=["https://h/img/a.jpg?m=1&sig=s"])
+              reserve=dt.datetime(2026, 11, 13, 10), image_urls=["https://twhr.wy-jf.com/crm/common/download?fileName=/a.jpg&delete=false"])
     s.answers = [Resp({"code": 200, "msg": "提交成功", "data": "f0cd83ad-bedb"})]
     assert client_tw.create_order(**kw) == "f0cd83ad-bedb"
     call = s.calls[-1]
@@ -189,8 +189,8 @@ def test_create_body_and_failure_classes(client_tw, now):
     body = call["json"]
     assert body == {"commId": "00C24387", "bigtypeId": CLEAN, "incidentPlace": 1, "regionPlaceName": "G1-3栋1楼大堂",
                     "incidentContent": "【AI巡检 AIX-1】内容", "incidentman": "AI视频巡检", "linktel": "10000000001",
-                    "incident_method": 8, "incident_source": 8, "reservedate": "2026-11-13 10:00:00",
-                    "file": json.dumps(["https://h/img/a.jpg?m=1&sig=s"])}
+                    "incidentMethod": "8", "reservedate": "2026-11-13 10:00:00",
+                    "file": json.dumps(["https://twhr.wy-jf.com/crm/common/download?fileName=/a.jpg&delete=false"])}
     assert json.loads(body["file"]) == kw["image_urls"]              # 图片是 JSON 数组再写成字符串
     for rejected in (Resp({"code": 500, "msg": "报事大类不存在", "data": None}),
                      Resp({"code": 500, "msg": "项目ID、报事内容和工单类别ID不能为空", "data": None}),
@@ -213,7 +213,7 @@ def test_create_body_and_failure_classes(client_tw, now):
 def test_login_failure_before_sending_counts_as_explicit_failure(now):
     c = tw.TianwenClient(TianwenConfig(password=""))
     with pytest.raises(tw.TianwenError):                              # 没发出建单请求：可以放心重试
-        c.create_order(comm_id="C", type_id="T", place_name="P", content="x", reserve=now.now(), image_urls=[])
+        c.create_order(comm_id="C", type_id="T", place_name="P", content="x", reserve=now.now(), image_urls=["https://twhr.wy-jf.com/crm/common/download?fileName=/a.jpg&delete=false"])
 
 
 # ── 建单 ──
@@ -223,13 +223,14 @@ def test_first_alarm_creates_one_order_with_expected_fields(client, conn, ctx, s
     o = order(conn, eid)
     assert (o["state"], o["tw_order_id"], o["attempts"]) == ("created", "W0001", 1)
     sent, = ctx.tianwen.created
-    # 现场没给类别：点位是环境类，按保洁建；公区名称就是摄像头名称
-    assert (sent["comm_id"], sent["type_id"], sent["place_name"]) == ("OWNER-1", CLEAN, "1 栋垃圾房")
+    # 现场没给类别：点位是环境类，按保洁建；公区名称统一，摄像头名称保留在报事内容
+    assert (sent["comm_id"], sent["type_id"], sent["place_name"]) == ("OWNER-1", CLEAN, "AI巡检摄像头")
     ev = event(conn, eid)
     assert sent["reserve"] == ev["first_alarm_at"] + dt.timedelta(minutes=120) == o["due_at"]
     assert "AIX-" + eid in sent["content"] and PLOT_A in sent["content"] and "垃圾桶满溢" in sent["content"]
-    assert "·保洁：" in sent["content"]
-    assert len(sent["image_urls"]) == 1 and "/img/%s/first.jpg" % eid in sent["image_urls"][0]
+    assert "·保洁：" in sent["content"] and "1 栋垃圾房" in sent["content"]
+    assert sent["image_urls"] == ["https://twhr.wy-jf.com/crm/common/download?fileName=/" + eid + ".jpg&delete=false"]
+    assert ctx.tianwen.uploaded == [(store.read(store.ready(conn, eid)["first"], marked=True), eid + ".jpg")]
     assert ctx.feishu.table(BIZ_APP, BIZ_TABLE) == {}                 # 天问渠道默认不写飞书业务表
     card, = cards(ctx, "AI 巡检发现问题")
     assert card["chat"] == "oc_groupA" and "W0001" in str(card["card"])
@@ -242,10 +243,9 @@ def test_bumps_never_create_second_order(client, conn, ctx, store, tw_site, now)
     run_all(conn, ctx, store, now)
     assert len(ctx.tianwen.created) == 1
     assert db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_order") == 1
-    titles = [c["card"]["header"]["title"]["content"] for c in cards(ctx, "持续未处理")]
-    assert titles == ["问题持续未处理（第 2 次报警）", "问题持续未处理（第 3 次报警）", "问题持续未处理（第 4 次报警）"]
-    assert "<at id=ou_env></at>" in str(cards(ctx, "第 2 次")[0]["card"])       # 第 2 次 @ 责任人
-    assert "<at id=ou_director></at>" in str(cards(ctx, "第 4 次")[0]["card"])  # 第 4 次 @ 地块主任
+    assert cards(ctx, "持续未处理") == []                                 # 次数累加不再发升级提醒
+    assert len(cards(ctx, "AI 巡检发现问题")) == 1
+    assert "<at" not in str([c["card"] for c in ctx.feishu.sent if "card" in c])
 
 
 def test_threshold_two_orders_on_second_alarm(client, conn, ctx, store, tw_site, now):
@@ -271,13 +271,17 @@ def test_missing_mapping_parks_order_until_ops_fills_it(client, conn, ctx, store
     assert order(conn, eid)["state"] == "created"
 
 
-def test_order_waits_for_image_at_most_five_minutes(client, conn, ctx, store, tw_site, now):
+def test_order_never_creates_without_image_even_after_five_minutes(client, conn, ctx, store, tw_site, now):
     eid = new_event(client, tw_site)
     run_all(conn, ctx, store, now)
     assert ctx.tianwen.created == [] and order(conn, eid)["state"] == "pending"
     now.tick(minutes=5)
     run_all(conn, ctx, store, now)
-    assert order(conn, eid)["state"] == "created" and ctx.tianwen.created[0]["image_urls"] == []
+    assert order(conn, eid)["state"] == "pending" and ctx.tianwen.created == []
+    assert order(conn, eid)["attempts"] == 0
+    put_image(client, tw_site, eid)
+    run_all(conn, ctx, store, now)
+    assert order(conn, eid)["state"] == "created" and ctx.tianwen.created[0]["image_urls"]
 
 
 def test_explicit_failure_retries_then_goes_manual(client, conn, ctx, store, tw_site, now):
@@ -367,7 +371,7 @@ def test_closed_order_stops_tracking_and_notifies(client, conn, ctx, store, tw_s
     body = client.get(API + "/config", params={"version": v}, headers=tw_site).json()
     assert [c["event_id"] for c in body["config"]["closed_events"]] == [eid]
     run_all(conn, ctx, store, now)
-    assert len(cards(ctx, "已结单")) == 1
+    assert cards(ctx, "已结单") == []                                     # 结单只关事件，不再发群
     # 结单后问题还在：现场新建事件，也就开新单
     again = alarm(client, tw_site, conn, ctx, store, now)
     assert order(conn, again)["tw_order_id"] == "W0002"
@@ -383,14 +387,30 @@ def test_voided_order_counts_as_misjudge_without_notice(client, conn, ctx, store
     assert cards(ctx, "已结单") == []
 
 
-def test_overdue_notice_sent_once(client, conn, ctx, store, tw_site, now):
+def test_group_gets_only_first_and_recovered_without_mentions(client, conn, ctx, store, tw_site, now):
     eid = alarm(client, tw_site, conn, ctx, store, now)
-    now.tick(minutes=121)
-    assert tw.check_overdue(conn) == 1                                # 不靠天问查询也会提醒
-    assert tw.check_overdue(conn) == 0
+    for seq in (2, 3, 4, 5, 6):
+        send(client, tw_site, eid, seq, "bump")
+    now.tick(minutes=121)                                              # 过了处理时限也不提醒
+    for _ in range(3):
+        run_all(conn, ctx, store, now)
+        now.tick(minutes=5)
+    send(client, tw_site, eid, 7, "close")
     run_all(conn, ctx, store, now)
-    card, = cards(ctx, "超时未处理")
-    assert "<at id=ou_director></at>" in str(card["card"]) and order(conn, eid)["overdue_notified"] == 1
+    group = [c for c in ctx.feishu.sent if c.get("chat") == "oc_groupA"]
+    assert [c["card"]["header"]["title"]["content"] for c in group] == ["AI 巡检发现问题", "现场已恢复，请到天问结单"]
+    assert "<at" not in str([c["card"] for c in group])
+
+
+def test_previously_queued_escalate_and_overdue_notices_are_dropped(client, conn, ctx, store, tw_site, now):
+    eid = alarm(client, tw_site, conn, ctx, store, now)
+    sent = len(ctx.feishu.sent)
+    tw.notify(conn, events.get(conn, eid), "escalate", "2")
+    tw.notify(conn, events.get(conn, eid), "overdue")
+    tw.notify(conn, events.get(conn, eid), "order_closed")
+    run_all(conn, ctx, store, now)
+    assert len(ctx.feishu.sent) == sent
+    assert db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_outbox WHERE kind='notify' AND state<>'done'") == 0
 
 
 def test_ai_recovery_does_not_close_order_but_reminds(client, conn, ctx, store, tw_site, now, with_query):
@@ -518,10 +538,11 @@ def test_ai_category_picks_tianwen_type(client, conn, ctx, store, tw_site, now):
 
 
 def test_order_scene_falls_back_to_order_category(client, conn, ctx, store, tw_site, now):
+    db.execute(conn, "UPDATE ai_inspection_point SET rule_code=%s, fs_status='有效' WHERE record_id='recP2'", (RULE,))
     eid = new_event(client, tw_site, point_record_id="recP2")          # 门岗类，没给类别
     put_image(client, tw_site, eid)
     run_all(conn, ctx, store, now)
-    assert ctx.tianwen.created[-1]["type_id"] == ORDER and ctx.tianwen.created[-1]["place_name"] == "东门岗"
+    assert ctx.tianwen.created[-1]["type_id"] == ORDER and ctx.tianwen.created[-1]["place_name"] == "AI巡检摄像头"
 
 
 def test_category_from_a_later_report_fills_a_blank(client, conn, ctx, store, tw_site, now):
@@ -608,7 +629,7 @@ def test_still_rejected_after_relogin_is_explicit(client_tw):
     client_tw._sess.answers = [Resp({"code": 401, "msg": "token失效"}), Resp({"code": 401, "msg": "token失效"})]
     with pytest.raises(tw.TianwenError) as e:
         client_tw.create_order(comm_id="C", type_id="T", place_name="P", content="x",
-                               reserve=dt.datetime(2026, 11, 13, 10), image_urls=[])
+                               reserve=dt.datetime(2026, 11, 13, 10), image_urls=["https://twhr.wy-jf.com/crm/common/download?fileName=/a.jpg&delete=false"])
     assert not isinstance(e.value, tw.TianwenUncertain)
 
 
@@ -626,3 +647,145 @@ def test_closed_event_cancels_its_pending_config_order(client, conn, ctx, store,
     tw.untrack_closed(conn)
     o = order(conn, eid)
     assert (o["state"], o["is_closed"]) == ("cancelled", 1)
+
+
+@pytest.mark.parametrize('change', [
+    "UPDATE ai_inspection_point SET rule_code='' WHERE record_id='recP1'",
+    "UPDATE ai_inspection_point SET is_deleted=1 WHERE record_id='recP1'",
+    "UPDATE ai_inspection_point SET name='' WHERE record_id='recP1'",
+    "UPDATE ai_inspection_point SET fs_status='无效' WHERE record_id='recP1'",
+    "UPDATE ai_inspection_point SET status='无效' WHERE record_id='recP1'",
+    "UPDATE ai_inspection_rule SET is_deleted=1 WHERE rule_code='20260624001'",
+    "UPDATE ai_inspection_rule SET fs_status='无效' WHERE rule_code='20260624001'",
+    "UPDATE ai_inspection_rule SET tw_enabled=0 WHERE rule_code='20260624001'",
+])
+@pytest.mark.parametrize('after_enqueue', [False, True])
+def test_uncertain_point_never_calls_tianwen(client, conn, ctx, store, tw_site, now, change, after_enqueue):
+    if not after_enqueue:
+        db.execute(conn, change)
+    eid = new_event(client, tw_site, point_name='1 栋垃圾房', rule_code=RULE)
+    put_image(client, tw_site, eid)
+    if after_enqueue:
+        db.execute(conn, change)
+    run_all(conn, ctx, store, now)
+    assert ctx.tianwen.created == []
+    assert order(conn, eid)['state'] == 'cancelled'
+    assert order(conn, eid)['attempts'] == 0
+    assert order(conn, eid)['is_closed'] == 1
+    assert any('不确定点位' in str(s) for s in ctx.feishu.sent)
+    assert len(cards(ctx, "AI 巡检发现问题")) == 1
+
+
+def test_uncertain_point_repair_only_allows_new_event(client, conn, ctx, store, tw_site, now):
+    db.execute(conn, "UPDATE ai_inspection_point SET rule_code='' WHERE record_id='recP1'")
+    eid = new_event(client, tw_site, rule_code=RULE)
+    put_image(client, tw_site, eid)
+    run_all(conn, ctx, store, now)
+    db.execute(conn, "UPDATE ai_inspection_point SET rule_code=%s WHERE record_id='recP1'", (RULE,))
+    send(client, tw_site, eid, 2, 'bump', count=2)
+    tw.requeue_pending_config(conn)
+    assert not tw.resend_manual(conn, eid)
+    run_all(conn, ctx, store, now)
+    assert ctx.tianwen.created == []
+    assert order(conn, eid)['state'] == 'cancelled'
+    fresh = alarm(client, tw_site, conn, ctx, store, now)
+    assert order(conn, fresh)['state'] == 'created'
+    assert len(ctx.tianwen.created) == 1
+
+
+def test_unknown_point_cannot_bypass_guard_with_reported_fields(client, conn, ctx, store, tw_site, now):
+    eid = new_event(client, tw_site, point_record_id='unknown', point_name='摄像头', rule_code=RULE)
+    run_all(conn, ctx, store, now)
+    assert ctx.tianwen.created == []
+    assert order(conn, eid)['state'] == 'cancelled'
+
+
+@pytest.mark.parametrize('scene,category,expected', [
+    ('环境类', '', '保洁'), ('环境类', '不确定', '保洁'),
+    ('秩序类', '', '秩序'), ('商场外围车占道', '', '秩序'), ('', '', '秩序'),
+    ('环境类', '绿化', '绿化'), ('环境类', '秩序', '秩序'),
+])
+def test_confirmed_category_fallback(scene, category, expected):
+    assert tw.category_of({'scene': scene, 'category': category}) == expected
+
+
+@pytest.mark.parametrize('age', [-1000, -4 * 86400000, None, 600000, 0, 1000])
+def test_cutover_time_prevents_late_old_events_from_ordering(client, conn, ctx, store, tw_site, now, age):
+    from app import runtime
+    site = db.one(conn, 'SELECT id FROM ai_inspection_site WHERE plot=%s', (PLOT_A,))
+    cutoff = clock.to_ms(clock.now())
+    runtime.kv_set(conn, 'tianwen:cutover:%s' % site['id'], str(cutoff))
+    fields = {} if age is None else {'at': cutoff + age}
+    eid = new_event(client, tw_site, **fields)
+    put_image(client, tw_site, eid)
+    run_all(conn, ctx, store, now)
+    expected = 'tianwen' if age in (0, 1000) else 'feishu'
+    assert event(conn, eid)['channel'] == expected
+    assert len(ctx.tianwen.created) == (1 if expected == 'tianwen' else 0)
+    send(client, tw_site, eid, 2, 'bump', at=clock.to_ms(clock.now()))
+    run_all(conn, ctx, store, now)
+    assert event(conn, eid)['channel'] == expected
+    assert len(ctx.tianwen.created) == (1 if expected == 'tianwen' else 0)
+
+
+@pytest.mark.parametrize('plot,sub,expected', [
+    ('观云海云漫岭', '观云海云漫岭', '观云海云漫岭'),
+    (' 观云海云漫岭 ', '观云海云漫岭', '观云海云漫岭'),
+    ('俊发城紫薇苑', 'N5A', '俊发城紫薇苑N5A'),
+    ('金俊广场', '', '金俊广场'),
+    ('', '金俊广场', '金俊广场'),
+])
+def test_site_name_in_order_and_all_notice_cards(plot, sub, expected):
+    from app import notify
+    ev = dict(event_id='demo', plot=plot, sub_plot=sub, point_name='摄像头A', point_key='P1',
+              category='保洁', scene='环境类', ai_reason='垃圾堆积', rule_name='环境卫生', rule_code=RULE,
+              first_alarm_at=dt.datetime(2026, 11, 17, 9), alarm_count=2)
+    assert expected + '·摄像头A·保洁：' in tw.content_for(ev)
+    for kind in notify.TITLES:
+        card = notify.build_card(kind, ev, None, extra='2')
+        assert card['elements'][0]['text']['content'].splitlines()[0] == '**地块**：' + expected
+
+
+@pytest.mark.parametrize("urls", [[], ["https://h/img/a.jpg"], ["https://twhr.wy-jf.com/crm/common/download?fileName=/a.jpg&delete=true"]])
+def test_create_rejects_missing_or_non_tianwen_images(client_tw, urls):
+    with pytest.raises(tw.TianwenError, match="禁止空附件"):
+        client_tw.create_order(comm_id="C", type_id="T", place_name="P", content="x",
+                               reserve=dt.datetime(2026, 11, 17), image_urls=urls)
+    assert client_tw._sess.calls == []
+
+
+def test_upload_image_uses_multipart_and_validates_response(client_tw):
+    url = "https://twhr.wy-jf.com/crm/common/download?fileName=/2026/11/17/a.jpg&delete=false"
+    s = client_tw._sess
+    s.answers = [Resp({"code": 200, "data": url})]
+    assert client_tw.upload_image(b"jpeg", "event.jpg") == url
+    assert s.calls[-1]["url"].endswith("/crm/common/upload/domain")
+    assert s.calls[-1]["files"] == {"file": ("event.jpg", b"jpeg", "image/jpeg")}
+    for bad in (None, {}, "https://other.example/a.jpg", ""):
+        s.answers = [Resp({"code": 200, "data": bad})]
+        with pytest.raises(tw.TianwenError):
+            client_tw.upload_image(b"jpeg", "event.jpg")
+
+
+def test_upload_timeout_never_sends_order_and_retries_safely(client, conn, ctx, store, tw_site, now, monkeypatch):
+    upload = ctx.tianwen.upload_image
+    def fail(*args):
+        raise tw.TianwenUncertain("upload timeout")
+    monkeypatch.setattr(ctx.tianwen, "upload_image", fail)
+    eid = alarm(client, tw_site, conn, ctx, store, now)
+    assert ctx.tianwen.created == []
+    assert order(conn, eid)["state"] == "pending" and order(conn, eid)["attempts"] == 0
+    monkeypatch.setattr(ctx.tianwen, "upload_image", upload)
+    run_all(conn, ctx, store, now)
+    assert order(conn, eid)["state"] == "created"
+    assert len(ctx.tianwen.created) == 1
+
+
+def test_uploaded_image_reused_after_explicit_create_rejection(client, conn, ctx, store, tw_site, now):
+    ctx.tianwen.next_error = tw.TianwenError(500, "分类不存在")
+    eid = alarm(client, tw_site, conn, ctx, store, now)
+    run_all(conn, ctx, store, now)
+    assert order(conn, eid)["state"] == "created"
+    assert len(ctx.tianwen.created) == 2
+    assert len(ctx.tianwen.uploaded) == 1
+    assert len(ctx.tianwen.orders) == 1
