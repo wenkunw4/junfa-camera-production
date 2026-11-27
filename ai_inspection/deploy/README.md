@@ -1,4 +1,7 @@
-# 部署文档：金柱 v2.4 多 base × 多进程
+# 部署文档：v2.4 多 base × 多进程（历史归档）
+
+> **⚠️ 历史文档提示**：本文档记录的是早期 v2.4 Linux 多进程方案。
+> 当前生产现场已统一采用 **Windows NSSM 服务 + 离线 EXE 安装器 + 巡检中台（v3.0.5）**，请以 [../README.md](../README.md)、[../docs/打包与发布.md](../docs/打包与发布.md) 和 [../../ai_inspection_server/README.md](../../ai_inspection_server/README.md) 为准。
 
 王大人 60+ 小区局域网不互通，每小区需独立部署。
 v2.4 架构：**5-10 个飞书 base × 60+ 进程**，每进程读 1 个 base（用 `inspection_unit` 过滤自己小区）。

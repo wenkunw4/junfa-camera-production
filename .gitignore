@@ -46,6 +46,8 @@ screenshots/
 bad_responses/
 *.log
 *.log.*
+# 在 macOS/Linux 上跑测试加载 Windows 默认 config.yaml 时会生成的本地目录
+ai_inspection/D:*
 
 # ── 编辑器 / 系统 ───────────────────────────────
 .DS_Store
@@ -73,6 +75,8 @@ ai_inspection/releases/
 # 本地飞书应用凭证（明文），不得入库
 feishu-cri.txt
 feishu-cri-*.txt
+**/monitor.env
+**/temporary_numbers.json
 
 # 含人员姓名、工号、手机号的沟通清单，不入库
 reports/项目总电话沟通清单_*.xlsx
@@ -84,6 +88,13 @@ reports/点位规则缺失场景确认清单_*.xlsx
 reference/
 # 汇报材料及其生成脚本、人员清单。早先已入库的几个文件仍在库里，新增的不再入库
 reports/
+# 临时导出明细、个人实验代码与模型权重
+outputs/
+# 根目录宣传/演示大图
+/AI视频巡检*.png
+# 个人本地 Agent Skills 配置
+.agents/
+.secure-skills/
 # 迁移和接入脚本每次执行留下的计划、结果目录（脚本本身入库）
 ai_inspection/tools/event_migration/*/
 # 误复制出来的重复目录

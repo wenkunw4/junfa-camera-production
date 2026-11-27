@@ -21,43 +21,58 @@
 
 ```
 app/
-  api.py            接口
-  sync.py           飞书配置同步
-  configpkg.py      按地块打配置包
-  events.py         事件库：新建 / 累加 / 恢复，按事件 ID + 序号去重
+  api.py            现场接口、运维接口、图片外链
+  auto_enroll.py    按版本发布表条件自动生成并回写中台接入码
+  cells.py          飞书单元格抹平与地块展示名（site_label）
+  clock.py          统一北京时间工具
+  config.py         配置加载（环境变量优先，其次 config.yaml）
+  configpkg.py      按地块打包下发配置
+  crypto.py         整行加密（Fernet）、令牌哈希、链接签名
+  db.py             MySQL 连接池与 SQL 封装
+  enroll.py         一次性接入码生成与换令牌
+  events.py         事件库：新建 / 累加 / 恢复，按事件 ID + 序号去重，天问切换时间保护
+  feishu.py         飞书客户端（读表一律走 search 接口）
   images.py         图片：本机目录、限额、保留期、清理、签名链接、画框
+  import_tracking.py 切入中台前导入飞书「AI跟踪中」记录
+  manage.py         运维命令行
+  migrate.py        建表与迁移执行器
+  notify.py         飞书卡片提醒与运维群告警
   outbox.py         待执行的外部动作（先落库再执行）
+  runtime.py        运行上下文与 ai_inspection_kv 读写
+  sync.py           飞书配置同步
   worker.py         后台任务循环和定时任务
-  notify.py         飞书卡片提醒
   channels/
     feishu_biz.py   飞书渠道：写业务表、读回判定结果、回写点位状态和心跳
-    tianwen.py      天问渠道：登录（自动识别验证码）、建单、查证、状态同步
-  feishu.py         飞书客户端（读表一律走 search 接口）
-  crypto.py         整行加密、令牌、链接签名
-  manage.py         运维命令行
-migrations/         建表脚本
-deploy/             systemd 服务文件、环境变量模板
-tests/              离线测试（SQLite + 假飞书 + 假天问）
+    tianwen.py      天问渠道：登录（自动识别验证码）、先传图再建单、查证、状态同步
+tools/
+  monitor_tianwen_feedback.py  天问工单误判反馈监控（读 StarRocks，发运维群卡片）
+  sync_roster_source.py        外部花名册同步到巡检花名册表
+  refresh_roster_people.py     按工号刷新巡检花名册人员字段
+migrations/         建表与升级脚本（001～005）
+deploy/             systemd 服务与定时器、env.example、monitor.env.example、run.sh
+tests/              离线测试（SQLite + 假飞书 + 假天问，含运维工具测试）
 ```
 
 ## 部署
 
-2026-11-11 已部署到 47.109.95.204，三个服务都在运行，外网 `https://chat.wy-jf.com:13121` 可以访问。
-2026-11-12 更新到 64d1a7d（导入命令、存图更新事件时间、看板取图接口）。
+已部署在 `47.109.95.204`（外网 `https://chat.wy-jf.com:13121`），运行 3 个常驻服务（`api` / `sync` / `worker`）和 2 个定时任务（`ai-inspection-tw-feedback.timer`、`ai-inspection-roster.timer`）。
 
 服务器上的目录（和看板 `/opt/ai-dashboard` 同样的摆法）：
 
 ```
 /opt/ai-inspection/
-  releases/<提交号>/   每次发布一个目录
+  releases/<提交号>/      每次发布一个目录
   src -> releases/<提交号>
-  .venv/               Python 3.11（/opt/uv-python 下那个）
-  env                  环境变量，权限 600
-  run.sh               运维命令入口
-/data/ai_inspection_images/   图片
+  .venv/                  Python 3.11（/opt/uv-python 下那个）
+  env                     中台主环境变量，权限 600（模板见 deploy/env.example）
+  run.sh                  运维命令入口
+  roster/                 每日花名册同步脚本（sync_roster_source.py、refresh_roster_people.py、可选 temporary_numbers.json）
+  feedback-monitor/       天问误判反馈监控脚本与 monitor.env（模板见 deploy/monitor.env.example）
+/data/ai_inspection_images/                  事件图片
+/var/lib/ai-inspection-tw-feedback/state.sqlite3  误判反馈监控状态库
 ```
 
-发新版本：
+发新版本（主服务）：
 
 ```bash
 # 本机
@@ -72,6 +87,17 @@ systemctl restart ai-inspection-sync ai-inspection-worker ai-inspection-api
 curl https://chat.wy-jf.com:13121/ai_inspection/v1/healthz
 ```
 
+如本次改动涉及 `tools/` 或 `deploy/*.service|*.timer`，需额外同步独立目录和 systemd 单元：
+
+```bash
+# 同步花名册脚本与误判反馈监控脚本（独立于 src 软链，主发版不会自动覆盖）
+cp /opt/ai-inspection/src/tools/sync_roster_source.py /opt/ai-inspection/src/tools/refresh_roster_people.py /opt/ai-inspection/roster/
+cp /opt/ai-inspection/src/tools/monitor_tianwen_feedback.py /opt/ai-inspection/feedback-monitor/
+# 如改动了 systemd 单元文件：
+cp /opt/ai-inspection/src/deploy/ai-inspection-*.service /opt/ai-inspection/src/deploy/ai-inspection-*.timer /etc/systemd/system/
+systemctl daemon-reload
+```
+
 部署时踩到的几处：
 
 - 线上没有 `config.yaml`，配置全部走 `env` 里的环境变量，发版时不用拷配置文件。
@@ -79,9 +105,9 @@ curl https://chat.wy-jf.com:13121/ai_inspection/v1/healthz
 - `env` 是给 systemd 读的格式：值不加引号，也不要用 shell 的 `source` 去读它（密码里有特殊字符会被 shell 改掉）。
   手动执行运维命令一律用 `/opt/ai-inspection/run.sh <命令>`，它按 systemd 的方式读 `env`。
 - `src` 是软链接，`cd src` 之后的 `..` 指向 `releases/`，不是 `/opt/ai-inspection`。命令里用绝对路径。
-- `env` 里 `AI_INSPECTION_OPS_CHAT_ID`（运维群）还是空的：中台自身的告警现在发不出去。
+- `AI_INSPECTION_OPS_CHAT_ID` 现已在生产 `env` 和 `monitor.env` 中配置，指向「AI视频巡检运维群」。
 - 天问渠道要在 `env` 里配 `AI_INSPECTION_TW_PASSWORD`（「AI视频巡检」账号的密码），不配就不建单。
-  旧的 `AI_INSPECTION_TW_TOKEN` 不再使用，可以删掉。
+  旧的 `AI_INSPECTION_TW_TOKEN` 不再使用，已从模板移除。
 
 证书：接口服务直接读 `/data/ai400/ai_workorder/ssl/wyjf/` 下现成的 `chat.wy-jf.com` 证书（到 2027-01-30）。
 手工换证书后要 `systemctl restart ai-inspection-api`。
@@ -272,8 +298,8 @@ cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观�
   - 不确定点位不建天问单：点位档案必须存在且未删除、归属与事件一致、飞书状态为有效且现场未报无效、摄像头名称非空、关联规则与事件一致，规则须有效并启用天问。事件进入时和实际发送前各检查一次。
     不满足时，本地工单跟踪行记为 cancelled（从未调用天问），通知运维；事件仍可继续跟踪和提醒。补齐后仅新事件建单，不补建该旧事件。
   - AI 类别缺失或不合法时，固定按环境场景→保洁、其余→秩序兜底；不因类别为空而拦截已确认点位。
-  - 渠道在事件创建时固定。切换地块渠道不改存量事件，不补建旧飞书事件；正式切换时写入 `tianwen:cutover:<site_id>`（毫秒时间戳）；切换前产生的迟到事件、缺少产生时间或时间超前超过 5 分钟的事件仍走飞书，不补建天问单。
-  - 天问附件使用首次报警图：有坐标画红框，无坐标为原图。先上传 `/common/upload/domain`，成功后把天问返回的下载地址写入工单。图片超过 300 秒未到会告警并继续等待，绝不先建无图单。上传失败每 60 秒重试，不消耗建单次数；成功地址按事件缓存，重试复用。
+  - 渠道在事件创建时固定。切换地块渠道不改存量事件，不补建旧飞书事件；通过 `run.sh set-site ... --channel tianwen` 或 `PATCH /admin/sites` 首次切到天问时会自动写入 `tianwen:cutover:<site_id>`（毫秒时间戳，重复设置不前移）；切换前产生的迟到事件、缺少产生时间或时间超前超过 5 分钟的事件仍走飞书，不补建天问单。
+  - 天问附件使用首次报警图：有坐标画红框，无坐标为原图。先上传 `/common/upload/domain`，成功后把天问返回的下载地址写入工单。图片超过 300 秒未到会告警并继续等待，绝不先建无图单。上传失败每 60 秒重试，不消耗建单次数；成功地址按事件缓存在 `ai_inspection_kv`（重试复用，建单成功或取消后自动清理，超时条目由每日 `purge_logs` 兜底清理）。
   - `incidentMethod` 传字符串 `"8"`（自查报事），不传 `incidentSource`，沿用天问默认来源；`file` 是天问图片下载地址的 JSON 数组字符串。客户端拒绝空图片或中台外链建单。
 - 什么时候重发：天问明确拒收（HTTP 4xx、报「不能为空」「不存在」、连不上）才按退避重发；
   超时、断连、5xx、其他业务报错都可能已经落单，算「结果不明」，转人工，运维群收到「建单结果不明，请先到天问查重」。
@@ -286,3 +312,18 @@ cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观�
   优先同名、否则取公区最多的（选用结果在 `reference/地块ID选用结果.xlsx`）。金俊广场不在表里，还没填。
   以后新出现的子地块是空的，建单会进「待配置」，用 `set-site --tw-comm` 补。
 - 规则上的 `tw_type_value`、地块上的 `tw_room_id`、`tw_cust_id` 是旧接口用的，新接口不再需要。
+
+## 花名册每日同步（`ai-inspection-roster.timer`）
+
+服务器每日 `00:00:00` 触发 `ai-inspection-roster.service`（运行用户 `nobody`，使用 `/opt/ai-inspection/env`）：
+
+1. 先执行 `sync_roster_source.py --apply`：将外部花名册源表同步到巡检主 base 的花名册表。
+2. 再执行 `refresh_roster_people.py --apply`：按工号查飞书通讯录，刷新各角色的飞书人员字段。
+
+若源表存在尚未修正的个别旧工号，可在服务器 `/opt/ai-inspection/roster/temporary_numbers.json` 放置本地临时映射（不入库，也可用 `ROSTER_OVERRIDES_FILE` 或 `--overrides` 指定路径），格式示例：
+
+```json
+[
+  {"name": "张三", "old_number": "10000001", "new_number": "10000002"}
+]
+```

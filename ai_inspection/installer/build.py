@@ -114,7 +114,7 @@ _BIZ_EXCLUDE_NAMES = {
     "ffprobe.exe",          # 83MB，代码里从未调用过
     "_secrets.py",
 }
-#: 历史副本（src/ 下并存的旧版本，见 代码框架介绍.html）
+#: 历史副本保护规则（src/ 中旧副本已清理，保留过滤防止后续误打包）
 _BIZ_EXCLUDE_PATTERNS = ("- 副本", "副本.py", ".0626.", " 0629", "inspector1.py",
                          "inspector2.py", "inspector3.py", "inspector4.py",
                          "feishu_api1.py", "feishu_business1.py")

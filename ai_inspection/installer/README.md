@@ -1,4 +1,7 @@
-# 摄像头智能巡检 v2.5.8 — Windows EXE 安装器
+# 摄像头智能巡检 — Windows EXE 安装器（v2.5.8 早期开发说明，历史归档）
+
+> **⚠️ 历史文档提示**：本文档记录的是 v2.5.8 初始版本（当时为 9 字段手动配置与 Python 3.12）。
+> v2.6 起已改为远端模型配置、Python 3.10.2 embeddable 与 GitHub Actions 自动打包，当前构建与装机流程请以 [../docs/打包与发布.md](../docs/打包与发布.md) 和 [.github/workflows/build-installer.yml](../../.github/workflows/build-installer.yml) 为准。
 
 > 角色: **金柱 (全栈开发)**
 > 日期: 2026-07-01
