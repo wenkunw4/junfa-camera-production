@@ -1,0 +1,178 @@
+"use strict";
+(() => {
+  const $ = id => document.getElementById(id);
+  const section = new URLSearchParams(location.search).get("section");
+  const dispatch = { feishu:"飞书", tianwen:"天问", none:"停用派单" };
+  const sections = {
+    sites: {
+      title:"地块派单渠道", description:"维护地块派单渠道、天问项目映射及飞书镜像。",
+      columns:{plot:"标准地块",sub_plot:"子地块",channel:"派单渠道",tw_owner_id:"天问项目 ID"},
+      fields:[
+        ["channel","派单渠道",Object.entries(dispatch)], ["mirror_feishu","同步写入飞书","checkbox"],
+        ["tw_owner_id","天问项目 ID","text"], ["tw_room_id","天问公区房屋 ID","text"],
+        ["tw_cust_id","天问公区客户 ID","text"]
+      ]
+    },
+    rules: {
+      title:"规则派单配置", description:"按巡检规则维护触发次数和处理时限。派单类别由 AI 事件分类决定。",
+      columns:{scene:"规则",rule_code:"规则编码",order_threshold:"触发次数",sla_minutes:"处理时限（分钟）"},
+      fields:[
+        ["tw_enabled","启用天问派单","checkbox"], ["order_threshold","触发次数","number"],
+        ["sla_minutes","处理时限（分钟）","number"]
+      ]
+    },
+    machines: {
+      title:"终端接入状态", description:"按终端查看所属地块、版本、最后心跳和接入状态。",
+      columns:{machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"版本",last_heartbeat_at:"最后心跳",is_enabled:"接入状态"}
+    },
+    alerts:{title:"终端告警参数", description:"设置离线和巡检停滞阈值。后台任务约每 30 秒读取一次。"},
+    sync:{title:"飞书同步参数", description:"设置中台检查和全量复查间隔，从下一轮同步开始生效。"},
+    orders:{title:"天问派单参数", description:"设置工单发送上限、重试和首图等待阈值。后台任务约每 30 秒读取一次。"}
+  };
+  const config = Object.hasOwn(sections,section) ? sections[section] : null;
+  if (!config) {
+    $("message").textContent = "请选择中台维护栏目。";
+    return;
+  }
+  const endpoint = "/api/manage/hub/" + (config.columns ? section : "settings/" + section);
+  let rows = [], previous = {}, selected;
+
+  async function api(url, method="GET", body) {
+    const headers = {"Content-Type":"application/json","X-Admin-Intent":"maintain-hub"};
+    const response = await fetch(url,{method,headers,body:JSON.stringify(body),cache:"no-store"});
+    const result = await response.json().catch(()=>({}));
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "请求失败，请检查登录状态和填写内容");
+    return result;
+  }
+  function control(name, label, type, value) {
+    const wrapper = document.createElement("label");
+    wrapper.textContent = label;
+    const input = document.createElement(Array.isArray(type) ? "select" : "input");
+    input.name = name;
+    if (Array.isArray(type)) {
+      for (const [key, caption] of type) input.add(new Option(caption,key));
+      if (!type.some(([key])=>key===value)) input.add(new Option(value,value));
+    } else input.type = type;
+    if (type === "checkbox") {
+      wrapper.classList.add("hub-toggle");
+      input.checked = Boolean(value);
+    }
+    else input.value = value ?? "";
+    if (type === "number") input.step = "1";
+    wrapper.append(input);
+    return wrapper;
+  }
+  function openEditor(row) {
+    selected = row;
+    $("editor-title").textContent = section==="sites" ? [row.plot,row.sub_plot].filter(Boolean).join(" / ") : (row.scene || row.rule_code);
+    $("edit-fields").replaceChildren(...config.fields.map(([key,label,type])=>control(key,label,type,row[key])));
+    $("save-message").textContent = "";
+    $("editor").showModal();
+  }
+  function display(key,value) {
+    if (key==="channel") return dispatch[value] || value || "—";
+    if (key==="is_enabled") return value ? "已启用" : "已停用";
+    if (key==="last_heartbeat_at") return value?.replace("T"," ") || "—";
+    return value ?? "—";
+  }
+  function renderRecords() {
+    const query = $("search").value.toLowerCase().trim();
+    const columns = Object.keys(config.columns);
+    const matches = rows.filter(row=>columns.some(k=>String(display(k,row[k])).toLowerCase().includes(query)));
+    $("rows").replaceChildren();
+    for (const row of matches) {
+      const tr = $("rows").insertRow();
+      for (const key of columns) tr.insertCell().textContent = display(key,row[key]);
+      if (config.fields) {
+        const button = document.createElement("button");
+        button.className = "secondary";
+        button.textContent = "编辑";
+        button.onclick = () => openEditor(row);
+        tr.insertCell().append(button);
+      }
+    }
+    $("message").textContent = matches.length ? "共 " + matches.length + " 条" : "没有匹配的记录";
+  }
+  async function loadRecords() {
+    rows = await api(endpoint);
+    $("records").hidden = false;
+    renderRecords();
+  }
+  async function loadParameters() {
+    const data = await api(endpoint);
+    previous = data.values;
+    $("parameter-fields").replaceChildren();
+    for (const field of data.fields) {
+      const wrapper = control(field.name,field.label,"number",previous[field.name]);
+      const input = wrapper.querySelector("input");
+      input.min = field.minimum;
+      input.max = field.maximum;
+      input.placeholder = String(field.default);
+      const hint = document.createElement("small");
+      hint.textContent = "留空沿用服务器配置 · 程序默认 " + field.default;
+      wrapper.append(hint);
+      $("parameter-fields").append(wrapper);
+    }
+    $("message").textContent = "";
+    $("parameters").hidden = false;
+  }
+  function submit(form, status, send) {
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector("button");
+      if (button.disabled) return;
+      button.disabled = true;
+      status.textContent = "正在保存…";
+      try { await send(); }
+      catch (error) { status.textContent = error.message; }
+      finally { button.disabled = false; }
+    };
+  }
+
+  $("title").textContent = document.title = config.title;
+  $("description").textContent = config.description;
+  $("close").onclick = () => { if (!$("edit").querySelector("button").disabled) $("editor").close(); };
+  $("editor").oncancel = event => { if ($("edit").querySelector("button").disabled) event.preventDefault(); };
+  $("search").oninput = renderRecords;
+  if (config.columns) {
+    for (const label of [...Object.values(config.columns), ...(config.fields ? ["操作"] : [])]) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      $("columns").append(th);
+    }
+    if (config.fields) submit($("edit"),$("save-message"),async () => {
+      const values = {};
+      for (const [key,,type] of config.fields) {
+        const input = $("edit").elements[key];
+        values[key] = type==="checkbox" ? input.checked : type==="number" ? input.valueAsNumber : input.value.trim();
+      }
+      const changed = config.fields.some(([key,,type]) => values[key] !== (type==="checkbox" ? Boolean(selected[key]) : selected[key]));
+      if (!changed) { $("save-message").textContent = "配置没有变更"; return; }
+      for (const [key,,type] of config.fields) {
+        if (values[key] === (type==="checkbox" ? Boolean(selected[key]) : selected[key])) delete values[key];
+      }
+      if (section==="sites" && "channel" in values && !confirm("确认变更这个地块的派单渠道？")) {
+        $("save-message").textContent = ""; return;
+      }
+      const path = section==="sites" ? endpoint : endpoint+"/"+encodeURIComponent(selected.rule_code);
+      if (section==="sites") Object.assign(values,{plot:selected.plot,sub_plot:selected.sub_plot});
+      const result = await api(path,"PATCH",values);
+      $("editor").close();
+      await loadRecords();
+      if (result.requeued) $("message").textContent = "配置已保存，重新排队 " + result.requeued + " 条待配置工单";
+      else $("message").textContent = "配置已保存";
+    });
+    loadRecords().catch(error=>{$("message").textContent = error.message;});
+  } else {
+    submit($("parameters"),$("message"),async () => {
+      const values = {};
+      for (const input of $("parameter-fields").querySelectorAll("input")) {
+        if (input.value !== "") values[input.name] = input.valueAsNumber;
+      }
+      await api(endpoint,"PUT",{values,previous});
+      await loadParameters();
+      $("message").textContent = "参数已保存";
+    });
+    loadParameters().catch(error=>{$("message").textContent = error.message;});
+  }
+})();

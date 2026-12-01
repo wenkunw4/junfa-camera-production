@@ -6,9 +6,11 @@ import re
 from collections import Counter
 from urllib.parse import urlsplit, unquote
 
-from . import cells, clock, db, point_runtime
+from pymysql import MySQLError
 
-LABELS = {"healthy": "在线", "offline": "离线", "incomplete": "信息缺失"}
+from . import cells, clock, db, digital_scope, point_runtime, runtime_settings
+
+LABELS = {"healthy": "在线", "offline": "离线", "incomplete": "信息缺失", "unlaunched": "未上线"}
 
 
 def value(fields, *names):
@@ -67,19 +69,49 @@ def safe_error(message, credentials):
     return text[:512]
 
 
+def dispatched_categories(conn, order_scope, args):
+    from .channels.tianwen import CATEGORIES, category_of
+
+    # Compatible with the old schema while the local dashboard queries production.
+    query = ("SELECT {category_column} e.category, e.scene, COUNT(*) AS count" + order_scope +
+             " AND o.channel='tianwen' AND TRIM(o.tw_order_id)<>''"
+             " GROUP BY {category_group}e.category,e.scene")
+    try:
+        rows = db.query(conn, query.format(
+            category_column="o.dispatch_category,", category_group="o.dispatch_category,"), args)
+    except MySQLError as exc:
+        if exc.args[0] != 1054:
+            raise
+        rows = db.query(conn, query.format(category_column="", category_group=""), args)
+    counts = dict.fromkeys(CATEGORIES, 0)
+    for row in rows:
+        category = row.get("dispatch_category")
+        counts[category if category in counts else category_of(row)] += int(row["count"])
+    return counts
+
+
 def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status="", q="", page=1, size=25, incomplete=False, include_stats=True):
     now = clock.now()
-    machines = db.query(conn, "SELECT machine_id, plot, sub_plot, cur_version, last_heartbeat_at "
-                             "FROM ai_inspection_machine WHERE is_enabled=1 AND revoked_at IS NULL")
+    digital_plots = digital_scope.plots(conn)
+    machines = db.query(conn, "SELECT machine_id, plot, sub_plot, cur_version, last_heartbeat_at, is_enabled, revoked_at "
+                             "FROM ai_inspection_machine")
+    registered_sites = db.query(conn, "SELECT plot,sub_plot FROM ai_inspection_site WHERE plot<>''")
+    machines = digital_scope.filter_plots(machines, digital_plots)
+    registered_sites = digital_scope.filter_plots(registered_sites, digital_plots)
+    reported_pairs = {(m["plot"],m["sub_plot"]) for m in machines if m["last_heartbeat_at"]}
     by_site = {}
+    offline_minutes = runtime_settings.offline_minutes(conn, ctx.cfg.api.heartbeat_offline_min)
     for m in machines:
+        if not m["is_enabled"] or m["revoked_at"]:
+            continue
         t = m["last_heartbeat_at"]
         by_site.setdefault((m["plot"], m["sub_plot"]), []).append({
             "id": m["machine_id"], "version": m["cur_version"], "heartbeat": stamp(t),
-            "online": bool(t and dt.timedelta(0) <= now - t <= dt.timedelta(minutes=ctx.cfg.api.heartbeat_offline_min))})
+            "online": bool(t and dt.timedelta(0) <= now - t <= dt.timedelta(minutes=offline_minutes))})
     points = db.query(conn, "SELECT record_id, plot, sub_plot, name, auto_no, scene, rule_code, "
                            "record_type, fields_enc, fs_status, status, err_log, last_ok_at, last_fail_at, synced_at "
                            "FROM ai_inspection_point WHERE is_deleted=0 ORDER BY (plot=''), plot, sub_plot, name, record_id")
+    points = digital_scope.filter_plots(points, digital_plots)
     runtime_rows, runtime_available = point_runtime.read_all(conn)
     samples = {r['record_id']:r for r in runtime_rows}
     dispatched = {r['point_record_id']:r for r in db.query(conn,
@@ -108,7 +140,8 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             missing.append('configured_status')
         p['missing'] = missing
         eligible = not missing
-        state = classify(p)
+        state = ('unlaunched' if digital_plots is not None and (p['plot'],p['sub_plot']) not in reported_pairs
+                 else classify(p))
         # 不返回原始字段、完整 RTSP 或错误原文（旧日志可能含明文密码）。
         all_rows.append({"id": p["record_id"], "name": p["name"], "code": p["auto_no"],
             "plot": p["plot"], "sub_plot": p["sub_plot"], "scene": p["scene"] or "未分类",
@@ -134,17 +167,19 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             and (sub_plot is None or r["sub_plot"] == sub_plot)
             and (not brand or r["brand"] == brand) and (not scene or r["scene"] == scene)
             and (not status or r["status"] == status)
-            and (not incomplete or bool(r["missing"]))
+            and (not incomplete or r["status"] == "incomplete")
             and (not needle or needle in " ".join(str(r[k]) for k in ("name", "code", "id", "ip", "plot", "sub_plot", "brand")).casefold())]
     scope_rows = [r for r in all_rows if (not plot or r['plot']==plot) and (sub_plot is None or r['sub_plot']==sub_plot)]
+    site_pairs = {(r["plot"], r["sub_plot"]) for r in registered_sites + all_rows if r["plot"]}
     selected, sites, misjudge_analysis, terminals = {}, [], {}, []
+    unlaunched_plots, order_sites = [], []
     if include_stats:
         counts = Counter(r["status"] for r in scope_rows)
         groups = {}
         for r in scope_rows:
             key = r["plot"]
             group = groups.setdefault(key, {"plot": key, "sub_plot": "", "total": 0,
-                "healthy": 0, "offline": 0, "incomplete": 0,
+                "healthy": 0, "offline": 0, "incomplete": 0, "unlaunched": 0,
                 "missing": 0, "machines": [], "sub_plots": []})
             ids = {m["id"] for m in group["machines"]}
             group["machines"].extend(m for m in r["machines"] if m["id"] not in ids)
@@ -161,36 +196,44 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             for m in hosts
         }
         terminals = sorted(distinct_hosts.values(), key=lambda m: (m["plot"], m["sub_plot"], m["id"]))
+        rollout_sites = {site_plot for site_plot, site_sub in site_pairs
+                         if (not plot or site_plot == plot) and (sub_plot is None or site_sub == sub_plot)}
+        reported_sites = {m["plot"] for m in machines if m["last_heartbeat_at"]
+                          and (sub_plot is None or m["sub_plot"] == sub_plot)}
+        unlaunched_plots = sorted(rollout_sites - reported_sites)
+        offline_count = sum(bool(m["heartbeat"]) and not m["online"] for m in terminals)
         selected = {k: counts.get(k, 0) for k in LABELS}
-        selected.update(total=len(scope_rows), sites=sum(bool(g["plot"]) for g in sites), incomplete=sum(bool(r["missing"]) for r in scope_rows),
-                        eligible=sum(r['eligible'] for r in scope_rows),
+        selected.update(total=len(scope_rows), sites=len(rollout_sites) if digital_plots is not None else sum(bool(g['plot']) for g in sites),
+                        eligible=counts['healthy']+counts['offline'],
                         runtime_reported=sum(bool(r['runtime_at']) for r in scope_rows),
-                        missing_plot=sum(not r["plot"] for r in scope_rows), machines=len(distinct_hosts), machines_online=sum(m["online"] for m in distinct_hosts.values()))
+                        missing_plot=sum(not r["plot"] for r in scope_rows), machines=len(distinct_hosts), machines_online=sum(m["online"] for m in distinct_hosts.values()),
+                        machines_offline=offline_count, unlaunched_plots=len(unlaunched_plots))
         conditions = ["o.state='created'", "o.sent_at IS NOT NULL"]
         args = []
+        if digital_plots is not None:
+            names = sorted(digital_plots)
+            conditions.append("e.plot IN (" + ",".join(["%s"] * len(names)) + ")" if names else "1=0")
+            args.extend(names)
         if plot:
             conditions.append('e.plot=%s')
             args.append(plot)
         if sub_plot is not None:
             conditions.append('e.sub_plot=%s')
             args.append(sub_plot)
-        orders = db.one(conn, "SELECT COUNT(*) AS dispatched_orders, "
-            "SUM(CASE WHEN o.handling_status=1 THEN 1 ELSE 0 END) AS completed_orders, "
-            "SUM(CASE WHEN COALESCE(o.handling_status,0)=0 THEN 1 ELSE 0 END) AS in_progress_orders, "
-            "SUM(CASE WHEN o.handling_status IN (1,2) THEN 1 ELSE 0 END) AS feedback_orders, "
-            "SUM(CASE WHEN o.handling_status=2 THEN 1 ELSE 0 END) AS ai_misjudged "
-            "FROM ai_inspection_order o JOIN ai_inspection_event e ON e.event_id=o.event_id "
-            "WHERE " + ' AND '.join(conditions), tuple(args))
-        selected['dispatched_orders'] = orders['dispatched_orders'] or 0
-        selected['completed_orders'] = int(orders['completed_orders'] or 0)
-        selected['in_progress_orders'] = int(orders['in_progress_orders'] or 0)
-        selected['ai_misjudged'] = orders['ai_misjudged'] or 0
-        selected['feedback_available'] = bool(orders['feedback_orders'])
-        selected['ai_misjudge_rate'] = selected['ai_misjudged']/selected['dispatched_orders'] if selected['dispatched_orders'] and selected['feedback_available'] else None
         order_scope = (
             " FROM ai_inspection_order o JOIN ai_inspection_event e ON e.event_id=o.event_id WHERE "
             + ' AND '.join(conditions)
         )
+        order_sites = db.query(conn, "SELECT e.plot, COUNT(*) AS dispatched_orders, "
+            "SUM(CASE WHEN o.handling_status=1 THEN 1 ELSE 0 END) AS completed_orders, "
+            "SUM(CASE WHEN COALESCE(o.handling_status,0)=0 THEN 1 ELSE 0 END) AS in_progress_orders, "
+            "SUM(CASE WHEN o.handling_status=2 THEN 1 ELSE 0 END) AS ai_misjudged"
+            + order_scope + " GROUP BY e.plot", tuple(args))
+        for name in ("dispatched_orders", "completed_orders", "in_progress_orders", "ai_misjudged"):
+            selected[name] = sum(int(row[name] or 0) for row in order_sites)
+        selected['feedback_available'] = bool(selected["completed_orders"] or selected["ai_misjudged"])
+        selected['ai_misjudge_rate'] = selected['ai_misjudged']/selected['dispatched_orders'] if selected['dispatched_orders'] and selected['feedback_available'] else None
+        selected["dispatched_by_category"] = dispatched_categories(conn, order_scope, tuple(args))
         counts_sql = ("COUNT(*) AS dispatched, "
                       "SUM(CASE WHEN o.handling_status=2 THEN 1 ELSE 0 END) AS misjudged")
         ranking = " HAVING SUM(CASE WHEN o.handling_status=2 THEN 1 ELSE 0 END)>0"
@@ -244,15 +287,16 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
     return {"generated_at": stamp(now), "runtime_available": runtime_available, "summary": selected, "sync": sync_info, "misjudge_analysis": misjudge_analysis,
             "brands": [{"name": name, "count": count} for name, count in (Counter(r["brand"] for r in scope_rows).most_common() if include_stats else [])],
             "scenes": [{"name": name, "count": count} for name, count in (Counter(r["scene"] for r in scope_rows).most_common() if include_stats else [])],
-            "sites": sites, "terminals": terminals, "rows": rows[(page - 1) * size:page * size], "total": len(rows), "page": page, "size": size,
-            "options": {"plots": sorted({r["plot"] for r in all_rows if r["plot"]}),
-                        "sub_plots": sorted({r["sub_plot"] for r in all_rows if not plot or r["plot"] == plot}),
+            "sites": sites, "order_sites": order_sites, "terminals": terminals, "unlaunched_plots": unlaunched_plots, "rows": rows[(page - 1) * size:page * size], "total": len(rows), "page": page, "size": size,
+            "options": {"plots": sorted({site_plot for site_plot,_ in site_pairs}),
+                        "sub_plots": sorted({site_sub for site_plot,site_sub in site_pairs if not plot or site_plot == plot}),
                         "brands": sorted({r["brand"] for r in all_rows}), "scenes": sorted({r["scene"] for r in all_rows})}}
 
 
 def credentials(conn, ctx, record_id):
-    row = db.one(conn, "SELECT fields_enc FROM ai_inspection_point WHERE record_id=%s AND is_deleted=0", (record_id,))
-    if row is None:
+    row = db.one(conn, "SELECT plot,fields_enc FROM ai_inspection_point WHERE record_id=%s AND is_deleted=0", (record_id,))
+    allowed = digital_scope.plots(conn)
+    if row is None or (allowed is not None and row["plot"] not in allowed):
         return None
     c = connection(ctx.vault.open(row["fields_enc"]))
     return {"username": c["username"], "password": c["password"]}

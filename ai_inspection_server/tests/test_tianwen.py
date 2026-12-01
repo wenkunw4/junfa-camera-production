@@ -222,6 +222,7 @@ def test_first_alarm_creates_one_order_with_expected_fields(client, conn, ctx, s
     eid = alarm(client, tw_site, conn, ctx, store, now)
     o = order(conn, eid)
     assert (o["state"], o["tw_order_id"], o["attempts"]) == ("created", "W0001", 1)
+    assert o["dispatch_category"] == tw.category_of(db.one(conn, "SELECT category,scene FROM ai_inspection_event WHERE event_id=%s", (eid,)))
     sent, = ctx.tianwen.created
     # 现场没给类别：点位是环境类，按保洁建；公区名称统一，摄像头名称保留在报事内容
     assert (sent["comm_id"], sent["type_id"], sent["place_name"]) == ("OWNER-1", CLEAN, "AI巡检摄像头")

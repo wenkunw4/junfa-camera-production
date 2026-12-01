@@ -27,6 +27,54 @@
     $('point-message').textContent=text;
     $('point-message').hidden=!text;
   }
+  let credentialPage = null, originalPassword = '';
+  function loadPasswords(rows) {
+    const recordIds = rows.filter(row=>data.writable && row.has_password).map(row=>row.record_id);
+    if (!recordIds.length) { credentialPage=null; return; }
+    const key = JSON.stringify([data.plot,recordIds]);
+    if (credentialPage?.key !== key) {
+      const request = api('/page-passwords',{
+        method:'POST',body:JSON.stringify({plot:data.plot,record_ids:recordIds}),
+      });
+      credentialPage = {key,request};
+    }
+    const current = credentialPage;
+    current.request.then(({passwords})=>{
+      if (credentialPage!==current) return;
+      for (const cell of document.querySelectorAll('[data-point-password]')) {
+        const value = passwords[cell.dataset.pointPassword];
+        cell.textContent = '密码：' + (value || '暂不可读取');
+      }
+    }).catch(()=>{
+      if (credentialPage!==current) return;
+      credentialPage=null;
+      for (const cell of document.querySelectorAll('[data-point-password]')) cell.textContent='密码：读取失败';
+    });
+  }
+  const tabs = ['basic','more'];
+  function selectTab(active) {
+    for (const tab of tabs) {
+      const button = $('point-tab-'+tab);
+      button.setAttribute('aria-selected',String(tab===active));
+      button.tabIndex = tab===active ? 0 : -1;
+      $('point-'+tab).hidden = tab!==active;
+    }
+  }
+  for (const tab of tabs) {
+    const button = $('point-tab-'+tab);
+    button.onclick = () => selectTab(tab);
+    button.onkeydown = event => {
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      event.preventDefault();
+      const target = event.key==='Home' ? 'basic' : event.key==='End' ? 'more' : tabs.find(item=>item!==tab);
+      selectTab(target);
+      $('point-tab-'+target).focus();
+    };
+  }
+  form.addEventListener('invalid', event => {
+    const panel = event.target.closest('[role="tabpanel"]');
+    if (panel?.hidden) selectTab(panel.id.replace('point-',''));
+  }, true);
   function render() {
     const sub = $('point-sub').value;
     const state = $('point-state').value;
@@ -35,9 +83,11 @@
     const inScope = data.rows.filter(row => !sub || row.sub_plot===sub);
     const rows = inScope.filter(row => (!state || row.display_status===state) &&
       [row.name,row.auto_no,row.ip,row.rule_code,rules.get(row.rule_code)].some(value => String(value || '').toLowerCase().includes(query)));
-    $('point-metrics').innerHTML = ['全部点位','在线','离线','信息缺失'].map((label,i) => {
-      const total = i ? inScope.filter(row=>row.display_status===label).length : inScope.length;
-      return `<article class="metric ${i===1?'highlight':i===2?'alert':''}"><div class="metric-top">${label}</div><strong>${total}</strong></article>`;
+    $('point-metrics').innerHTML = ['全部点位','在线','离线','未上线','信息缺失'].map((label,i) => {
+      const value = i ? label : '';
+      const total = i ? inScope.filter(row=>row.display_status===value).length : inScope.length;
+      const tone = i===1 ? 'highlight' : i===2 ? 'alert' : '';
+      return `<button type="button" class="metric point-status-card ${tone}" data-point-status="${value}" aria-pressed="${state===value}" aria-controls="point-rows"><span class="metric-top">${label}</span><strong>${total}</strong></button>`;
     }).join('');
     const pages = Math.max(1,Math.ceil(rows.length/pageSize));
     page = Math.min(pages,page);
@@ -56,12 +106,15 @@
     };
     $('point-rows').innerHTML = visible.map(row => {
       const heartbeat = [row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1);
-      const tone = {'在线':'healthy','离线':'offline','信息缺失':'incomplete'}[row.display_status];
-      return `<tr><td><input type="checkbox" aria-label="选择点位" data-select="${escape(row.record_id)}" ${selected.has(row.record_id)?"checked":""} ${data.writable?"":"disabled"}></td><td><strong>${escape(row.name || '未命名')}</strong><small>${escape(row.auto_no || row.record_id)}</small></td><td>${escape(row.sub_plot || '未登记')}</td><td>${escape(row.brand || '未登记')}<small>${escape(row.ip || '未登记')}</small></td><td>${escape(row.scene || '未登记')}</td><td>${escape(rules.get(row.rule_code) || row.rule_code || '未登记')}</td><td><span class="badge ${tone}">${escape(row.display_status)}</span><small>${escape(heartbeat?.replace('T',' ') || '无')}</small></td><td><button class="detail-link" data-point="${escape(row.record_id)}">${data.writable?'编辑':'查看'}</button></td></tr>`;
+      const tone = {'在线':'healthy','离线':'offline','信息缺失':'incomplete','未上线':'unlaunched'}[row.display_status];
+      return `<tr><td><input type="checkbox" aria-label="选择点位" data-select="${escape(row.record_id)}" ${selected.has(row.record_id)?"checked":""} ${data.writable?"":"disabled"}></td><td><strong>${escape(row.name || '未命名')}</strong><small>${escape(row.auto_no || row.record_id)}</small></td><td>${escape(row.sub_plot || '未登记')}</td><td class="point-connection">${escape(row.brand || '未登记')}<small>IP：${escape(row.ip || '未登记')}</small><small>账号：${escape(row.username || '未登记')}</small>${data.writable && row.has_password ? `<small data-point-password="${escape(row.record_id)}">密码：读取中…</small>` : `<small>密码：${row.has_password?'已设置':'未登记'}</small>`}</td><td>${escape(row.scene || '未登记')}</td><td>${escape(rules.get(row.rule_code) || row.rule_code || '未登记')}</td><td><span class="badge ${tone}">${escape(row.display_status)}</span><small>${escape(heartbeat?.replace('T',' ') || '无')}</small></td><td><button class="detail-link" data-point="${escape(row.record_id)}">${data.writable?'编辑':'查看'}</button></td></tr>`;
     }).join('') || '<tr><td colspan="8">没有符合条件的点位</td></tr>';
+    loadPasswords(visible);
   }
   async function load(plot='') {
     const id = ++requestId;
+    credentialPage = null;
+    $('point-rows').replaceChildren();
     $('point-content').hidden=true;
     message('正在读取点位…');
     try {
@@ -91,36 +144,55 @@
       }
     }
   }
-  function open(row) {
+  async function open(row) {
     editing=row;
+    originalPassword='';
     form.reset();
+    selectTab('basic');
     $('editor-title').textContent=row ? (data.writable?'编辑点位':'点位详情') : '新增点位';
     $('point-error').textContent='';
     $('point-delete').hidden=!row || !data.writable;
     const submit = form.querySelector('[type=submit]');
     submit.disabled=!data.writable;
     submit.textContent=data.writable?'保存点位':'只读预览，无法保存';
-    for(const input of form.querySelectorAll('input,select')) input.disabled=!data.writable && !!row;
-    options(form.elements.sub_plot, data.sites.filter(site=>site.sub_plot).map(site=>[site.sub_plot,site.sub_plot]),'请选择子地块');
+    for(const input of form.querySelectorAll('input,select,textarea')) input.disabled=!data.writable && !!row;
+    const subPlots = data.sites.map(site=>site.sub_plot).filter(Boolean);
+    options(form.elements.sub_plot, subPlots.map(sub=>[sub,sub]),'请选择子地块');
     options(form.elements.rule_code, data.rules.map(rule=>[rule.rule_code,`${rule.name || rule.rule_code} · ${rule.rule_code}`]),'请选择 AI 规则');
     for (const key of ['name','scene','brand','sub_plot','rule_code']) form.elements[key].value=row?.[key] || '';
     updateScene();
-    if (!row) form.elements.sub_plot.value=$('point-sub').value;
-    form.elements.work_start.value=row?.work_start || '';
-    form.elements.work_duration.value=row?.work_duration || '';
+    if (!row) form.elements.sub_plot.value=subPlots.length===1 ? subPlots[0] : $('point-sub').value;
+    form.elements.work_start.value=row ? (row.work_start || '') : '09:00';
+    form.elements.work_duration.value=row ? (row.work_duration || '') : '9';
+    form.elements.detect_region.value=row?.detect_region || '';
     form.elements.host.value=row?.ip || '';
     form.elements.username.value=row?.username || '';
     form.elements.password.required=!row?.has_password;
-    form.elements.channel.value=row?.channel || '';
+    form.elements.channel.value=row ? (row.channel || '') : '1';
     form.elements.channel.required=!row?.has_stream;
     options($('point-brands'),(data.templates || []).map(template=>[template.brand,template.brand]));
-    form.elements.password.type='password';
-    form.elements.password.value='';
-    $('point-reveal').hidden=!row?.has_password;
-    $('point-reveal').textContent='查看密码';
+    const password = form.elements.password;
+    password.value = '';
+    const hint = $('point-stream-hint');
+    hint.textContent = row?.has_password ? (data.writable ? '正在读取密码…' : '已设置密码') : '';
     updateStreamPreview();
-    $('point-stream-hint').textContent=row?.has_password?'已设置密码。留空保留，只在需要修改时输入。':'请输入摄像头密码。';
     dialog.showModal();
+    if (row?.has_password && data.writable) {
+      try {
+        const pending = credentialPage?.request;
+        const result = pending && (await pending).passwords[row.record_id];
+        if (!dialog.open || editing!==row) return;
+        const value = result ?? (await api('/page-passwords',{
+          method:'POST',body:JSON.stringify({plot:data.plot,record_ids:[row.record_id]}),
+        })).passwords[row.record_id];
+        if (!dialog.open || editing!==row) return;
+        originalPassword = value ?? '';
+        if (!password.value) password.value = originalPassword;
+        hint.textContent = value ? '可直接修改摄像头密码。' : '暂不可读取密码。留空保留原值。';
+      } catch (error) {
+        if (dialog.open && editing===row) hint.textContent = '认证信息暂不可读取。留空保留原值。';
+      }
+    }
   }
   function updateScene() {
     const rule = data.rules.find(r=>r.rule_code===form.elements.rule_code.value);
@@ -135,28 +207,6 @@
       ? `rtsp://${form.elements.username.value || '账号'}:••••••@${host}:554${template.path_prefix}${channel}${template.stream_suffix}` : '';
   }
   for (const key of ['brand','host','channel','username']) form.elements[key].addEventListener('input',updateStreamPreview);
-  $('point-reveal').onclick=async()=>{
-    const row=editing;
-    const password=form.elements.password;
-    if(password.type==='text') {
-      password.type='password';
-      $('point-reveal').textContent='查看密码';
-      return;
-    }
-    try {
-      const response=await fetch('/api/point-maintenance/'+encodeURIComponent(row.record_id)+'/connection-password',{
-        method:'POST',cache:'no-store',headers:{'X-Admin-Intent':'reveal-point-password'},
-      });
-      const result=await response.json();
-      if(!response.ok) throw new Error(result.detail || '暂时无法查看密码');
-      if(!dialog.open || editing!==row) return;
-      if (!password.value) password.value=result.password;
-      password.type='text';
-      $('point-reveal').textContent='隐藏密码';
-    } catch(err) {
-      $('point-error').textContent=err.message;
-    }
-  };
   async function mutate(path, method, body) {
     if (busy) return;
     busy=true;
@@ -178,9 +228,10 @@
     event.preventDefault();
     if (!data.writable) return;
     const body = Object.fromEntries(new FormData(form));
-    for (const key of ['work_start','work_duration']) {
+    for (const key of ['work_start','work_duration','detect_region']) {
       if (body[key] === (editing?.[key] || '')) delete body[key];
     }
+    if (editing && body.password===originalPassword) delete body.password;
     body.plot=data.plot;
     body.version=editing?.content_hash || '';
     mutate(editing ? '/'+encodeURIComponent(editing.record_id) : '', editing ? 'PUT' : 'POST', JSON.stringify(body));
@@ -192,7 +243,7 @@
   };
   $('point-close').onclick=()=>{if (!busy) dialog.close();};
   dialog.addEventListener('cancel', event => {if (busy) event.preventDefault();});
-  dialog.addEventListener('close',()=>{form.reset(); form.elements.password.type='password'; editing=null;});
+  dialog.addEventListener('close',()=>{form.reset(); originalPassword=''; editing=null;});
   $('point-add').onclick=()=>open(null);
   $('point-rows').addEventListener('click',event=>{
     const id=event.target.closest('[data-point]')?.dataset.point;
@@ -234,6 +285,14 @@
     } catch(err) { $('batch-message').textContent=err.message; }
     finally { busy=false; }
   };
+  $('point-metrics').addEventListener('click', event => {
+    const card = event.target.closest('[data-point-status]');
+    if (!card) return;
+    const status = card.dataset.pointStatus;
+    $('point-state').value = status;
+    $('point-state').dispatchEvent(new Event('input'));
+    $('point-metrics').querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+  });
   $('point-plot').onchange=event=>load(event.target.value);
   for(const id of ['point-sub','point-state','point-search']) $(id).oninput=()=>{page=1;selected.clear();render();};
   $('point-prev').onclick=()=>{page--;render();};

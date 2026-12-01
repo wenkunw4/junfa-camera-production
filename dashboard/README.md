@@ -216,3 +216,9 @@ node --check dashboard/web/app.js
 看板部署目录只含 dashboard 时，将同版本中台发布目录以 ai_inspection_server 名称链接到看板发布目录，使管理接口导入同版本的加密、配置和点位模块。看板服务的环境文件配置 AI_INSPECTION_DATA_KEY 为中台现用的数据密钥，并配置 DASH_HUB_BASE（含 /ai_inspection/v1）和 DASH_HUB_ADMIN_TOKEN。点位维护可通过 DASH_POINT_MAINTENANCE=1 单独启用，飞书同步配置仍由中台的 AI_INSPECTION_CONFIG_SOURCE 控制。飞书同期维护时，同步可能覆盖后台修改。
 
 切换发布链接并重启后，核对 /api/health、/manage/、管理员登录和飞书授权。需要回滚时，将发布链接恢复到上一个版本再重启服务，保留新增数据库表及已写入的数据。
+
+### 中台维护及数字摄像头项目范围
+
+「中台维护」向后台管理员提供地块派单渠道、规则派单启停/次数/时限、同步与告警参数、天问限额和终端接入状态。看板的 Python 环境需安装本目录 requirements.txt 中的 cryptography。
+
+运行总览按标准地块和子地块呈现工单质量与设备状态，点击状态标签可查看各标准地块明细。项目范围读取 ai_inspection_kv 的 digital-camera-plots，后台手工新增标准地块会自动加入。摄像头随地块首个终端心跳从未上线进入常规状态统计。点位维护账号只能读取授权地块当前页的摄像头密码。

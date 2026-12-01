@@ -177,6 +177,98 @@ def test_order_metrics_use_remote_misjudgment_and_site_scope(client,machine,conn
     assert summary['dispatched_orders']==3
     assert summary['ai_misjudged']==1
     assert summary['ai_misjudge_rate']==1/3
+    assert sum(row["ai_misjudged"] for row in result["order_sites"]) == 1
     summary=client.get(API,headers=ADMIN,params={'plot':'不存在的地块'}).json()['summary']
     assert summary['dispatched_orders']==0 and summary['ai_misjudged']==0
     assert summary['ai_misjudge_rate'] is None
+
+
+
+def test_confirmed_tianwen_categories_reference_the_dispatch(client, machine, conn):
+    from app import clock, db
+    from test_events_feishu import new_event
+
+    records = [
+        ("created", "t1", "tianwen", "秩序", "绿化", "", "甲"),
+        ("created", "t2", "tianwen", "", "保洁", "", "甲"),
+        ("created", "t3", "tianwen", "", "", "环境类", "乙"),
+        ("created", "t4", "tianwen", "", "绿化", "", "甲"),
+        ("failed", "t5", "tianwen", "绿化", "绿化", "", "甲"),
+        ("created", "", "tianwen", "绿化", "绿化", "", "甲"),
+        ("created", "f1", "feishu", "", "绿化", "", "甲"),
+    ]
+    for state, receipt, channel, dispatched, category, scene, sub_plot in records:
+        eid = new_event(client, machine)
+        db.update(conn, "ai_inspection_event", dict(category=category, scene=scene, plot="测试地块", sub_plot=sub_plot),
+                  "event_id=%s", (eid,))
+        now = clock.now()
+        db.insert(conn, "ai_inspection_order", dict(
+            event_id=eid, state=state, tw_order_id=receipt, channel=channel,
+            dispatch_category=dispatched, sent_at=now, created_at=now, updated_at=now))
+
+    params = {"plot":"测试地块","q":"不影响统计的搜索"}
+    data = client.get(API, headers=ADMIN, params=params).json()
+    assert data["summary"]["dispatched_by_category"] == {"秩序":1, "保洁":2, "绿化":1}
+    assert data["order_sites"] == [{
+        "plot":"测试地块", "dispatched_orders":6, "completed_orders":0, "in_progress_orders":6, "ai_misjudged":0,
+    }]
+    data = client.get(API, headers=ADMIN, params={**params, "sub_plot":"甲"}).json()
+    assert data["summary"]["dispatched_by_category"] == {"秩序":1, "保洁":1, "绿化":1}
+    assert data["order_sites"][0]["in_progress_orders"] == data["summary"]["in_progress_orders"] == 5
+
+
+
+def test_terminal_rollout_separates_never_reported_sites_from_offline_terminals(client, conn):
+    from app import clock, db
+
+    now = clock.now()
+    for plot, sub in (("万宏国际", "A"), ("已上线地块", "A"), ("已上线地块", "B"), ("已撤销地块", "A")):
+        db.insert(conn, "ai_inspection_site", dict(plot=plot, sub_plot=sub, created_at=now, updated_at=now))
+    for machine, plot, heartbeat, revoked in (
+        ("online-1", "已上线地块", now, None),
+        ("offline-1", "已上线地块", now - dt.timedelta(days=1), None),
+        ("pending-1", "万宏国际", None, None),
+        ("revoked-1", "已撤销地块", now - dt.timedelta(days=1), now),
+    ):
+        db.insert(conn, "ai_inspection_machine", dict(
+            machine_id=machine, plot=plot, sub_plot="A", token_hash=machine, created_at=now,
+            last_heartbeat_at=heartbeat, revoked_at=revoked))
+
+    result = client.get(API, headers=ADMIN).json()
+    assert result["summary"]["machines_online"] == 1
+    assert result["summary"]["machines_offline"] == 1
+    assert "万宏国际" in result["unlaunched_plots"]
+    assert "已撤销地块" not in result["unlaunched_plots"]
+    assert "已上线地块" not in result["unlaunched_plots"]
+    assert "万宏国际" in result["options"]["plots"]
+
+    scoped = client.get(API, headers=ADMIN, params={"plot":"万宏国际"}).json()
+    assert scoped["summary"]["unlaunched_plots"] == 1
+    assert scoped["summary"]["machines_online"] == scoped["summary"]["machines_offline"] == 0
+    assert scoped["unlaunched_plots"] == ["万宏国际"]
+
+    scoped = client.get(API, headers=ADMIN, params={"plot":"已上线地块","sub_plot":"B"}).json()
+    assert scoped["unlaunched_plots"] == ["已上线地块"]
+
+
+
+def test_digital_scope_limits_sites_and_marks_all_unlaunched_cameras(client, conn, synced):
+    import json
+    from app import clock, db, digital_scope, runtime
+
+    point = db.one(conn, "SELECT plot,sub_plot FROM ai_inspection_point WHERE record_id=%s", ("recP1",))
+    plot, sub = point["plot"], point["sub_plot"]
+    runtime.kv_set(conn, digital_scope.KEY, json.dumps([plot]))
+    result = client.get(API, headers=ADMIN).json()
+    assert result["options"]["plots"] == [plot]
+    assert result["total"] == result["summary"]["unlaunched"] > 0
+    assert result["summary"]["healthy"] == result["summary"]["offline"] == result["summary"]["incomplete"] == 0
+    assert all(row["plot"] == plot and row["status"] == "unlaunched" for row in result["rows"])
+    assert client.get(API, headers=ADMIN, params={"status": "incomplete"}).json()["total"] == 0
+
+    now = clock.now()
+    db.insert(conn, "ai_inspection_machine", dict(
+        machine_id="deployed", plot=plot, sub_plot=sub, token_hash="test-token-hash",
+        created_at=now, last_heartbeat_at=now))
+    result = client.get(API, headers=ADMIN, params={"plot":plot,"sub_plot":sub}).json()
+    assert result["summary"]["unlaunched"] == 0

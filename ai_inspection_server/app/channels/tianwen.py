@@ -523,7 +523,7 @@ def create(conn, ctx: Ctx, store, job: dict) -> None:
                          f"天问图片上传失败，建单暂停并重试：{event_tag(ev['event_id'])}，{type(e).__name__}")
         raise Wait("图片上传失败，尚未建单：" + type(e).__name__, 60)
     _set(conn, order, state="sending", attempts=order["attempts"] + 1, sent_at=clock.now(),
-         tw_owner_id=site["tw_owner_id"], due_at=due)
+         tw_owner_id=site["tw_owner_id"], due_at=due, dispatch_category=category)
     try:
         order_id = ctx.tianwen.create_order(
             comm_id=site["tw_owner_id"], type_id=type_id, place_name=place_of(ev),

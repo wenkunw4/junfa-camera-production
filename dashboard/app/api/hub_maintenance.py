@@ -1,0 +1,132 @@
+"""Management UI for hub settings backed by the existing hub tables."""
+import json
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field, StrictInt
+
+from .. import db
+from .management import CurrentUser, log, require_management_admin
+
+router = APIRouter(prefix="/api/manage/hub", dependencies=[Depends(require_management_admin)])
+
+
+class ParameterUpdate(BaseModel):
+    values: dict[str, StrictInt] = Field(max_length=10)
+    previous: dict[str, StrictInt] = Field(max_length=10)
+
+
+class SiteDispatch(BaseModel):
+    plot: str = Field(min_length=1, max_length=64)
+    sub_plot: str = Field(max_length=64)
+    channel: str | None = Field(default=None, max_length=16)
+    mirror_feishu: bool | None = None
+    tw_owner_id: str | None = Field(default=None, max_length=64)
+    tw_room_id: str | None = Field(default=None, max_length=64)
+    tw_cust_id: str | None = Field(default=None, max_length=64)
+
+
+class RuleDispatch(BaseModel):
+    tw_enabled: bool | None = None
+    order_threshold: int | None = Field(default=None, ge=1, le=10000)
+    sla_minutes: int | None = Field(default=None, ge=1, le=10080)
+
+
+def require_write(request):
+    if (getattr(request.app.state, "point_preview", False)
+            or request.headers.get("X-Admin-Intent") != "maintain-hub"
+            or request.headers.get("Sec-Fetch-Site") == "cross-site"):
+        raise HTTPException(403, "请从中台维护页面提交")
+
+
+@router.get("/settings/{group}")
+def get_settings(group: str, request: Request):
+    from ai_inspection_server.app import config, runtime_settings as settings
+    if group not in settings.SETTINGS:
+        raise HTTPException(404, "配置栏目不存在")
+    defaults = settings.baseline(config.Config(), group)
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        try:
+            values = settings.read(conn, group)
+        except ValueError:
+            raise HTTPException(503, "已保存的中台参数格式异常") from None
+    fields = [
+        dict(name=name, label=label, minimum=lower, maximum=upper, default=defaults[name])
+        for name, (_, label, lower, upper) in settings.SETTINGS[group].items()
+    ]
+    return {"fields": fields, "values": values}
+
+
+@router.put("/settings/{group}")
+def set_settings(group: str, body: ParameterUpdate, request: Request,
+                 actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app import clock, runtime_settings as settings
+    from ai_inspection_server.app.runtime import kv_set
+    require_write(request)
+    if group not in settings.SETTINGS:
+        raise HTTPException(404, "配置栏目不存在")
+    try:
+        settings.validate(group, body.values)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    with db.session(request.app.state.cfg.db) as conn:
+        k = settings.key(group)
+        db.execute(conn, "INSERT IGNORE INTO ai_inspection_kv (k,v,updated_at) VALUES (%s,%s,%s)",
+                   (k, "{}", clock.now()))
+        current = db.one(conn, "SELECT v FROM ai_inspection_kv WHERE k=%s FOR UPDATE", (k,))
+        if json.loads(current["v"]) != body.previous:
+            raise HTTPException(409, "参数已被修改，请刷新后重试")
+        kv_set(conn, k, json.dumps(body.values))
+    log.info("hub_parameters_update user_id=%s group=%s", actor.id, group)
+    return {"ok": True}
+
+
+@router.get("/sites")
+def sites(request: Request):
+    from ai_inspection_server.app import digital_scope
+    from ai_inspection_server.app.dispatch_settings import list_sites
+    columns = ("plot", "sub_plot", "channel", "mirror_feishu", "tw_owner_id", "tw_room_id", "tw_cust_id")
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        rows = digital_scope.filter_plots(list_sites(conn), digital_scope.plots(conn))
+        return [{name: row[name] for name in columns} for row in rows]
+
+
+@router.patch("/sites")
+def edit_site(body: SiteDispatch, request: Request, actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app import digital_scope
+    from ai_inspection_server.app.dispatch_settings import update_site
+    require_write(request)
+    values = body.model_dump(exclude={"plot", "sub_plot"}, exclude_none=True)
+    with db.session(request.app.state.cfg.db) as conn:
+        selected = digital_scope.plots(conn)
+        if selected is not None and body.plot not in selected:
+            raise HTTPException(404, "该地块不在数字摄像头项目范围")
+        result = update_site(conn, body.plot, body.sub_plot, values)
+    log.info("hub_site_dispatch_update user_id=%s", actor.id)
+    return result
+
+
+@router.get("/rules")
+def rules(request: Request):
+    from ai_inspection_server.app.dispatch_settings import list_rules
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        return [row for row in list_rules(conn) if row["rule_code"]]
+
+
+@router.patch("/rules/{rule_code}")
+def edit_rule(rule_code: str, body: RuleDispatch, request: Request,
+              actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app.dispatch_settings import update_rule
+    require_write(request)
+    with db.session(request.app.state.cfg.db) as conn:
+        result = update_rule(conn, rule_code, body.model_dump(exclude_none=True))
+    log.info("hub_rule_dispatch_update user_id=%s", actor.id)
+    return result
+
+
+@router.get("/machines")
+def machines(request: Request):
+    from ai_inspection_server.app import digital_scope
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        rows = db.query(conn, "SELECT machine_id,plot,sub_plot,is_enabled,cur_version,last_heartbeat_at "
+                              "FROM ai_inspection_machine ORDER BY plot,sub_plot,machine_id")
+        return digital_scope.filter_plots(rows, digital_scope.plots(conn))

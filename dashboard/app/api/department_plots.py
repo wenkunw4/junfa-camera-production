@@ -61,9 +61,12 @@ def display_directory(request):
 @router.get("")
 def list_mappings(request: Request):
     departments = display_directory(request)
+    from ai_inspection_server.app import digital_scope
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
         rows = db.query(conn, "SELECT department_id,plot FROM camera_management_department ORDER BY plot,department_id")
-        plots = [row["plot"] for row in db.query(conn, PLOTS + " ORDER BY plot")]
+        selected = digital_scope.plots(conn)
+        plots = [row["plot"] for row in digital_scope.filter_plots(db.query(conn, PLOTS + " ORDER BY plot"), selected)]
+        rows = digital_scope.filter_plots(rows, selected)
     return dict(rows=rows, plots=plots, departments=departments)
 
 
@@ -77,6 +80,10 @@ def change_mapping(change: Change, request: Request):
     if new and new.department_id not in directory(request):
         raise HTTPException(422, "该飞书部门已不可选，请刷新")
     with db.session(request.app.state.cfg.db) as conn:
+        from ai_inspection_server.app import digital_scope
+        selected = digital_scope.plots(conn)
+        if new and selected is not None and new.plot not in selected:
+            raise HTTPException(422, "该地块不在数字摄像头项目范围")
         if new and not db.one(conn, "SELECT plot FROM (" + PLOTS + ") p WHERE BINARY plot=%s", (new.plot,)):
             raise HTTPException(422, "标准地块不存在，请刷新")
         if old and not db.execute(conn, "DELETE FROM camera_management_department WHERE department_id=%s AND plot=%s",

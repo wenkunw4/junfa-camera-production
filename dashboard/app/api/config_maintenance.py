@@ -15,6 +15,7 @@ from .point_maintenance import _vault
 router = APIRouter(prefix="/api/manage/config", dependencies=[Depends(require_management_admin)])
 PLOT, SUB = "标准地块", "子地块"
 SITE_SCOPED = {"models", "releases", "roster"}
+PLOT_CONFIG = SITE_SCOPED | {"sites"}
 COLUMNS = {
     "sites": {PLOT:"plot", SUB:"sub_plot", "是否启用":"is_enabled", "推送群":"push_group_json"},
     "templates": {"摄像头厂家":"brand", "路径前缀":"path_prefix", "码流后缀":"stream_suffix"},
@@ -68,20 +69,24 @@ def labels(kind, fields):
 
 @router.get("/{kind}")
 def records(kind: str, request: Request):
+    from ai_inspection_server.app import digital_scope
     table, ident, condition, args = scope(kind)
     cols = {"sites":"plot,sub_plot","rules":"scene,rule_code","templates":"path_prefix,stream_suffix"}.get(kind,"plot,sub_plot")
     with db.session(request.app.state.cfg.db,autocommit=True) as conn:
-        return db.query(conn,f"SELECT {ident} AS item_key,{cols} FROM {table} WHERE {condition} ORDER BY {cols}",args)
+        rows = db.query(conn,f"SELECT {ident} AS item_key,{cols} FROM {table} WHERE {condition} ORDER BY {cols}",args)
+        return digital_scope.filter_plots(rows, digital_scope.plots(conn)) if kind in PLOT_CONFIG else rows
 
 
 @router.get("/{kind}/form")
 def form(kind: str, request: Request, key: str = ""):
+    from ai_inspection_server.app import digital_scope
     from ai_inspection_server.app.cells import text
     table, ident, condition, args = scope(kind)
     vault = _vault()
     with db.session(request.app.state.cfg.db,autocommit=True) as conn:
         row = db.one(conn,f"SELECT * FROM {table} WHERE {condition} AND {ident}=%s",args+(key,)) if key else None
-        if key and not row:
+        allowed = digital_scope.plots(conn) if kind in PLOT_CONFIG else None
+        if key and (not row or (allowed is not None and row["plot"] not in allowed)):
             raise HTTPException(404,"配置已不存在")
         fields = fields_for(kind,row,vault)
         available = labels(kind,fields)
@@ -102,12 +107,12 @@ def form(kind: str, request: Request, key: str = ""):
                            (row["rule_code"],)) if kind=="rules" and row else None
         sites = db.query(conn, "SELECT plot,sub_plot FROM ai_inspection_site ORDER BY plot,sub_plot") if (
             not key and kind in SITE_SCOPED) else []
-    return dict(fields=items,version=vault.digest(fields),impact=impact,sites=sites)
+    return dict(fields=items,version=vault.digest(fields),impact=impact,sites=digital_scope.filter_plots(sites, allowed))
 
 
 @router.post("/{kind}")
 def save(kind: str, body: Edit, request: Request):
-    from ai_inspection_server.app import clock, sync, db as hub
+    from ai_inspection_server.app import clock, digital_scope, sync, db as hub
     from ai_inspection_server.app.cells import text
     table, ident, condition, args = scope(kind)
     if getattr(request.app.state,"point_preview",False) or request.headers.get("X-Admin-Intent")!="maintain-config" or request.headers.get("Sec-Fetch-Site")=="cross-site":
@@ -145,6 +150,14 @@ def save(kind: str, body: Edit, request: Request):
         plot,sub=text(fields.get(PLOT)),text(fields.get(SUB))
         if kind in ("sites","models","roster","releases") and (not plot or max(len(plot),len(sub))>64):
             raise HTTPException(422,"请填写有效的标准地块，地块名称最多 64 字")
+        allowed = digital_scope.plots(conn) if kind in PLOT_CONFIG else None
+        if allowed is not None and plot not in allowed and (kind != "sites" or row):
+            raise HTTPException(404, "该地块不在数字摄像头项目范围")
+        if allowed is not None and plot not in allowed and kind == "sites" and not row:
+            existing = db.one(conn, "SELECT plot,sub_plot FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s", (plot,sub))
+            if existing and (existing["plot"],existing["sub_plot"]) == (plot,sub):
+                digital_scope.include_plot(conn, plot)
+                return {"ok":True, "existing_site":True}
         if not row and kind in SITE_SCOPED:
             if kind == "roster":
                 registered = db.one(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s LIMIT 1", (plot,))
@@ -158,7 +171,7 @@ def save(kind: str, body: Edit, request: Request):
                 flag=str(fields.get("是否启用",1))
                 if flag not in ("0","1"):
                     raise HTTPException(422,"是否启用请填写 1 或 0")
-                values.update(is_enabled=int(flag),updated_at=now)
+                values.update(plot=plot,sub_plot=sub,is_enabled=int(flag),updated_at=now)
                 if "推送群" in body.changes:
                     values["push_group_json"]=json.dumps(fields["推送群"],ensure_ascii=False)
                 if not row:
@@ -189,6 +202,8 @@ def save(kind: str, body: Edit, request: Request):
             if exc.args[0]==1062:
                 raise HTTPException(409,"该配置已存在") from None
             raise
+        if kind=="sites" and not row and allowed is not None:
+            digital_scope.include_plot(conn, plot)
         if kind!="templates":
             sync.bump_site(conn,"*" if kind=="rules" else plot,"*" if kind in ("rules","roster") else sub)
     return {"ok":True}

@@ -285,15 +285,17 @@ _APPLY = {
 
 def main() -> None:  # pragma: no cover - 进程入口
     import logging as _l
-    from . import config, runtime
+    from . import config, runtime, runtime_settings
     _l.basicConfig(level=_l.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = config.load()
     ctx = runtime.build(cfg)
+    defaults = runtime_settings.baseline(cfg, "sync")
     log.info("飞书同步进程启动，间隔 %ss", cfg.sync.interval_sec)
     while True:
         started = time.monotonic()
         try:
             with db.session(cfg.db, autocommit=True) as conn:
+                runtime_settings.refresh(conn, cfg, "sync", defaults)
                 log.info("本轮同步：%s", run_once(conn, ctx))
         except Exception:  # noqa: BLE001
             log.exception("同步轮次异常")

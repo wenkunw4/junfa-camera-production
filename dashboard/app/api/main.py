@@ -21,6 +21,7 @@ from ..config import ROOT, load
 from ..feishu import Feishu
 from . import queries as q
 from .feishu_auth import router as feishu_router
+from .hub_maintenance import router as hub_maintenance_router
 from .management_session import install_management_session
 from .management import router as management_router
 from .config_maintenance import router as config_maintenance_router
@@ -34,6 +35,7 @@ log = logging.getLogger("api")
 app = FastAPI(title="AI 巡检业务看板", docs_url=None, redoc_url=None)
 install_management_session(app)
 app.include_router(management_router)
+app.include_router(hub_maintenance_router)
 app.include_router(config_maintenance_router)
 app.include_router(department_plot_router)
 app.include_router(point_maintenance_router)

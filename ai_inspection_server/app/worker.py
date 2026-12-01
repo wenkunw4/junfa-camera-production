@@ -185,19 +185,27 @@ def tick(conn, ctx: Ctx, store, sched: Schedule) -> int:
 
 
 def main() -> None:  # pragma: no cover - 进程入口
-    from . import config
+    from . import config, runtime_settings
     from .images import make_store
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = config.load()
     ctx = runtime.build(cfg, with_tianwen=True)
     store = make_store(cfg)
     sched = Schedule()
+    setting_groups = ("alerts", "orders")
+    defaults = {group: runtime_settings.baseline(cfg, group) for group in setting_groups}
+
+    def refresh_settings(conn):
+        for group in setting_groups:
+            runtime_settings.refresh(conn, cfg, group, defaults[group])
+
     with db.session(cfg.db, autocommit=True) as conn:
         log.info("后台任务进程启动：放回 %s 个执行到一半的任务，%s 张工单转查证",
                  outbox.recover_running(conn), tianwen.recover_sending(conn))
     while True:
         try:
             with db.session(cfg.db, autocommit=True) as conn:
+                sched.every("刷新中台运行参数", 30, lambda: refresh_settings(conn))
                 busy = tick(conn, ctx, store, sched)
         except Exception:  # noqa: BLE001
             log.exception("后台任务轮次异常")

@@ -18,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import db
 from ..config import ROOT
 from . import auth
+from .hub_maintenance import router as hub_maintenance_router
 from .management_session import install_management_session
 from .management import router
 from .config_maintenance import router as config_maintenance_router
@@ -105,6 +106,7 @@ def create_app(cfg, data_key, *, point_live_test=False):
     app.dependency_overrides[auth.load_user] = session_user
     install_management_session(app, local=True)
     app.include_router(router)
+    app.include_router(hub_maintenance_router)
     app.include_router(config_maintenance_router)
     app.include_router(department_plot_router)
     app.include_router(point_maintenance_router)

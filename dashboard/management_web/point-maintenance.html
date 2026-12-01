@@ -3,7 +3,7 @@
 <head>
  <meta charset="utf-8">
  <meta name="viewport" content="width=device-width,initial-scale=1">
- <title>摄像头点位维护 · 镜巡</title>
+ <title>摄像头点位维护 · 俊巡</title>
  <link rel="stylesheet" href="./admin.css">
  <link rel="stylesheet" href="./point-maintenance.css">
  <script src="./point-maintenance.js" defer></script>
@@ -20,10 +20,10 @@
    <div class="point-filters">
     <label>标准地块<select id="point-plot"></select></label>
     <label>子地块<select id="point-sub"></select></label>
-    <label>状态<select id="point-state"><option value="">全部状态</option><option>在线</option><option>离线</option><option>信息缺失</option></select></label>
+    <label>状态<select id="point-state"><option value="">全部状态</option><option>在线</option><option>离线</option><option>未上线</option><option>信息缺失</option></select></label>
     <label>搜索<input id="point-search" type="search" placeholder="名称、编号、IP 或规则"></label>
    </div>
-   <div class="table-scroll"><table><thead><tr><th><input type="checkbox" id="batch-page" aria-label="选择本页点位"></th><th>摄像头 / 编号</th><th>子地块</th><th>品牌 / IP</th><th>摄像头场景</th><th>AI 规则</th><th>状态 / 最近心跳</th><th>操作</th></tr></thead><tbody id="point-rows"></tbody></table></div>
+   <div class="table-scroll"><table><thead><tr><th><input type="checkbox" id="batch-page" aria-label="选择本页点位"></th><th>摄像头 / 编号</th><th>子地块</th><th>品牌 / IP / 账号 / 密码</th><th>摄像头场景</th><th>AI 规则</th><th>状态 / 最近心跳</th><th>操作</th></tr></thead><tbody id="point-rows"></tbody></table></div>
    <footer class="table-footer"><span id="point-pagination"></span><div><button id="point-prev" class="page-button" aria-label="上一页">←</button><button id="point-next" class="page-button" aria-label="下一页">→</button></div></footer>
   </article>
  </section>
@@ -31,18 +31,26 @@
 <dialog id="point-editor" class="detail-dialog" aria-labelledby="editor-title">
  <header><h2 id="editor-title"></h2><button class="close-button" id="point-close" aria-label="关闭">×</button></header>
  <form id="point-form" class="detail-body">
-  <div class="point-form-grid">
-   <label>摄像头名称<input name="name" required maxlength="255"></label>
-   <label>子地块<select name="sub_plot" required></select></label>
+  <div class="point-editor-tabs" role="tablist" aria-label="点位配置">
+   <button type="button" id="point-tab-basic" role="tab" aria-selected="true" aria-controls="point-basic">摄像头基础信息</button>
+   <button type="button" id="point-tab-more" role="tab" aria-selected="false" aria-controls="point-more" tabindex="-1">更多配置</button>
+  </div>
+  <div class="point-form-grid" id="point-basic" role="tabpanel" aria-labelledby="point-tab-basic">
+   <label class="point-wide">摄像头名称<input name="name" required maxlength="255"></label>
+   <label>摄像头 IP / 域名<input name="host" required maxlength="253" spellcheck="false"></label>
    <label>摄像头品牌<input name="brand" list="point-brands" required maxlength="128"><datalist id="point-brands"></datalist></label>
-   <label>摄像头场景<input name="scene" readonly placeholder="由 AI 巡检规则带入"></label>
+   <label>摄像头账号<input name="username" required maxlength="255" autocomplete="off"></label>
+   <label>摄像头密码<input name="password" type="text" maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off"><small id="point-stream-hint"></small></label>
    <label class="point-wide">AI 巡检规则<select name="rule_code" required></select></label>
+   <label>摄像头场景<input name="scene" readonly placeholder="由 AI 巡检规则带入"></label>
+  </div>
+  <div class="point-form-grid" id="point-more" role="tabpanel" aria-labelledby="point-tab-more" hidden>
+   <label>子地块<select name="sub_plot" required></select></label>
+   <label>摄像头通道<input name="channel" maxlength="8" inputmode="numeric" pattern="[0-9]+"></label>
    <label>开始工作时间<input name="work_start" placeholder="00:00" maxlength="16"><small>按客户端本地时间，留空按 00:00。</small></label>
    <label>工作时长（小时）<input name="work_duration" placeholder="24" maxlength="16"><small>填 1–24，留空按 24 小时。时段可以跨午夜。</small></label>
-   <label>摄像头 IP / 域名<input name="host" required maxlength="253" spellcheck="false"></label>
-   <label>摄像头账号<input name="username" required maxlength="255" autocomplete="off"></label>
-   <label>摄像头密码<input name="password" type="password" maxlength="255" autocomplete="new-password"><button id="point-reveal" type="button" class="secondary" hidden>查看密码</button><small id="point-stream-hint"></small></label>
-   <label>摄像头通道<input name="channel" maxlength="8" inputmode="numeric" pattern="[0-9]+"></label>
+   <label class="point-wide">检测点位（截图区域）<textarea name="detect_region" rows="3" maxlength="16000" placeholder="留空使用全图" aria-describedby="point-region-hint"></textarea>
+    <small id="point-region-hint">以截图左上角为原点，可填写多组像素坐标。<span class="point-coordinate-example">示例 <code>[[[100, 100], [500, 400]]]</code></span></small></label>
    <label class="point-wide">RTSP 地址预览<input id="point-rtsp-preview" readonly><small>按厂家模板、通道和码流拼接，预览中的密码已隐藏。</small></label>
   </div>
   <p id="point-error" role="alert"></p>

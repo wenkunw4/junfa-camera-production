@@ -4,3 +4,4 @@ PyYAML>=6.0
 fastapi>=0.110
 uvicorn[standard]>=0.29
 itsdangerous>=2.1
+cryptography>=42.0

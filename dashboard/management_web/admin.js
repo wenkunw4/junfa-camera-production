@@ -4,8 +4,9 @@ const csvCell = v => '"' + String(v ?? '').replace(/^[\s]*[=+@-]/, m => "'" + m)
 if (typeof module !== 'undefined') module.exports = {escapeHTML, csvCell};
 if (typeof document !== 'undefined') (() => {
   const $ = id => document.getElementById(id), e = escapeHTML;
-  const labels = {healthy:'在线',offline:'离线',incomplete:'信息缺失'};
-  const colors = {healthy:'#138770',offline:'#cf6658',fault:'#cf6658',disabled:'#b3bdba',host_offline:'#bb8b37',unknown:'#6086ad',incomplete:'#bb8b37'};
+  const labels = {healthy:'在线',offline:'离线',incomplete:'信息缺失',unlaunched:'未上线'};
+  const orderLabels = {completed_orders:'已完成',in_progress_orders:'进行中',ai_misjudged:'AI 误判'};
+  const colors = {healthy:'#138770',offline:'#cf6658',fault:'#cf6658',disabled:'#b3bdba',host_offline:'#bb8b37',unknown:'#6086ad',incomplete:'#bb8b37',unlaunched:'#81959e'};
   const missingLabels = {brand:'品牌',ip:'IP',username:'账号',password:'密码',plot:'标准地块',sub_plot:'子地块',stream:'摄像头链接',configured_status:'有效/无效状态'};
   const titles = {overview:'设备运行总览',cameras:'摄像头台账',sites:'地块运行情况',quality:'信息缺失',misjudge:'AI 误判分析'};
   let statsKey=null, statsPromise=null, overviewOnly=false;
@@ -46,7 +47,7 @@ if (typeof document !== 'undefined') (() => {
         pending.catch(()=>{if(statsPromise===pending) statsPromise=null;});
       }
       const [result,statistics]=await Promise.all([api('/api/manage/cameras?'+params()),statsPromise]);
-      Object.assign(result,{summary:statistics.summary,brands:statistics.brands,sites:statistics.sites,terminals:statistics.terminals,misjudge_analysis:statistics.misjudge_analysis});
+      Object.assign(result,{summary:statistics.summary,brands:statistics.brands,sites:statistics.sites,order_sites:statistics.order_sites,terminals:statistics.terminals,unlaunched_plots:statistics.unlaunched_plots,misjudge_analysis:statistics.misjudge_analysis});
       if(current!==sequence) return;
       data=result;
       if(page>1 && (page-1)*25>=data.total) { page=Math.max(1,Math.ceil(data.total/25)); return load(); }
@@ -101,11 +102,67 @@ if (typeof document !== 'undefined') (() => {
       return `${segment.color} ${start}% ${cumulative / total * 100}%`;
     }).join(',')})` : '#e5eceb';
     $(center).textContent = percent(segments[0].count);
-    $(legend).innerHTML = segments.map(({label,count,color,status,terminalStatus}) => {
+    $(legend).innerHTML = segments.map(({label,count,color,cameraStatus,terminalStatus}) => {
       const content = `<span style="color:${color}" aria-hidden="true">●</span><span>${label}</span><strong>${formatCount.format(count)}</strong><span class="distribution-percent">${percent(count)}</span>`;
       if (terminalStatus) return `<button class="legend-item distribution-row" data-terminal-status="${terminalStatus}" aria-haspopup="dialog">${content}</button>`;
-      return status ? `<button class="legend-item distribution-row" data-status="${status}">${content}</button>` : `<div class="distribution-row">${content}</div>`;
+      return cameraStatus ? `<button type="button" class="legend-item distribution-row" data-camera-status="${cameraStatus}" aria-haspopup="dialog">${content}</button>` : `<div class="distribution-row">${content}</div>`;
     }).join('');
+  }
+  function renderOrderQuality(summary, showCategories) {
+    const total = summary.dispatched_orders ?? 0;
+    const completed = summary.completed_orders ?? 0;
+    const inProgress = summary.in_progress_orders ?? 0;
+    const misjudged = summary.ai_misjudged ?? 0;
+    const recorded = completed + misjudged;
+    const share = value => total ? Math.min(1, Math.max(0, value / total)) : 0;
+    const percent = rate => rate == null ? '—' : `${(rate * 100).toFixed(2)}%`;
+    const count = value => value == null ? '—' : formatCount.format(value);
+    const statuses = [
+      ['completed_orders', completed, 'done'],
+      ['in_progress_orders', inProgress, 'pending'],
+      ['ai_misjudged', misjudged, 'misjudged'],
+    ];
+    const progress = statuses.map(([,value,tone]) =>
+      `<span class="order-tone-${tone}" style="width:${share(value)*100}%"></span>`).join('');
+    const legend = statuses.map(([key,value,tone]) => `<button type="button" class="order-stage" data-order-status="${key}" aria-haspopup="dialog">
+      <span class="order-stage-label"><span class="order-dot order-tone-${tone}" aria-hidden="true"></span>${orderLabels[key]}</span>
+      <strong>${tone==='misjudged' && total && !summary.feedback_available ? '待回传' : count(value)}</strong>
+    </button>`).join('');
+    const categoryCounts = summary.dispatched_by_category;
+    const categories = showCategories && categoryCounts ? `<dl class="order-categories" aria-label="派单分类">
+      ${[['秩序类','秩序'],['环境类','保洁'],['绿化类','绿化']].map(([label,key]) =>
+        `<div><dt>${label}</dt><dd>${count(categoryCounts[key])}</dd></div>`).join('')}
+    </dl>` : '';
+    const misjudgeRate = summary.ai_misjudge_rate ?? null;
+    const rateNote = misjudgeRate != null
+      ? `${count(misjudged)} 条已回传误判 / ${count(total)} 条已派工单`
+      : (total ? '等待天问回传处理结果' : '暂无已派工单');
+    return `<section class="panel order-quality" aria-labelledby="order-quality-title">
+      <header class="order-quality-header">
+        <h2 id="order-quality-title">工单质量</h2>
+        <span>当前地块范围 · 累计</span>
+      </header>
+      <div class="order-quality-layout">
+        <div class="order-progress">
+          <div class="order-total"><span>已派工单</span><strong>${count(total)}<small>条</small></strong></div>
+          <div class="order-stack" aria-hidden="true">${progress}</div>
+          <div class="order-stages" aria-label="工单状态明细">${legend}</div>
+          ${categories}
+        </div>
+        <dl class="order-rates">
+          <div>
+            <dt>AI 误判率</dt><dd><strong>${percent(misjudgeRate)}</strong>
+            <div class="order-rate-track" aria-hidden="true"><span class="order-tone-misjudged" style="width:${share(misjudged)*100}%"></span></div>
+            <small class="order-rate-note">${rateNote}</small></dd>
+          </div>
+          <div>
+            <dt>已记录处理结果</dt><dd><strong>${count(recorded)}<small>条</small></strong>
+            <div class="order-rate-track" aria-hidden="true"><span class="order-tone-done" style="width:${share(recorded)*100}%"></span></div>
+            <small class="order-rate-note">占已派工单 ${percent(total ? share(recorded) : null)} · 含已完成及已确认误判</small></dd>
+          </div>
+        </dl>
+      </div>
+    </section>`;
   }
   function render() {
     $('demo-banner').hidden=!data.demo && data.source!=='production_mysql_readonly';
@@ -113,34 +170,33 @@ if (typeof document !== 'undefined') (() => {
     if(view==='misjudge') renderMisjudge(data.misjudge_analysis);
     const s=data.summary;
     const eligible=s.eligible ?? (s.healthy+s.offline);
-    const rate=s.ai_misjudge_rate==null?'—':`${(s.ai_misjudge_rate*100).toFixed(2)}%`;
     const count = value => value == null ? '—' : formatCount.format(value);
-    const coverage = (s.completed_orders ?? 0) + (Number(s.ai_misjudged) || 0);
     const scope = [$('plot').selectedOptions[0]?.textContent, $('sub-plot').value && $('sub-plot').selectedOptions[0]?.textContent].filter(Boolean).join(' / ');
     $('analysis-scope').textContent = `${scope || '全部标准地块'} · 累计统计`;
     const equipment = [
       ['设备总数',count(s.total),`覆盖 ${count(s.sites)} 个标准地块`,''],
       ['摄像头在线',count(s.healthy),`资料齐全设备 ${count(eligible)} 台`,'highlight'],
       ['摄像头离线',count(s.offline),'资料齐全且点位状态为无效','alert'],
+      ['摄像头未上线',count(s.unlaunched),'所属地块尚无终端心跳',''],
       ['信息缺失',count(s.incomplete),'需要补齐地块或摄像头资料',''],
     ];
-    const orders = [
-      ['已派工单',count(s.dispatched_orders),`已完成 ${count(s.completed_orders)} · 进行中 ${count(s.in_progress_orders)}`,''],
-      ['已回传 AI 误判',s.feedback_available?count(s.ai_misjudged):'待回传','取自天问工单反馈','alert'],
-      ['AI 误判率',rate,`${count(s.ai_misjudged)} 条已回传误判 ÷ ${count(s.dispatched_orders)} 条已派工单`,'highlight'],
-      ['已记录处理结果',count(coverage),'已完成或已确认误判',''],
-    ];
-    const cards = group => group.map(([title,value,note,tone]) => `<article class="metric ${tone}"><div class="metric-top">${e(title)}</div><strong>${e(value)}</strong><p>${e(note)}</p></article>`).join('');
-    const group = (title, items) => `<section class="metric-group"><h2>${title}</h2><div class="metric-grid">${cards(items)}</div></section>`;
-    $('metrics').innerHTML = view==='misjudge'?group('工单质量',orders):group('设备运行',equipment)+(view==='overview'?group('工单质量',orders):'');
+    $('metrics').innerHTML = view==='overview' || view==='misjudge'
+      ? renderOrderQuality(s, view==='overview')
+      : `<section class="metric-group"><h2>设备运行</h2><div class="metric-grid camera-status-grid">
+          ${equipment.map(([title,value,note,tone])=>`<article class="metric ${tone}"><div class="metric-top">${e(title)}</div><strong>${e(value)}</strong><p>${e(note)}</p></article>`).join('')}
+        </div></section>`;
+    $('health-scope-summary').textContent = `共 ${count(s.total)} 台设备 · 覆盖 ${count(s.sites)} 个标准地块`;
     renderDistribution('health-donut', 'health-rate', 'status-legend', s.total,
-      Object.keys(labels).map(key => ({label:labels[key], count:s[key], color:colors[key], status:overviewOnly?null:key})));
-    renderDistribution('terminal-donut', 'terminal-rate', 'terminal-legend', s.machines, [
+      Object.keys(labels).map(key => ({label:labels[key], count:s[key] ?? 0, color:colors[key], cameraStatus:key})));
+    const offlineTerminals = s.machines_offline ?? s.machines-s.machines_online;
+    renderDistribution('terminal-donut', 'terminal-rate', 'terminal-legend', s.machines_online+offlineTerminals, [
       {label:'在线', count:s.machines_online, color:colors.healthy, terminalStatus:overviewOnly?null:'online'},
-      {label:'离线', count:s.machines-s.machines_online, color:colors.offline, terminalStatus:overviewOnly?null:'offline'},
+      {label:'离线', count:offlineTerminals, color:colors.offline, terminalStatus:overviewOnly?null:'offline'},
     ]);
+    $('unlaunched-count').textContent = s.unlaunched_plots == null ? '—' : formatCount.format(s.unlaunched_plots) + ' 个';
+    $('unlaunched-link').disabled = overviewOnly || !data.unlaunched_plots?.length;
     $('brands').innerHTML=data.brands.slice(0,5).map(b=>`<button class="bar-row text-button" data-brand="${e(b.name)}"><div class="bar-title"><span>${e(b.name)}</span><b>${b.count}</b></div><div class="bar-track"><div class="bar-fill" style="width:${s.total?b.count/s.total*100:0}%"></div></div></button>`).join('') || '<p class="muted">暂无设备</p>';
-    $('focus-items').innerHTML=`<button class="focus-item" data-status="offline">离线摄像头 <b>${s.offline} →</b></button><button class="focus-item" data-view="sites">离线客户端 <b>${s.machines-s.machines_online} →</b></button><button class="focus-item" data-quality="1">资料待补全 <b>${s.incomplete} →</b></button>`;
+    $('focus-items').innerHTML=`<button class="focus-item" data-status="offline">离线摄像头 <b>${s.offline} →</b></button><button class="focus-item" data-view="sites">离线客户端 <b>${offlineTerminals} →</b></button><button class="focus-item" data-quality="1">资料待补全 <b>${s.incomplete} →</b></button>`;
     $('site-cards').innerHTML=data.sites.filter(s=>s.plot).map((s)=>`<button class="site-card" data-site="${data.sites.indexOf(s)}"><h3>${e(s.plot)}</h3><p>标准地块 · ${s.sub_plots?.length || 0} 个已登记子地块</p><div class="site-numbers"><span>设备 <b>${s.total}</b></span><span>在线 <b>${s.healthy}</b></span><span>离线 <b>${s.offline}</b></span></div><small>客户端在线 ${s.machines.filter(m=>m.online).length} / ${s.machines.length} · 缺资料 ${s.missing}</small></button>`).join('') || '<p class="muted">暂无符合条件的地块</p>';
     $('camera-rows').innerHTML=data.rows.map(r=>`<tr><td><button class="detail-link" data-detail="${e(r.id)}">${e(r.name || '未命名')}</button><small>${e(r.code || r.id)}</small></td><td>${e(r.plot || '未登记标准地块')}${r.sub_plot?'<small>子地块：'+e(r.sub_plot)+'</small>':''}</td><td>${e(r.brand)}<small>${e(r.ip || '未登记 IP')}</small></td><td>${badge(r)}</td><td>${e(r.scene)}</td><td><span class="${r.missing.length?'muted':''}">${r.fields_unreadable?'字段解密异常':r.missing.length?'缺 '+r.missing.map(k=>missingLabels[k]).join(' / '):'资料齐全'}</span></td><td><small>${e(r.heartbeat_at?time(r.heartbeat_at):'无')}</small></td><td><small>${e(r.last_dispatch_at?time(r.last_dispatch_at):'无')}</small></td><td>${e(r.ai_misjudged ?? 0)}</td><td>${e(r.error_log || '无')}</td><td><button class="detail-link" data-detail="${e(r.id)}" aria-label="查看设备详情">→</button></td></tr>`).join('');
     $('total-badge').textContent=data.total; $('empty').hidden=!!data.total;
@@ -157,7 +213,11 @@ if (typeof document !== 'undefined') (() => {
     if (host.dataset.current === button.dataset.module) return;
     const frame = document.createElement('iframe');
     frame.title = button.childNodes[1].textContent;
-    frame.src = button.dataset.kind ? './config-maintenance.html?kind='+encodeURIComponent(button.dataset.kind) : './' + button.dataset.module + '.html';
+    if (button.dataset.hubSection) {
+      frame.src = './hub-maintenance.html?section=' + encodeURIComponent(button.dataset.hubSection);
+    } else {
+      frame.src = button.dataset.kind ? './config-maintenance.html?kind='+encodeURIComponent(button.dataset.kind) : './' + button.dataset.module + '.html';
+    }
     frame.addEventListener('load', () => {
       frame.contentDocument?.documentElement.classList.add('embedded-module');
     });
@@ -166,7 +226,8 @@ if (typeof document !== 'undefined') (() => {
     host.hidden = false;
     $('report-workspace').hidden = true;
     document.querySelector('.top-meta .pill').hidden = true;
-    $('breadcrumb').textContent = (button.closest('#maintenance-menu') ? '基础数据 / ' : '系统管理 / ') + frame.title;
+    const group = button.closest('details')?.querySelector('summary');
+    $('breadcrumb').textContent = group.childNodes[1].textContent.trim() + ' / ' + frame.title;
     document.querySelectorAll('.sidebar .active').forEach(item => item.classList.remove('active'));
     button.classList.add('active');
   }
@@ -198,7 +259,7 @@ if (typeof document !== 'undefined') (() => {
     const r=data.rows.find(r=>r.id===id); if(!r) return;
     clearSecret(); detailId=id; $('detail-title').textContent=r.name || '未命名摄像头';
     const fields=[['所属地块',(r.plot || '未登记标准地块')+(r.sub_plot?' / '+r.sub_plot:'')],['编号',r.code || r.id],['品牌',r.brand],['IP 地址',r.ip],['端口',r.port],['通道',r.channel],['场景',r.scene],['飞书配置状态',r.configured_status],['最近摄像头心跳时间',r.heartbeat_at?time(r.heartbeat_at):'无'],['最近正常心跳时间',r.last_ok?time(r.last_ok):'无'],['最近报错心跳时间',r.last_fail?time(r.last_fail):'无'],['最近一次派单时间',r.last_dispatch_at?time(r.last_dispatch_at):'无'],['AI 误判工单数',String(r.ai_misjudged ?? 0)],['报错日志',r.error_log || '无'],['运行错误类别',({stream_unreachable:'取流不可达',capture_error:'截图处理报错',ai_error:'AI 调用失败',ai_parse_error:'AI 结果解析失败'}[r.runtime_error]) || (r.runtime_at?'无':'待上报')],['点位配置状态',r.validity],['资料同步',time(r.synced_at)],['缺失字段',r.missing.map(k=>missingLabels[k]).join('、') || '无']];
-    $('detail-body').innerHTML=`<div class="detail-body"><div class="detail-notice">${badge(r)}<p>地块及摄像头资料有缺失时显示信息缺失；资料齐全时，有效显示在线，无效显示离线。状态采用中台点位状态，未有现场状态时采用飞书状态。摄像头心跳取最近正常上报与报错上报两项时间中较新的一项。派单时间取该摄像头已确认建单成功的工单发送时间；未成功或结果未确认的推送不计入。无记录显示无。报错日志来自点位最近保存的日志，并隐藏连接凭据。</p></div><section class="detail-section"><h3>连接与资产信息</h3><dl class="detail-grid">${fields.map(([k,v])=>`<div><dt>${e(k)}</dt><dd>${e(v || '未登记')}</dd></div>`).join('')}</dl></section><section class="detail-section"><h3>登录凭据</h3><p>仅管理员按需查看，30 秒后自动隐藏；不写入浏览器存储或导出文件。</p><button id="reveal" class="secondary">查看账号与密码</button><button id="hide-secret" class="text-button">隐藏</button><div id="secret-values" aria-live="polite"></div></section><section class="detail-section"><h3>所在客户端</h3>${r.machines.map(m=>`<p>${e(m.id)} · ${m.online?'心跳在线':'心跳离线'} · ${e(m.version || '版本未知')}<br><small>最近心跳 ${e(time(m.heartbeat))}</small></p>`).join('') || '<p>尚无已启用的关联客户端</p>'}</section><p class="muted">点位配置可在「基础数据 → 摄像头点位维护」查看和维护。</p></div>`;
+    $('detail-body').innerHTML=`<div class="detail-body"><div class="detail-notice">${badge(r)}<p>所属地块尚无终端心跳时显示未上线。已有心跳的地块中，资料缺失显示信息缺失；资料齐全时，有效显示在线，无效显示离线。状态采用中台点位状态，未有现场状态时采用飞书状态。摄像头心跳取最近正常上报与报错上报两项时间中较新的一项。派单时间取该摄像头已确认建单成功的工单发送时间；未成功或结果未确认的推送不计入。无记录显示无。报错日志来自点位最近保存的日志，并隐藏连接凭据。</p></div><section class="detail-section"><h3>连接与资产信息</h3><dl class="detail-grid">${fields.map(([k,v])=>`<div><dt>${e(k)}</dt><dd>${e(v || '未登记')}</dd></div>`).join('')}</dl></section><section class="detail-section"><h3>登录凭据</h3><p>仅管理员按需查看，30 秒后自动隐藏；不写入浏览器存储或导出文件。</p><button id="reveal" class="secondary">查看账号与密码</button><button id="hide-secret" class="text-button">隐藏</button><div id="secret-values" aria-live="polite"></div></section><section class="detail-section"><h3>所在客户端</h3>${r.machines.map(m=>`<p>${e(m.id)} · ${m.online?'心跳在线':m.heartbeat?'心跳离线':'尚未上报心跳'} · ${e(m.version || '版本未知')}<br><small>最近心跳 ${e(time(m.heartbeat))}</small></p>`).join('') || '<p>尚无已启用的关联客户端</p>'}</section><p class="muted">点位配置可在「基础数据 → 摄像头点位维护」查看和维护。</p></div>`;
     $('reveal').closest('section').hidden=overviewOnly;
     $('detail').showModal();
     $('hide-secret').onclick=clearSecret;
@@ -222,12 +283,13 @@ if (typeof document !== 'undefined') (() => {
   }
   $('auth-switch').onclick=()=>selectAdminLogin($('admin-sign-in').hidden);
   if(new URLSearchParams(location.search).get('login')==='admin') selectAdminLogin(true);
-  function showAuth(error='') { statsKey=null; statsPromise=null; closeModule(); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); data=null; $('shell').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
+  function showAuth(error='') { statsKey=null; statsPromise=null; closeModule(); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); $('plot-status-dialog').close(); $('unlaunched-dialog').close(); data=null; $('shell').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
   async function start() {
     try { const u=await api('/api/manage/me'); if(!u.can_manage && !u.can_overview) return showAuth();
       overviewOnly=!!u.can_overview;
       $('system-menu').hidden=!u.can_manage;
       $('maintenance-menu').hidden=!u.can_manage;
+      $('hub-menu').hidden=!u.can_manage;
       $('shell').classList.toggle('overview-only',overviewOnly);
       $('inventory-panel').hidden=overviewOnly;
       if(overviewOnly) { $('inventory-panel').hidden=false; }
@@ -261,14 +323,43 @@ if (typeof document !== 'undefined') (() => {
       switchView('cameras');
     }
   });
+  const plotStatusDialog = $('plot-status-dialog');
+  $('close-plot-status').onclick = () => plotStatusDialog.close();
+  plotStatusDialog.addEventListener('close', () => $('plot-status-rows').replaceChildren());
+  function showPlotStatus(source, status, label, item, unit) {
+    const sites = (source || []).filter(site=>site[status]>0)
+      .sort((a,b)=>b[status]-a[status] || (a.plot || '').localeCompare(b.plot || '', 'zh-CN'));
+    $('plot-status-title').textContent = `${label}${item} · ${formatCount.format(data.summary[status] ?? 0)} ${unit}`;
+    $('plot-status-scope').textContent = $('analysis-scope').textContent.replace(' · 累计统计', '');
+    $('plot-status-count').textContent = `${item}数量（${unit}）`;
+    $('plot-status-rows').innerHTML = sites.map(site =>
+      `<tr><td>${e(site.plot || '未登记标准地块')}</td><td>${formatCount.format(site[status])}</td></tr>`
+    ).join('') || `<tr><td colspan="2">当前范围内暂无该状态的${item}</td></tr>`;
+    plotStatusDialog.showModal();
+  }
+  $('status-legend').addEventListener('click', event => {
+    const status = event.target.closest('[data-camera-status]')?.dataset.cameraStatus;
+    if (status && data) showPlotStatus(data.sites, status, labels[status], '摄像头', '台');
+  });
+  $('metrics').addEventListener('click', event => {
+    const status = event.target.closest('[data-order-status]')?.dataset.orderStatus;
+    if (status && data) showPlotStatus(data.order_sites, status, orderLabels[status], '工单', '条');
+  });
+
   const terminalDialog = $('terminal-dialog');
   $('close-terminals').onclick = () => terminalDialog.close();
   terminalDialog.addEventListener('close', () => $('terminal-rows').replaceChildren());
+  $('close-unlaunched').onclick = () => $('unlaunched-dialog').close();
+  $('unlaunched-link').onclick = () => {
+    $('unlaunched-scope').textContent = $('analysis-scope').textContent.replace(' · 累计统计', '');
+    $('unlaunched-rows').innerHTML = data.unlaunched_plots.map(plot=>'<li>'+e(plot)+'</li>').join('');
+    $('unlaunched-dialog').showModal();
+  };
   $('terminal-legend').addEventListener('click', event => {
     const button = event.target.closest('[data-terminal-status]');
     if (!button) return;
     const online = button.dataset.terminalStatus === 'online';
-    const terminals = (data.terminals || []).filter(terminal => terminal.online === online);
+    const terminals = (data.terminals || []).filter(terminal => terminal.heartbeat && terminal.online === online);
     $('terminal-title').textContent = `${online ? '在线' : '离线'}终端 · ${formatCount.format(terminals.length)} 台`;
     $('terminal-scope').textContent = $('analysis-scope').textContent.replace(' · 累计统计', '');
     $('terminal-rows').innerHTML = terminals.map(terminal =>

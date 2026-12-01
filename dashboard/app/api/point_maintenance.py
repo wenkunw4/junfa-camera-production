@@ -1,8 +1,10 @@
 """Database-owned camera point maintenance with a live Feishu department check."""
+import ast
 import json
 import os
 import re
 from types import SimpleNamespace
+from typing import Annotated
 from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -57,14 +59,17 @@ def departments(request, user):
 
 
 def allowed_plots(conn, department_ids):
+    from ai_inspection_server.app import digital_scope
+    scope = digital_scope.plots(conn)
     if department_ids is None:
-        return {row["plot"] for row in db.query(conn, "SELECT DISTINCT plot FROM ai_inspection_site")}
-    marks = ",".join(["%s"] * len(department_ids))
-    rows = db.query(conn, "SELECT DISTINCT plot FROM camera_management_department "
-                          f"WHERE department_id IN ({marks})", tuple(department_ids))
-    if not rows:
-        raise HTTPException(403, "所属飞书部门尚未配置标准地块权限")
-    return {row["plot"] for row in rows}
+        rows = db.query(conn, "SELECT DISTINCT plot FROM ai_inspection_site")
+    else:
+        marks = ",".join(["%s"] * len(department_ids))
+        rows = db.query(conn, "SELECT DISTINCT plot FROM camera_management_department "
+                              f"WHERE department_id IN ({marks})", tuple(department_ids))
+        if not rows:
+            raise HTTPException(403, "所属飞书部门尚未配置标准地块权限")
+    return {row["plot"] for row in digital_scope.filter_plots(rows, scope)}
 
 
 def access(request: Request, user=Depends(load_user)):
@@ -86,6 +91,46 @@ def active_rules(conn):
                  category=cells.field(json.loads(r["fields_json"]), "摄像头位置分类")) for r in rows]
 
 
+def crop_text(raw):
+    from ai_inspection_server.app import cells
+    if isinstance(raw, dict) and "value" in raw:
+        raw = raw["value"]
+    if isinstance(raw, list) and raw and isinstance(raw[0], list):
+        return json.dumps(raw, ensure_ascii=False)
+    return cells.text(raw)
+
+
+def crop_config(text):
+    """Store JSON text so the client keeps the coordinate arrays during flattening."""
+    if not text.strip():
+        return ""
+    try:
+        regions = ast.literal_eval(text.strip())
+        if regions == []:
+            return ""
+        if not isinstance(regions, list):
+            raise ValueError()
+        if regions and isinstance(regions[0], (list, tuple)) and regions[0] and type(regions[0][0]) in (int, float):
+            regions = [regions]
+        normalized = []
+        for region in regions:
+            if not isinstance(region, (list, tuple)) or len(region) < 2:
+                raise ValueError()
+            points = []
+            for point in region:
+                if (not isinstance(point, (list, tuple)) or len(point) != 2
+                        or any(type(n) not in (int, float) or not 0 <= n < 2**31 for n in point)):
+                    raise ValueError()
+                points.append([int(n) for n in point])
+            xs, ys = zip(*points)
+            if min(xs) == max(xs) or min(ys) == max(ys):
+                raise ValueError()
+            normalized.append(points)
+        return json.dumps(normalized)
+    except (SyntaxError, ValueError, RecursionError):
+        raise HTTPException(422, "检测点位格式无效。请输入有效的像素坐标，例如 [[[100, 100], [500, 400]]]") from None
+
+
 @router.get("")
 def inventory(request: Request, plot: str = "", member=Depends(access)):
     with db.session(request.app.state.cfg.db) as conn:
@@ -102,8 +147,9 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
         rows = db.query(conn, "SELECT record_id,name,auto_no,sub_plot,scene,rule_code,status,content_hash,"
                               "last_ok_at,last_fail_at,fields_enc FROM ai_inspection_point WHERE plot=%s AND is_deleted=0 "
                               "ORDER BY sub_plot,name,record_id", (plot,))
-        from ai_inspection_server.app import camera_inventory, cells
+        from ai_inspection_server.app import camera_inventory, cells, digital_scope
         vault = _vault()
+        heartbeat_pairs = digital_scope.reported_pairs(conn) if digital_scope.plots(conn) is not None else None
         for row in rows:
             encrypted = row.pop("fields_enc")
             fields = {}
@@ -116,8 +162,12 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
             row.update(username=camera.get("username", ""), port=camera.get("port", ""), channel=camera.get("channel", ""),
                        has_password=bool(camera.get("password")))
             row.update(work_start=cells.field(fields, "开始时间"), work_duration=cells.field(fields, "工作时长"))
+            row["detect_region"] = crop_text(fields.get("检测点位"))
             missing = not (row["sub_plot"] and all(camera.get(key) for key in ("brand","ip","username","password","has_stream")))
-            row["display_status"] = "信息缺失" if missing else {"有效":"在线","无效":"离线"}.get(row["status"], "信息缺失")
+            if heartbeat_pairs is not None and (plot,row["sub_plot"]) not in heartbeat_pairs:
+                row["display_status"] = "未上线"
+            else:
+                row["display_status"] = "信息缺失" if missing else {"有效":"在线","无效":"离线"}.get(row["status"], "信息缺失")
         return dict(plot=plot, plots=plots, sites=sites, rules=rules, scenes=scenes, templates=templates, rows=rows,
                     writable=enabled(request) and not getattr(request.app.state, "point_preview", False),
                     live_test=getattr(request.app.state, "point_live_test", False))
@@ -140,6 +190,7 @@ class PointForm(BaseModel):
     version: str = Field(default="", max_length=64)
     work_start: str | None = Field(default=None, max_length=16)
     work_duration: str | None = Field(default=None, max_length=16)
+    detect_region: str | None = Field(default=None, max_length=16000)
 
 
 def _vault():
@@ -154,6 +205,8 @@ def point_password(request: Request, record_id: str, member=Depends(access), use
     if (request.headers.get("Sec-Fetch-Site") == "cross-site"
             or request.headers.get("X-Admin-Intent") != "reveal-point-password"):
         raise HTTPException(403, "请从点位详情查看密码")
+    if not enabled(request) or getattr(request.app.state, "point_preview", False):
+        raise HTTPException(403, "当前环境未开放点位凭据")
     with db.session(request.app.state.cfg.db) as conn:
         plots = allowed_plots(conn, member)
         row = db.one(conn, "SELECT plot,fields_enc FROM ai_inspection_point WHERE record_id=%s AND is_deleted=0", (record_id,))
@@ -168,6 +221,35 @@ def require_intent(request):
         raise HTTPException(403, "此环境只读，未启用点位写入")
     if request.headers.get("Sec-Fetch-Site") == "cross-site" or request.headers.get("X-Admin-Intent") != "maintain-point":
         raise HTTPException(403, "请从点位维护页面提交")
+
+
+class CredentialPage(BaseModel):
+    plot: str = Field(min_length=1, max_length=64)
+    record_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(min_length=1, max_length=25)
+
+
+@router.post("/page-passwords")
+def page_passwords(request: Request, body: CredentialPage, member=Depends(access)):
+    from fastapi.responses import JSONResponse
+    from ai_inspection_server.app.camera_inventory import connection
+    require_intent(request)
+    passwords = {}
+    with db.session(request.app.state.cfg.db) as conn:
+        if body.plot not in allowed_plots(conn, member):
+            raise HTTPException(403, "没有该标准地块的权限")
+        placeholders = ",".join(["%s"] * len(body.record_ids))
+        rows = db.query(conn, "SELECT record_id,plot,fields_enc FROM ai_inspection_point "
+                              f"WHERE plot=%s AND is_deleted=0 AND record_id IN ({placeholders})",
+                        (body.plot, *body.record_ids))
+        vault = _vault()
+        for row in rows:
+            if row["plot"] != body.plot:
+                continue
+            try:
+                passwords[row["record_id"]] = connection(vault.open(row["fields_enc"]))["password"]
+            except (RuntimeError, ValueError, KeyError):
+                continue
+    return JSONResponse({"passwords": passwords}, headers={"Cache-Control":"no-store"})
 
 
 def locked_point(conn, record_id, plots, version):
@@ -214,7 +296,7 @@ def save(request: Request, body: PointForm, record_id: str = "",
          member=Depends(access), user=Depends(load_user)):
     from ai_inspection_server.app import clock, cells, sync, db as hub_db
     require_intent(request)
-    values = {key: value.strip() for key, value in body.model_dump(exclude={"link","password","port","work_start","work_duration"}).items()}
+    values = {key: value.strip() for key, value in body.model_dump(exclude={"link","password","port","work_start","work_duration","detect_region"}).items()}
     values["link"] = body.link.get_secret_value().strip()
     if len(values["link"]) > 2048:
         raise HTTPException(422, "RTSP 地址过长")
@@ -291,6 +373,8 @@ def save(request: Request, body: PointForm, record_id: str = "",
             if duration and (not match or not 1 <= int(match[1]) <= 24):
                 raise HTTPException(422, "工作时长请输入 1 至 24 小时")
             fields["工作时长"] = str(int(match[1])) if match else ""
+        if body.detect_region is not None:
+            fields["检测点位"] = crop_config(body.detect_region)
         record_type = old["record_type"] if old else "截图"
         fields["录制类型"] = record_type
         row = dict(plot=plot, sub_plot=sub, name=values["name"], auto_no=code, scene=values["scene"],

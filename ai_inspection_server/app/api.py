@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from .config_source import database_owned
+from . import dispatch_settings, runtime_settings
 
 import datetime as dt
 import json
@@ -216,7 +217,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             values["cur_version"] = body.version[:32]
         sig = tick_sig(body.stats)
         was_offline = (m.get("last_heartbeat_at") is None
-                       or (now - m["last_heartbeat_at"]).total_seconds() > cfg.api.heartbeat_offline_min * 60)
+                       or (now - m["last_heartbeat_at"]).total_seconds() > runtime_settings.offline_minutes(conn, cfg.api.heartbeat_offline_min) * 60)
         if "tick_sig" in m and (sig != (m.get("tick_sig") or "") or was_offline):
             # 离线（休眠、断网）刚恢复：定时任务要过一会儿才打点，从现在重新计时，不算停滞
             # 只记「这组值什么时候变的」（中台时间），不拿现场时钟和中台时钟比：现场电脑常有几分钟到几小时的偏差
@@ -384,47 +385,20 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
 
     @ops.get("/sites")
     def list_sites(conn=Depends(get_conn)):
-        return {"sites": db.query(
-            conn, "SELECT plot, sub_plot, channel, mirror_feishu, is_enabled, biz_app_token, biz_table_id, "
-                  "tw_owner_id, tw_room_id, tw_cust_id, config_gen FROM ai_inspection_site ORDER BY plot, sub_plot")}
+        return {"sites": dispatch_settings.list_sites(conn)}
 
     @ops.patch("/sites")
     def patch_site(body: SitePatch, conn=Depends(get_conn)):
-        row = configpkg.site_row(conn, body.plot, body.sub_plot)
-        if row is None:
-            raise HTTPException(404, "没有这个地块")
-        values = {k: v for k, v in _dump(body, exclude={"plot", "sub_plot"}).items() if v is not None}
-        if "channel" in values and values["channel"] not in ("feishu", "tianwen", "none"):
-            raise HTTPException(422, "channel 只能是 feishu / tianwen / none")
-        for k in ("mirror_feishu", "is_enabled"):
-            if k in values:
-                values[k] = 1 if values[k] else 0
-        if values:
-            now = clock.now()
-            values["updated_at"] = now
-            db.update(conn, "ai_inspection_site", values, "id=%s", (row["id"],))
-            if values.get("channel") == "tianwen" and row["channel"] != "tianwen":
-                events.mark_tianwen_cutover(conn, row["id"], now)
-            sync.bump_site(conn, body.plot, body.sub_plot)
-        requeued = tianwen.requeue_pending_config(conn, plot=body.plot)
-        return {"ok": True, "requeued": requeued}
+        values = _dump(body, exclude={"plot", "sub_plot"}, exclude_none=True)
+        return dispatch_settings.update_site(conn, body.plot, body.sub_plot, values)
 
     @ops.get("/rules")
     def list_rules(conn=Depends(get_conn)):
-        return {"rules": db.query(
-            conn, "SELECT rule_code, scene, fs_status, tw_type_value, tw_type_path, order_threshold, sla_minutes, "
-                  "tw_enabled FROM ai_inspection_rule WHERE is_deleted=0 ORDER BY rule_code")}
+        return {"rules": dispatch_settings.list_rules(conn)}
 
     @ops.patch("/rules/{rule_code}")
     def patch_rule(rule_code: str, body: RulePatch, conn=Depends(get_conn)):
-        values = {k: v for k, v in _dump(body).items() if v is not None}
-        if "tw_enabled" in values:
-            values["tw_enabled"] = 1 if values["tw_enabled"] else 0
-        if not values or not db.update(conn, "ai_inspection_rule", values,
-                                       "rule_code=%s AND is_deleted=0", (rule_code,)):
-            if not db.one(conn, "SELECT id FROM ai_inspection_rule WHERE rule_code=%s AND is_deleted=0", (rule_code,)):
-                raise HTTPException(404, "没有这条规则")
-        return {"ok": True, "requeued": tianwen.requeue_pending_config(conn, rule_code=rule_code)}
+        return dispatch_settings.update_rule(conn, rule_code, _dump(body, exclude_none=True))
 
     @ops.get("/events")
     def list_events(status: str = "", plot: str = "", limit: int = 200, conn=Depends(get_conn)):
@@ -481,7 +455,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     @ops.get("/overview")
     def overview(conn=Depends(get_conn)):
         now = clock.now()
-        cutoff = now - dt.timedelta(minutes=cfg.api.heartbeat_offline_min)
+        cutoff = now - dt.timedelta(minutes=runtime_settings.offline_minutes(conn, cfg.api.heartbeat_offline_min))
         machines = db.one(conn, "SELECT COUNT(*) AS total, "
                                 "SUM(CASE WHEN last_heartbeat_at>=%s THEN 1 ELSE 0 END) AS online, "
                                 "SUM(CASE WHEN config_stale=1 THEN 1 ELSE 0 END) AS config_stale "

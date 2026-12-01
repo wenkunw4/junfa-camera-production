@@ -50,5 +50,24 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     assert package["model"]["fields"]["API KEY"]=="private-test-key"
     assert package["release"]["fields"]["目标版本"]=="1.2.3"
     assert package["roster"]["项目总姓名"]=="测试"
+    import json
+    from app import clock, runtime
+    from app import digital_scope as local_scope
+    from ai_inspection_server.app import digital_scope
+
+    # SQLite fixtures serialize writes; MySQL locks the project scope row.
+    original_one = digital_scope.db.one
+    if hasattr(conn, "raw"):
+        monkeypatch.setattr(digital_scope.db, "one", lambda c,sql,args=(): original_one(c,sql.removesuffix(" FOR UPDATE"),args))
+    runtime.kv_set(conn, local_scope.KEY, json.dumps(["A"]))
+    now = clock.now()
+    db.insert(conn, "ai_inspection_site", dict(plot="可重新纳入",sub_plot="已有子地块",created_at=now,updated_at=now))
+    url = "/api/manage/config/sites"
+    assert {r["plot"] for r in client.get(url).json()} == {"A"}
+    for plot, sub in (("新建地块","新建子地块"), ("可重新纳入","已有子地块")):
+        version = client.get(url+"/form").json()["version"]
+        assert client.post(url, headers=headers, json=dict(
+            version=version, changes={"标准地块":plot,"子地块":sub,"是否启用":"1"})).status_code == 200
+    assert {r["plot"] for r in client.get(url).json()} == {"A","新建地块","可重新纳入"}
     app.dependency_overrides[load_user]=lambda:CurrentUser(2,"reader","overview",False,[],source="camera_feishu")
     assert client.get("/api/manage/config/models").status_code==403
