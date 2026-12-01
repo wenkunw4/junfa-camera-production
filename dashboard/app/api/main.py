@@ -21,12 +21,22 @@ from ..config import ROOT, load
 from ..feishu import Feishu
 from . import queries as q
 from .feishu_auth import router as feishu_router
-from .auth import (COOKIE, CurrentUser, load_user, make_session, require_admin,
+from .management_session import install_management_session
+from .management import router as management_router
+from .config_maintenance import router as config_maintenance_router
+from .department_plots import router as department_plot_router
+from .point_maintenance import enabled as point_maintenance_enabled, router as point_maintenance_router
+from .auth import (POINT_API, POINT_COOKIE, COOKIE, CurrentUser, load_user, make_session, require_admin,
                    hash_password, verify_password, assert_site_allowed, effective_user)
 
 log = logging.getLogger("api")
 
 app = FastAPI(title="AI 巡检业务看板", docs_url=None, redoc_url=None)
+install_management_session(app)
+app.include_router(management_router)
+app.include_router(config_maintenance_router)
+app.include_router(department_plot_router)
+app.include_router(point_maintenance_router)
 
 
 @app.middleware("http")
@@ -38,7 +48,7 @@ async def browser_cache_policy(request: Request, call_next):
         request.scope["headers"] = [(k, v) for k, v in request.scope["headers"]
                                     if k.lower() not in (b"if-none-match", b"if-modified-since")]
     response = await call_next(request)
-    if shell or path in {"/api/me", "/api/login", "/api/logout"} or path.startswith("/api/auth/"):
+    if shell or path in {"/api/me", "/api/login", "/api/logout"} or path.startswith(("/api/auth/", "/manage", "/api/manage/", "/api/point-maintenance")):
         response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -125,6 +135,8 @@ async def login(request: Request, response: Response) -> dict:
                    (dt.datetime.now(), u["id"]))
         u = effective_user(c, u)
     token = make_session(u, cfg.api.secret_key, cfg.api.session_hours)
+    response.delete_cookie(POINT_COOKIE, path="/")
+    response.delete_cookie(POINT_COOKIE, path=POINT_API)
     response.set_cookie(COOKIE, token, httponly=True, samesite="lax",
                         max_age=cfg.api.session_hours * 3600, path="/")
     return {"username": u["username"], "display_name": u["display_name"],
@@ -134,6 +146,8 @@ async def login(request: Request, response: Response) -> dict:
 @app.post("/api/logout")
 def logout(response: Response) -> dict:
     response.delete_cookie(COOKIE, path="/")
+    response.delete_cookie(POINT_COOKIE, path="/")
+    response.delete_cookie(POINT_COOKIE, path=POINT_API)
     return {"ok": True}
 
 
@@ -142,7 +156,8 @@ def me(user: CurrentUser = Depends(load_user)) -> dict:
     return {"username": user.username, "display_name": user.display_name,
             "role": user.role, "source": user.source,
             "all_sites": user.all_sites, "site_count": len(user.site_ids),
-            "grant_count": user.grant_count}
+            "grant_count": user.grant_count, "can_manage": user.is_admin and user.source in ("local", "camera_feishu"),
+            "can_overview": user.role == "overview" and user.source == "camera_feishu"}
 
 
 # ───────────────────── 业务查询 ─────────────────────
@@ -395,12 +410,16 @@ def auth_options() -> dict:
     """前端据此决定显不显示「飞书登录」按钮。"""
     cfg = app.state.cfg
     return {"feishu": bool(cfg.api.feishu_login and cfg.feishu.app_id),
+            "point_feishu": bool(cfg.api.feishu_login and cfg.feishu.app_id and point_maintenance_enabled()),
             "password": True}
 
 
 # ───────────────────── 静态前端 ─────────────────────
 
 WEB = ROOT / "web"
+MANAGEMENT_WEB = ROOT / "management_web"
+if MANAGEMENT_WEB.exists():
+    app.mount("/manage", StaticFiles(directory=str(MANAGEMENT_WEB), html=True), name="management-web")
 if WEB.exists():
     @app.get("/")
     def index():

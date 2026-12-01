@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <title>摄像头点位维护 · 镜巡</title>
+ <link rel="stylesheet" href="./admin.css">
+ <link rel="stylesheet" href="./point-maintenance.css">
+ <script src="./point-maintenance.js" defer></script>
+</head>
+<body class="point-workspace">
+<main class="point-main">
+ <header class="point-header"><div><h1>摄像头点位维护</h1><p>按权限内的标准地块维护摄像头、连接地址和 AI 巡检规则。</p></div>
+ <div><a id="point-login" class="secondary" href="./" hidden>前往登录页</a><button class="secondary" id="point-logout" hidden>退出登录</button></div></header>
+ <p id="point-message" role="status" hidden></p>
+ <section id="point-content" hidden>
+  <div id="point-metrics" class="metric-grid" aria-label="点位统计"></div>
+  <article class="panel point-directory">
+   <div class="panel-title"><div><h2>点位台账</h2><p id="point-count" class="muted"></p></div><button class="secondary" id="batch-open" disabled>批量维护</button><button id="point-add" class="primary">新增点位</button></div>
+   <div class="point-filters">
+    <label>标准地块<select id="point-plot"></select></label>
+    <label>子地块<select id="point-sub"></select></label>
+    <label>状态<select id="point-state"><option value="">全部状态</option><option>在线</option><option>离线</option><option>信息缺失</option></select></label>
+    <label>搜索<input id="point-search" type="search" placeholder="名称、编号、IP 或规则"></label>
+   </div>
+   <div class="table-scroll"><table><thead><tr><th><input type="checkbox" id="batch-page" aria-label="选择本页点位"></th><th>摄像头 / 编号</th><th>子地块</th><th>品牌 / IP</th><th>摄像头场景</th><th>AI 规则</th><th>状态 / 最近心跳</th><th>操作</th></tr></thead><tbody id="point-rows"></tbody></table></div>
+   <footer class="table-footer"><span id="point-pagination"></span><div><button id="point-prev" class="page-button" aria-label="上一页">←</button><button id="point-next" class="page-button" aria-label="下一页">→</button></div></footer>
+  </article>
+ </section>
+</main>
+<dialog id="point-editor" class="detail-dialog" aria-labelledby="editor-title">
+ <header><h2 id="editor-title"></h2><button class="close-button" id="point-close" aria-label="关闭">×</button></header>
+ <form id="point-form" class="detail-body">
+  <div class="point-form-grid">
+   <label>摄像头名称<input name="name" required maxlength="255"></label>
+   <label>子地块<select name="sub_plot" required></select></label>
+   <label>摄像头品牌<input name="brand" list="point-brands" required maxlength="128"><datalist id="point-brands"></datalist></label>
+   <label>摄像头场景<input name="scene" readonly placeholder="由 AI 巡检规则带入"></label>
+   <label class="point-wide">AI 巡检规则<select name="rule_code" required></select></label>
+   <label>开始工作时间<input name="work_start" placeholder="00:00" maxlength="16"><small>按客户端本地时间，留空按 00:00。</small></label>
+   <label>工作时长（小时）<input name="work_duration" placeholder="24" maxlength="16"><small>填 1–24，留空按 24 小时。时段可以跨午夜。</small></label>
+   <label>摄像头 IP / 域名<input name="host" required maxlength="253" spellcheck="false"></label>
+   <label>摄像头账号<input name="username" required maxlength="255" autocomplete="off"></label>
+   <label>摄像头密码<input name="password" type="password" maxlength="255" autocomplete="new-password"><button id="point-reveal" type="button" class="secondary" hidden>查看密码</button><small id="point-stream-hint"></small></label>
+   <label>摄像头通道<input name="channel" maxlength="8" inputmode="numeric" pattern="[0-9]+"></label>
+   <label class="point-wide">RTSP 地址预览<input id="point-rtsp-preview" readonly><small>按厂家模板、通道和码流拼接，预览中的密码已隐藏。</small></label>
+  </div>
+  <p id="point-error" role="alert"></p>
+  <div class="point-actions"><button id="point-delete" type="button" class="secondary danger">删除点位</button><button class="primary" type="submit">保存点位</button></div>
+ </form>
+</dialog>
+<dialog class="detail-dialog" id="batch-dialog"><header><h2>批量维护</h2></header>
+<form id="batch-form" class="detail-body"><p id="batch-scope"></p><div class="point-form-grid">
+<label>目标子地块<select name="sub_plot"></select></label>
+<label>摄像头厂家<select name="brand"></select></label>
+<label>统一摄像头账号<input name="username" maxlength="255" autocomplete="off"></label>
+<label>统一摄像头密码<input name="password" type="password" maxlength="255" autocomplete="new-password"></label>
+</div><p>留空的项目保留原值。更换厂家会按模板更新取流地址；更新凭据时需同时填写账号和密码。</p>
+<p id="batch-message" role="status"></p><div class="point-actions"><button type="button" id="batch-cancel" class="secondary">取消</button><button class="primary">确认批量保存</button></div></form></dialog>
+</body>
+</html>

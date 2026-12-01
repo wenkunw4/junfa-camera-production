@@ -1,0 +1,182 @@
+import datetime as dt
+
+from app.camera_inventory import classify, connection
+
+API = '/ai_inspection/v1/admin/cameras'
+ADMIN = {'Authorization': 'Bearer admin-token'}
+
+
+def test_inventory_privacy_and_filters(client, synced):
+    assert client.get(API).status_code == 401
+    r = client.get(API, headers=ADMIN)
+    assert r.status_code == 200
+    assert r.headers['cache-control'] == 'no-store'
+    assert 'Cam-Pass-1' not in r.text and 'rtsp://' not in r.text
+    data = r.json()
+    assert data['total'] == 3
+    assert data['summary']['offline'] == 0
+    assert data['summary']['incomplete'] == 3
+    assert data['summary']['eligible'] == 0
+    assert data['summary']['healthy'] == 0
+    row = next(x for x in data['rows'] if x['id'] == 'recP1')
+    assert row['ip'] == '10.0.0.1' and row['has_password']
+    assert 'username' not in row and 'password' not in row
+    assert client.get(API, headers=ADMIN, params={'q':'Cam-Pass-1'}).json()['total'] == 0
+    assert client.get(API, headers=ADMIN, params={'q':'10.0.0.1'}).json()['total'] == 1
+    assert client.get(API, headers=ADMIN, params={'sub_plot':''}).json()['total'] == 2
+    assert client.get(API, headers=ADMIN, params={'page':2,'size':2}).json()['rows'][0]['id']
+    assert client.get(API, headers=ADMIN, params={'status':'bad'}).status_code == 422
+
+
+def test_credentials_require_admin_and_are_separate(client, synced):
+    assert client.post(API+'/recP1/credentials').status_code == 401
+    r = client.post(API+'/recP1/credentials', headers=ADMIN)
+    assert r.json() == {'username':'admin','password':'Cam-Pass-1'}
+    assert r.headers['cache-control'] == 'no-store'
+    assert client.post(API+'/missing/credentials', headers=ADMIN).status_code == 404
+
+
+def test_connection_preserves_secret_and_decodes_rtsp():
+    c = connection({'link':[{'text':'rtsp://user:p%40ss@10.0.0.1:554/a'}],
+                    '摄像头密码':[{'text':' secret '}]})
+    assert c['password'] == ' secret '
+    assert c['ip'] == '10.0.0.1' and c['port'] == '554'
+    assert not c['brand']
+    assert connection({'link':'rtsp://u:p%40ss@host/x'})['password'] == 'p@ss'
+    assert connection({'link':'rtsp://['})['ip'] == ''
+
+
+def test_completeness_and_deleted_assets(client, synced, conn, ctx):
+    from app import db
+    fields={'摄像头品牌':'测试品牌','摄像头IP':'192.0.2.1','摄像头账号':'test','摄像头密码':' secret ', 'link':'rtsp://test:secret@192.0.2.1/a'}
+    db.execute(conn, "UPDATE ai_inspection_point SET fields_enc=%s, sub_plot='子地块' WHERE record_id=%s",
+               (ctx.vault.seal(fields),'recP1'))
+    r=client.get(API,headers=ADMIN,params={'incomplete':'true'}).json()
+    assert r['total']==2 and r['summary']['incomplete']==2
+    assert client.get(API,headers=ADMIN,params={'brand':'测试品牌'}).json()['total']==1
+    db.execute(conn, 'UPDATE ai_inspection_point SET is_deleted=1 WHERE record_id=%s',('recP1',))
+    assert client.get(API,headers=ADMIN).json()['total']==2
+    assert client.post(API+'/recP1/credentials',headers=ADMIN).status_code==404
+
+
+def test_status_uses_validity_and_missing_takes_priority():
+    assert classify({'status':'有效'}) == 'healthy'
+    assert classify({'status':'无效'}) == 'offline'
+    assert classify({'fs_status':'有效'}) == 'healthy'
+    assert classify({'status':'无效','fs_status':'有效'}) == 'offline'
+    assert classify({'status':'有效','missing':['sub_plot']}) == 'incomplete'
+    assert classify({'status':'无效','missing':['password']}) == 'incomplete'
+    assert classify({'status':''}) == 'incomplete'
+
+
+def test_site_summary_groups_by_standard_plot(client, synced, conn):
+    from app import db
+    db.execute(conn, "UPDATE ai_inspection_point SET sub_plot='子地块甲' WHERE record_id='recP2'")
+    data=client.get(API,headers=ADMIN).json()
+    assert data['summary']['sites']==2
+    group=next(g for g in data['sites'] if g['total']==2)
+    assert group['sub_plots']==['子地块甲']
+    db.execute(conn, "UPDATE ai_inspection_point SET plot='' WHERE record_id='recP3'")
+    data=client.get(API,headers=ADMIN).json()
+    assert data['summary']['sites']==1
+    assert data['summary']['missing_plot']==1
+    assert data['rows'][-1]['id']=='recP3'
+
+
+def test_runtime_eligibility_requires_all_fields_and_active_status(client, synced, conn, ctx):
+    from app import db
+    fields={'品牌':'品牌甲','link':'rtsp://admin:secret@192.0.2.1/a'}
+    db.execute(conn, "UPDATE ai_inspection_point SET fields_enc=%s, sub_plot='子地块', fs_status='有效' WHERE record_id='recP1'", (ctx.vault.seal(fields),))
+    def row():
+        return next(r for r in client.get(API,headers=ADMIN).json()['rows'] if r['id']=='recP1')
+    assert row()['eligible'] and row()['status']=='healthy'
+    for field in ('plot','sub_plot'):
+        old=row()[field]
+        db.execute(conn, f"UPDATE ai_inspection_point SET {field}='' WHERE record_id='recP1'")
+        assert not row()['eligible'] and field in row()['missing']
+        assert row()['status']=='incomplete'
+        db.execute(conn, f"UPDATE ai_inspection_point SET {field}=%s WHERE record_id='recP1'", (old,))
+    db.execute(conn, "UPDATE ai_inspection_point SET status='无效', fs_status='无效' WHERE record_id='recP1'")
+    assert row()['status']=='offline' and not row()['missing']
+    db.execute(conn, "UPDATE ai_inspection_point SET status='', fs_status='' WHERE record_id='recP1'")
+    assert not row()['eligible']
+    fields.pop('link')
+    db.execute(conn, "UPDATE ai_inspection_point SET fields_enc=%s WHERE record_id='recP1'", (ctx.vault.seal(fields),))
+    assert 'stream' in row()['missing'] and row()['status']=='incomplete'
+
+
+def test_offline_error_log_is_redacted(client, synced, conn, ctx):
+    from app import db
+    fields={'品牌':'品牌甲','link':'rtsp://admin:secret@192.0.2.1/a'}
+    db.execute(conn, "UPDATE ai_inspection_point SET fields_enc=%s, sub_plot='子地块', status='无效', err_log=%s WHERE record_id='recP1'", (ctx.vault.seal(fields),'timeout rtsp://admin:secret@192.0.2.1/a password=secret'))
+    data=client.get(API,headers=ADMIN).json()
+    row=next(r for r in data['rows'] if r['id']=='recP1')
+    assert row['status']=='offline'
+    assert 'timeout' in row['error_log']
+    assert 'secret' not in row['error_log'] and 'rtsp://' not in row['error_log']
+    assert data['summary']['total']==sum(data['summary'][k] for k in ('healthy','offline','incomplete'))
+
+
+def test_heartbeat_uses_latest_existing_status_time(client,synced,conn):
+    from app import db
+    from app.camera_inventory import stamp
+    older=dt.datetime(2026,11,26,10)
+    newer=dt.datetime(2026,11,26,11)
+    for ok,fail,expected in [(None,None,None),(older,None,older),(None,newer,newer),(older,newer,newer),(newer,older,newer)]:
+        db.execute(conn,'UPDATE ai_inspection_point SET last_ok_at=%s,last_fail_at=%s WHERE record_id=%s',(ok,fail,'recP1'))
+        row=next(r for r in client.get(API,headers=ADMIN).json()['rows'] if r['id']=='recP1')
+        assert row['heartbeat_at']==stamp(expected)
+        assert row['last_ok']==stamp(ok) and row['last_fail']==stamp(fail)
+        assert row['last_ai_at'] is None
+
+
+def test_latest_dispatch_uses_confirmed_orders_only(client,machine,conn,now):
+    from app import db, clock
+    from app.camera_inventory import stamp
+    from test_events_feishu import new_event
+    first=clock.now()
+    for minutes,state,point in [(0,'created','recP1'),(5,'created','recP1'),(10,'failed','recP1'),(15,'verifying','recP1')]:
+        eid=new_event(client,machine)
+        sent=first+dt.timedelta(minutes=minutes)
+        db.insert(conn,'ai_inspection_order',dict(event_id=eid,channel='tianwen',state=state,sent_at=sent,created_at=sent,updated_at=sent))
+    rows=client.get(API,headers=ADMIN).json()['rows']
+    assert next(r for r in rows if r['id']=='recP1')['last_dispatch_at']==stamp(first+dt.timedelta(minutes=5))
+    assert next(r for r in rows if r['id']=='recP2')['last_dispatch_at'] is None
+
+
+def test_statistics_ignore_detail_filters(client,synced):
+    baseline=client.get(API,headers=ADMIN).json()
+    for filters in ({'q':'no-such-camera'},{'brand':'no-such-brand'},{'scene':'no-such-scene'},{'status':'healthy'},{'incomplete':'true'}):
+        result=client.get(API,headers=ADMIN,params=filters).json()
+        assert result['summary']==baseline['summary']
+        assert result['brands']==baseline['brands']
+    point=baseline['rows'][0]
+    scoped=client.get(API,headers=ADMIN,params={'plot':point['plot'],'sub_plot':point['sub_plot']}).json()
+    assert scoped['summary']['total']==scoped['total']
+    no_stats=client.get(API,headers=ADMIN,params={'include_stats':'false'}).json()
+    assert no_stats['summary']=={} and no_stats['sites']==[]
+
+
+def test_order_metrics_use_remote_misjudgment_and_site_scope(client,machine,conn):
+    from app import db, clock
+    from test_events_feishu import new_event
+    for state,reason,misjudge in [('created','tianwen_void',1),('created','ops_closed',1),('created','',0),('failed','tianwen_void',1)]:
+        eid=new_event(client,machine)
+        db.update(conn,'ai_inspection_event',dict(close_reason=reason,is_misjudge=misjudge),'event_id=%s',(eid,))
+        db.insert(conn,'ai_inspection_order',dict(event_id=eid,channel='tianwen',state=state,tw_order_id=eid,sent_at=clock.now(),created_at=clock.now(),updated_at=clock.now()))
+        if reason=='tianwen_void':
+            db.update(conn,'ai_inspection_order',dict(handling_status=2,ai_misjudge_note='天问反馈'),'event_id=%s',(eid,))
+    db.update(conn,'ai_inspection_point',dict(scene='点位关联场景'),'record_id=%s',('recP1',))
+    result=client.get(API,headers=ADMIN).json()
+    assert result['misjudge_analysis']['scenes']==[{'scene':'点位关联场景','dispatched':3,'misjudged':1}]
+    summary=result['summary']
+    assert summary['completed_orders']==0
+    assert summary['in_progress_orders']==2
+    rows=client.get(API,headers=ADMIN).json()['rows']
+    assert next(r for r in rows if r['id']=='recP1')['ai_misjudged']==1
+    assert summary['dispatched_orders']==3
+    assert summary['ai_misjudged']==1
+    assert summary['ai_misjudge_rate']==1/3
+    summary=client.get(API,headers=ADMIN,params={'plot':'不存在的地块'}).json()['summary']
+    assert summary['dispatched_orders']==0 and summary['ai_misjudged']==0
+    assert summary['ai_misjudge_rate'] is None

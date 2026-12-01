@@ -12,6 +12,7 @@ from typing import Dict, List, Set, Tuple
 
 from . import cells, clock, db, outbox
 from .runtime import Ctx
+from .config_source import database_owned
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,9 @@ def _state(conn, key: str) -> dict:
 def run_once(conn, ctx: Ctx, force: bool = False, allow_shrink: bool = False) -> dict:
     """同步一轮，返回 {表: 'skip' | 'ok:改动行数' | 'error:原因'}"""
     cfg = ctx.cfg
+    active = [key for key in ORDER if not database_owned(key)]
+    if not active:
+        return dict.fromkeys(ORDER, "database")
     try:
         revisions = ctx.feishu.table_revisions(cfg.feishu.main_app_token)
     except Exception as e:  # noqa: BLE001 - 拿不到 revision 就按全量读
@@ -52,7 +56,7 @@ def run_once(conn, ctx: Ctx, force: bool = False, allow_shrink: bool = False) ->
         revisions = {}
     summary: Dict[str, str] = {}
     touched: Set[Site] = set()
-    for key in ORDER:
+    for key in active:
         state = _state(conn, key)
         now = clock.now()
         rev = revisions.get(table_id(ctx, key))

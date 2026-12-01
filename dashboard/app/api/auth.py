@@ -12,6 +12,10 @@ import json
 import os
 import secrets
 import time
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from weakref import WeakKeyDictionary
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request
@@ -99,20 +103,142 @@ def effective_user(conn, user: dict) -> dict:
     return user
 
 
+POINT_COOKIE = "camera_point_session"
+POINT_API = "/api/point-maintenance"
+
+
+_member_workers = ThreadPoolExecutor(max_workers=6)
+_member_locks = [threading.Lock() for _ in range(32)]
+_member_cache = WeakKeyDictionary()
+_cache_lock = threading.Lock()
+
+
+def _department_members(client, department_id):
+    # Keep snapshots per client/tenant. Never cache partial pages or failed reads.
+    with _member_locks[hash(department_id) % len(_member_locks)]:
+        with _cache_lock:
+            cache = _member_cache.setdefault(client, {})
+            cached = cache.get(department_id)
+        if cached and time.monotonic() < cached[0]:
+            return cached[1]
+        params = dict(department_id=department_id, department_id_type="open_department_id",
+                      user_id_type="open_id", page_size=50)
+        members = set()
+        seen = set()
+        while True:
+            page = client.call("GET", "/contact/v3/users/find_by_department", params=params)
+            members.update(item["open_id"] for item in page["items"] if item.get("open_id"))
+            if not page.get("has_more"):
+                break
+            token = page.get("page_token")
+            if not token or token in seen:
+                raise ValueError("invalid contacts page token")
+            seen.add(token)
+            params["page_token"] = token
+        with _cache_lock:
+            cache[department_id] = (time.monotonic() + 60, members)
+        return members
+
+
+def camera_departments(request, open_id, *, roles_only=False):
+    from urllib.parse import quote
+
+    try:
+        result = request.app.state.feishu.call(
+            "GET", "/contact/v3/users/" + quote(open_id, safe=""),
+            params={"user_id_type": "open_id", "department_id_type": "open_department_id"},
+        )
+    except Exception:
+        raise HTTPException(503, "暂时无法读取飞书组织架构，请重试") from None
+    ids = [key for key in (result.get("user", {}).get("department_ids") or [])
+           if isinstance(key, str) and key.startswith("od-") and len(key) <= 64]
+    if ids:
+        return ids
+
+    # Some app grants omit department_ids from the user resource even though
+    # the same tenant can read direct department members.
+    with db.session(request.app.state.cfg.db) as conn:
+        sql = "SELECT department_id FROM camera_management_department_role"
+        if not roles_only:
+            sql += " UNION SELECT department_id FROM camera_management_department"
+        ids = [row["department_id"] for row in db.query(conn, sql)]
+    try:
+        read_members = partial(_department_members, request.app.state.feishu)
+        return [key for key, members in zip(ids, _member_workers.map(read_members, ids))
+                if open_id in members]
+    except Exception:
+        raise HTTPException(503, "暂时无法核对飞书部门成员，请重试") from None
+
+
+def camera_role(conn, department_ids):
+    if not department_ids:
+        return "viewer"
+    marks = ",".join(["%s"] * len(department_ids))
+    rows = db.query(conn, "SELECT role FROM camera_management_department_role "
+                          f"WHERE department_id IN ({marks})", tuple(department_ids))
+    roles = {row["role"] for row in rows}
+    if "admin" in roles:
+        return "admin"
+    return "overview" if "overview" in roles else "viewer"
+
+
+def camera_session_path(path):
+    return (path == POINT_API or path.startswith(POINT_API + "/")
+            or path == "/api/me" or path.startswith("/api/manage/"))
+
+
+MANAGEMENT_COOKIE = "camera_management_session"
+
+
+def credential_version(account):
+    return hashlib.sha256(account["password_hash"].encode()).hexdigest()
+
+
+def management_account(cfg, field, value):
+    with db.session(cfg, autocommit=True) as conn:
+        return db.one(conn, "SELECT id,username,password_hash,display_name,role,is_active "
+                            f"FROM camera_management_user WHERE {field}=%s", (value,))
+
+
+def load_management_user(request: Request):
+    cfg = request.app.state.cfg
+    token = request.cookies.get(MANAGEMENT_COOKIE)
+    session = _unsign(token, cfg.api.secret_key) if token else None
+    if not session or session.get("aud") != "camera-management":
+        raise HTTPException(401, "请使用独立管理后台账号登录")
+    account = management_account(cfg.db, "id", session.get("uid"))
+    if not account or not account["is_active"] or session.get("credential_version") != credential_version(account):
+        raise HTTPException(401, "登录会话无效")
+    if account["role"] != "admin":
+        raise HTTPException(403, "需要管理员权限")
+    return CurrentUser(account["id"], account["username"], "admin", True, [], display_name=account["display_name"])
+
+
 def load_user(request: Request) -> CurrentUser:
     app = request.app
-    token = request.cookies.get(COOKIE) or ""
+    point_token = request.cookies.get(POINT_COOKIE) if camera_session_path(request.url.path) else None
+    if camera_session_path(request.url.path) and request.url.path != "/api/me" and not point_token:
+        return load_management_user(request)
+    token = point_token or request.cookies.get(COOKIE) or ""
     auth = request.headers.get("Authorization", "")
     if not token and auth.startswith("Bearer "):
         token = auth[7:]
     data = _unsign(token, app.state.cfg.api.secret_key) if token else None
-    if not data:
+    if not data or bool(point_token) != (data.get("aud") == "camera-points"):
         raise HTTPException(401, "未登录或会话已过期")
     with db.session(app.state.cfg.db, autocommit=True) as conn:
         u = db.one(conn, "SELECT * FROM dash_user WHERE id=%s AND is_active=1",
                    (data["uid"],))
         if not u:
             raise HTTPException(401, "账号不存在或已停用")
+        if point_token:
+            if not u.get("open_id"):
+                raise HTTPException(401, "飞书身份已失效")
+            ids = camera_departments(request, u["open_id"])
+            role = camera_role(conn, ids)
+            request.state.camera_departments = ids
+            return CurrentUser(u["id"], u["username"], role, role == "admin", [],
+                               open_id=u["open_id"], source="camera_feishu", display_name=u.get("display_name"))
         u = effective_user(conn, u)
         n = db.scalar(conn, "SELECT COUNT(*) FROM dash_grant WHERE user_id=%s", (u["id"],))
         sites = [r["site_id"] for r in db.query(

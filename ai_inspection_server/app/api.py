@@ -6,6 +6,8 @@
 """
 from __future__ import annotations
 
+from .config_source import database_owned
+
 import datetime as dt
 import json
 import logging
@@ -45,6 +47,19 @@ class PointStatus(BaseModel):
 
 class PointStatusBatch(BaseModel):
     items: List[PointStatus]
+
+
+class PointRuntime(BaseModel):
+    record_id: str = Field(max_length=64)
+    at: int = Field(gt=0)
+    run_status: str
+    error_code: str = ''
+    last_ai_at: Optional[int] = Field(default=None, gt=0)
+    heartbeat_at: Optional[int] = Field(default=None, gt=0)
+
+
+class PointRuntimeBatch(BaseModel):
+    items: List[PointRuntime] = Field(max_length=500)
 
 
 class EventIn(BaseModel):
@@ -215,6 +230,11 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         return {"ok": True, "config_version": current, "server_time": clock.to_ms(now)}
 
     # ── 点位取图状态 ──
+    @site.post('/points/runtime')
+    def point_runtime_report(body: PointRuntimeBatch, m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        from .point_runtime import ingest
+        return ingest(conn,m,body.items)
+
     @site.post("/points/status")
     def points_status(body: PointStatusBatch, m: dict = Depends(machine_of), conn=Depends(get_conn)):
         changed, ignored = 0, 0
@@ -233,7 +253,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             current = p["status"] or POINT_ACTIVE      # 飞书里空着的状态按「有效」算
             if item.status != current:
                 values.update({"status": item.status, "status_changed_at": at,
-                               "writeback_pending": 1 if item.status != (p["fs_status"] or POINT_ACTIVE) else 0})
+                               "writeback_pending": 1 if not database_owned("points") and item.status != (p["fs_status"] or POINT_ACTIVE) else 0})
                 if item.status == POINT_INACTIVE:
                     values["err_log"] = item.err_log[:500]
                 changed += 1
@@ -318,6 +338,29 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
 
     # ── 运维接口 ──
     ops = APIRouter(prefix=API_PREFIX + "/admin", dependencies=[Depends(admin)])
+
+    @ops.get("/cameras")
+    def camera_inventory(plot: str = "", sub_plot: Optional[str] = None, brand: str = "",
+                         scene: str = "", status: str = "", incomplete: bool = False, include_stats: bool = True, q: str = Query("", max_length=200),
+                         page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100), conn=Depends(get_conn)):
+        from . import camera_inventory as inventory
+        if status and status not in inventory.LABELS:
+            raise HTTPException(422, "状态筛选无效")
+        data = inventory.snapshot(conn, ctx, plot=plot, sub_plot=sub_plot, brand=brand,
+                                  scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats)
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    @ops.post("/cameras/{record_id}/credentials")
+    def camera_credentials(record_id: str, conn=Depends(get_conn)):
+        from . import camera_inventory as inventory
+        try:
+            data = inventory.credentials(conn, ctx, record_id)
+        except Exception:
+            raise HTTPException(503, "凭据暂不可读取，请检查中台数据密钥") from None
+        if data is None:
+            raise HTTPException(404, "摄像头不存在或已删除")
+        log.info("camera_credentials_read record_id=%s", record_id)
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     @ops.post("/machines")
     def create_machine(body: MachineIn, conn=Depends(get_conn)):

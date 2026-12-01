@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>镜巡 · 设备管理中心</title><link rel="stylesheet" href="./admin.css"></head>
+<body>
+<svg class="icon-defs" aria-hidden="true"><defs>
+<symbol id="i-camera" viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="11" rx="3"/><path d="m16 11 5-3v9l-5-3M7 7l1-3h4l1 3"/></symbol>
+<symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+<symbol id="i-site" viewBox="0 0 24 24"><path d="M4 21V5l9-3v19M13 9h7v12M2 21h20M7 7h3M7 11h3M7 15h3M16 12h1M16 16h1"/></symbol>
+<symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 3 8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM8 12l3 3 5-6"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5M5 7a8 8 0 0 1 14-1l1 6M4 12l1 6a8 8 0 0 0 14-1"/></symbol>
+<symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+<symbol id="i-down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></symbol>
+<symbol id="i-alert" viewBox="0 0 24 24"><path d="m12 3 10 18H2zM12 9v5M12 17v1"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+</defs></svg>
+<div id="auth" class="auth-screen" hidden>
+  <div class="auth-art"><div class="brand-mark"><svg><use href="#i-camera"/></svg></div><span class="eyebrow">JUNFA · CAMERA OPERATIONS</span><h1>每一个视角<br>都清晰在握。</h1><p>连接地块与设备，让日常管理更从容。</p><div class="auth-orbit"><span></span><span></span><span></span><svg><use href="#i-camera"/></svg></div><small>镜巡 / 设备管理中心</small></div>
+  <div class="auth-form">
+    <button id="auth-switch" class="secondary auth-switch" type="button">管理端登录</button>
+    <div class="auth-entry">
+      <section id="point-sign-in"><h2>登录摄像头点位维护</h2><p>通过飞书授权进入所属地块的点位工作台。</p>
+        <a id="feishu-login" class="primary full" href="/api/auth/feishu/login?next=%2Fmanage%2Fpoint-maintenance.html" aria-disabled="true">飞书授权登录 <span>→</span></a>
+        <p id="feishu-unavailable" class="muted" hidden>此环境尚未启用飞书授权。</p>
+      </section>
+      <section id="admin-sign-in" hidden><h2>管理端登录</h2><p>使用管理端账号和密码。</p>
+        <form id="login-form"><label>账号<input name="username" autocomplete="username" required placeholder="输入管理员账号"></label><label>密码<input name="password" type="password" autocomplete="current-password" required placeholder="输入登录密码"></label><button class="primary full" type="submit">登录 <span>→</span></button></form>
+      </section>
+      <p id="login-error" class="error-text" role="alert"></p>
+    </div>
+  </div>
+</div>
+<div id="shell" class="shell" hidden>
+ <aside class="sidebar"><a class="brand" href="./"><span class="brand-mark"><svg><use href="#i-camera"/></svg></span><span>镜巡<small>设备管理中心</small></span><span class="brand-dot"></span></a>
+ <span class="nav-caption">工作空间</span><nav aria-label="管理导航">
+<button class="nav-item active" data-view="overview"><svg aria-hidden="true"><use href="#i-grid"/></svg>运行总览<span>01</span></button><details id="details-menu"  open><summary class="nav-item" ><svg aria-hidden="true"><use href="#i-site"/></svg>地块点位明细<span>02</span></summary><div class="submenu"><button class="nav-item" data-view="cameras"><svg aria-hidden="true"><use href="#i-camera"/></svg>摄像头台账<span>02.1</span></button><button class="nav-item" data-view="sites"><svg aria-hidden="true"><use href="#i-site"/></svg>地块管理<span>02.2</span></button><button class="nav-item" data-view="quality"><svg aria-hidden="true"><use href="#i-shield"/></svg>信息缺失<span>02.3</span></button></div></details><button class="nav-item" data-view="misjudge"><svg aria-hidden="true"><use href="#i-eye"/></svg>AI 误判分析<span>03</span></button><details id="system-menu" hidden open><summary class="nav-item" ><svg aria-hidden="true"><use href="#i-grid"/></svg>系统管理<span>04</span></summary><div class="submenu"><button class="nav-item" data-module="department-plots"><svg aria-hidden="true"><use href="#i-site"/></svg>地块与飞书部门<span>04.1</span></button><button class="nav-item" data-module="department-roles"><svg aria-hidden="true"><use href="#i-shield"/></svg>角色权限管理<span>04.2</span></button></div></details><details id="maintenance-menu" hidden><summary class="nav-item"><svg><use href="#i-grid"/></svg>基础数据<span>05</span></summary><div class="submenu"><button class="nav-item" data-module="point-maintenance"><svg aria-hidden="true"><use href="#i-camera"/></svg>摄像头点位维护<span>05.1</span></button><button class="nav-item" data-module="config-rules" data-kind="rules"><svg><use href="#i-shield"/></svg>巡检规则<span>05.2</span></button><button class="nav-item" data-module="config-sites" data-kind="sites"><svg><use href="#i-site"/></svg>地块与子地块<span>05.3</span></button><button class="nav-item" data-module="config-models" data-kind="models"><svg><use href="#i-camera"/></svg>模型与远程维护<span>05.4</span></button><button class="nav-item" data-module="config-roster" data-kind="roster"><svg><use href="#i-site"/></svg>地块人员名册<span>05.5</span></button><button class="nav-item" data-module="config-releases" data-kind="releases"><svg><use href="#i-down"/></svg>客户端版本发布<span>05.6</span></button><button class="nav-item" data-module="config-templates" data-kind="templates"><svg><use href="#i-grid"/></svg>厂家 RTSP 模板<span>05.7</span></button></div></details></nav>
+ <button class="back-link" data-view="overview">返回管理首页</button><div class="sidebar-bottom"><span class="avatar">管</span><div><strong id="username">管理员</strong><small>设备管理权限</small></div><button id="change-password" hidden title="修改密码" aria-label="修改密码">🔑</button><button id="logout" title="退出登录" aria-label="退出登录">↪</button></div></aside>
+ <main>
+ <header class="topbar"><div class="breadcrumb">管理工作台 <span>/</span> <b id="breadcrumb">运行总览</b></div><div class="top-meta"><span class="pill">只读管理</span><span id="today"></span></div></header>
+ <div id="module-host" hidden></div>
+ <div class="workspace" id="report-workspace">
+ <div id="demo-banner" class="demo-banner" hidden>本地设计预览 · 以下均为合成演示数据，不连接生产系统。</div>
+ <section class="page-heading"><div><div class="eyebrow">CAMERA OPERATIONS</div><h1 id="page-title">设备运行总览<span class="title-dot"></span></h1><p id="page-subtitle">看清每个地块的设备状态，让问题及时被发现。</p></div><div class="heading-actions"><button id="refresh" class="secondary"><svg><use href="#i-refresh"/></svg>刷新数据</button><button id="export" class="primary"><svg><use href="#i-down"/></svg>导出明细</button></div></section>
+ <div id="status-message" role="status" class="status-message" hidden></div>
+ <section class="filters" aria-label="设备筛选"><label class="search-field"><svg><use href="#i-search"/></svg><input id="search" placeholder="搜索摄像头、编号或 IP" aria-label="搜索摄像头、编号或 IP"></label><label><span class="sr-only">标准地块</span><select id="plot"><option value="">全部标准地块</option></select></label><label><span class="sr-only">子地块</span><select id="sub-plot"><option value="">全部子地块</option></select></label><label><span class="sr-only">品牌</span><select id="brand"><option value="">全部品牌</option></select></label><label><span class="sr-only">场景</span><select id="scene"><option value="">全部场景</option></select></label><button class="text-button" id="reset">重置</button></section>
+ <div id="loading" class="loading" role="status">正在读取设备目录…</div>
+ <div id="content" hidden>
+ <div id="analysis-scope" class="analysis-scope"></div>
+ <section id="metrics" class="metrics" aria-label="设备统计"></section>
+ <section id="overview-panels" class="overview-panels">
+ <article class="panel health-panel"><div class="panel-title"><h2>设备状态分布</h2><span class="muted">仅按标准地块 / 子地块统计</span></div><div class="health-content"><div id="health-donut" class="donut"><div><strong id="health-rate">—</strong><span>摄像头在线占比</span></div></div><div id="status-legend" class="status-legend"></div></div><div class="panel-foot"><span class="small-dot"></span>以设备总数为分母，信息缺失单独计入</div></article>
+ <article class="panel health-panel"><div class="panel-title"><h2>终端状态分布</h2><span class="muted">按终端心跳</span></div><div class="health-content"><div id="terminal-donut" class="donut"><div><strong id="terminal-rate">—</strong><span>终端在线占比</span></div></div><div id="terminal-legend" class="status-legend"></div></div><div class="panel-foot">以当前地块范围内已启用且未撤销的终端总数为分母</div></article>
+ <article class="panel brand-panel"><div class="panel-title"><h2>设备品牌分布</h2><span class="mini-label">ASSETS</span></div><div id="brands" class="bars"></div><div class="panel-foot">未登记品牌不会根据 RTSP 路径推测</div></article>
+ <article class="panel focus-panel"><span class="eyebrow">FOCUS TODAY</span><h2>先关注这些设备</h2><p>集中处理异常与资料缺失，<br>少一些来回查找。</p><div id="focus-items"></div><div class="focus-bottom"><svg><use href="#i-shield"/></svg>账号与密码按需查看</div></article>
+ </section>
+ <section id="sites-panel" class="panel sites-panel" hidden><div class="panel-title"><h2>地块运行情况</h2><span class="muted">客户端心跳与摄像头状态分别呈现</span></div><div id="site-cards" class="site-cards"></div></section>
+ <section id="misjudge-panel" hidden>
+  <article class="panel trend-panel"><div class="panel-title"><div><h2>派单与误判趋势</h2><p class="muted">近 30 天 · 按派单日期归组，使用工单当前处理状态</p></div><span class="trend-key"><i></i> 已派工单 <i></i> AI 误判</span></div><div id="order-trend"></div></article>
+  <div class="misjudge-grid">
+   <article class="panel"><div class="panel-title"><h2>高发地块</h2><span class="muted">误判次数前 10</span></div><div class="table-scroll"><table><thead><tr><th>标准地块</th><th>误判</th><th>派单</th><th>误判率</th></tr></thead><tbody id="misjudge-plots"></tbody></table></div></article>
+   <article class="panel"><div class="panel-title"><h2>高发摄像头</h2><span class="muted">误判次数前 10</span></div><div class="table-scroll"><table><thead><tr><th>点位 / 地块</th><th>误判</th><th>派单</th><th>误判率</th></tr></thead><tbody id="misjudge-points"></tbody></table></div></article>
+  </div>
+  <div class="misjudge-grid misjudge-dimensions">
+   <article class="panel"><div class="panel-title"><div><h2>摄像头场景误判分布</h2><p class="muted">按关联点位的场景统计 · 条形长度表示误判工单数</p></div></div><div id="misjudge-scenes" class="scene-chart"></div></article>
+   <article class="panel"><div class="panel-title"><h2>高发 AI 规则</h2><span class="muted">按误判次数排序</span></div><div class="table-scroll"><table><thead><tr><th>规则名称 / 编号</th><th>误判</th><th>派单</th><th>误判率</th></tr></thead><tbody id="misjudge-rules"></tbody></table></div></article>
+  </div>
+  <article class="panel misjudge-reasons"><div class="panel-title"><h2>误判说明</h2><span id="misjudge-notes-count" class="muted"></span></div><div class="table-scroll"><table><thead><tr><th>天问反馈原文（相同说明合并）</th><th>工单数</th></tr></thead><tbody id="misjudge-reasons"></tbody></table></div></article>
+ </section>
+ <section id="inventory-panel" class="panel inventory-panel"><div class="panel-title inventory-title"><div><h2 id="table-title">摄像头明细 <span id="total-badge" class="count-badge">0</span></h2><p class="muted" id="table-note">点击设备名称，查看连接信息与状态依据</p></div><select id="status-filter" aria-label="状态筛选"><option value="">全部状态</option><option value="healthy">在线</option><option value="offline">离线</option><option value="incomplete">信息缺失</option></select></div>
+ <div class="table-scroll"><table><thead><tr><th>摄像头 / 编号</th><th>所属标准地块</th><th>品牌 / IP 地址</th><th>运行状态</th><th>场景</th><th>连接资料</th><th>最近摄像头心跳时间</th><th>最近一次派单时间</th><th>AI 误判工单数</th><th>报错日志</th><th><span class="sr-only">详情</span></th></tr></thead><tbody id="camera-rows"></tbody></table></div>
+ <div id="empty" class="empty" hidden><svg><use href="#i-search"/></svg><h3>没有符合条件的设备</h3><p>试着减少筛选条件，或等待飞书数据同步。</p><button class="secondary" id="empty-reset">清除筛选</button></div>
+ <footer class="table-footer"><span id="pagination-info"></span><div><button id="prev" class="page-button" aria-label="上一页">←</button><span id="page-number"></span><button id="next" class="page-button" aria-label="下一页">→</button></div></footer></section>
+ <footer class="workspace-footer"><span>镜巡 · JUNFA CAMERA OPERATIONS</span><span id="sync-time">等待同步信息</span></footer>
+ </div></div></main></div>
+<dialog id="detail" class="detail-dialog"><header><div><span class="eyebrow">CAMERA DETAILS</span><h2 id="detail-title"></h2></div><button id="close-detail" class="close-button" aria-label="关闭详情">×</button></header><div id="detail-body"></div></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<dialog id="terminal-dialog" class="detail-dialog terminal-dialog" aria-labelledby="terminal-title">
+ <header><div><h2 id="terminal-title"></h2><p id="terminal-scope" class="muted"></p></div><button id="close-terminals" class="close-button" aria-label="关闭终端明细">×</button></header>
+ <div class="table-scroll"><table><thead><tr><th>终端编号</th><th>标准地块</th><th>子地块</th><th>客户端版本</th><th>最近心跳</th></tr></thead><tbody id="terminal-rows"></tbody></table></div>
+</dialog>
+<script src="./admin.js" defer></script><dialog id="password-dialog">
+ <form id="password-form" class="detail-body">
+  <h2>修改管理员密码</h2>
+  <p><label>当前密码 <input name="current_password" type="password" required maxlength="256" autocomplete="current-password"></label></p>
+  <p><label>新密码 <input name="new_password" type="password" required minlength="12" maxlength="256" autocomplete="new-password"></label></p>
+  <p><label>确认新密码 <input name="confirm_password" type="password" required autocomplete="new-password"></label></p>
+  <p>新密码至少 12 个字符，保存后请重新登录。</p>
+  <p id="password-error" role="alert"></p>
+  <button type="button" id="password-cancel" class="secondary">取消</button>
+  <button type="submit" class="primary">保存新密码</button>
+ </form>
+</dialog>
+</body></html>

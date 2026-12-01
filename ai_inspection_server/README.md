@@ -327,3 +327,9 @@ cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观�
   {"name": "张三", "old_number": "10000001", "new_number": "10000002"}
 ]
 ```
+
+### 天问工单状态回填与运行上报
+
+天问反馈任务增加工单状态写回，使用建单回执 ID 匹配 StarRocks 工单主表。处理中为 0，完成为 1，明确确认 AI 误判为 2。原群通知继续由原定时任务发送。上线先执行迁移并在监控任务的 monitor.env 中配置具有工单查询及状态更新权限的 aivideo 连接，保留原群绑定和通知去重状态。更新部署目录中的脚本后，从定时任务日志核对状态写回条数和通知结果。
+
+新点位运行上报接口可以接收终端的截图、AI 和心跳状态。旧客户端继续使用现有状态接口，新增遥测在相应客户端版本发布后陆续可见。本次发布保留 AI_INSPECTION_CONFIG_SOURCE=feishu。

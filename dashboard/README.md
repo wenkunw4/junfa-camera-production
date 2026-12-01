@@ -208,3 +208,11 @@ node --check dashboard/web/app.js
 - 上游单选字段应只写固定枚举，AI 自由文本写入文本字段。
 - 持续核查巡检记录与工单的关联覆盖；「已处理巡检记录」不自动等同于「已完成工单」。
 - 正式外网部署应配置域名与 HTTPS。
+
+### 管理后台部署
+
+管理后台入口为 /manage/。后台独立账号使用 camera_management_user，飞书角色及地块授权使用 management_migrations 下的配置表。以负责管理数据的 MySQL 连接执行这些迁移后再启动新版；已有账号和映射沿用数据库中的记录。
+
+看板部署目录只含 dashboard 时，将同版本中台发布目录以 ai_inspection_server 名称链接到看板发布目录，使管理接口导入同版本的加密、配置和点位模块。看板服务的环境文件配置 AI_INSPECTION_DATA_KEY 为中台现用的数据密钥，并配置 DASH_HUB_BASE（含 /ai_inspection/v1）和 DASH_HUB_ADMIN_TOKEN。点位维护可通过 DASH_POINT_MAINTENANCE=1 单独启用，飞书同步配置仍由中台的 AI_INSPECTION_CONFIG_SOURCE 控制。飞书同期维护时，同步可能覆盖后台修改。
+
+切换发布链接并重启后，核对 /api/health、/manage/、管理员登录和飞书授权。需要回滚时，将发布链接恢复到上一个版本再重启服务，保留新增数据库表及已写入的数据。

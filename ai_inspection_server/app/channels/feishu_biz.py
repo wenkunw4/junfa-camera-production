@@ -189,6 +189,9 @@ def readback(conn, ctx: Ctx, store) -> dict:
 
 def writeback_points(conn, ctx: Ctx) -> int:
     """点位取图状态有变化的，批量回写飞书点位表（一次最多 500 行）"""
+    from ..config_source import database_owned
+    if database_owned("points"):
+        return 0
     rows = db.query(conn, "SELECT record_id, status, err_log, status_changed_at, last_ok_at, last_fail_at "
                           "FROM ai_inspection_point WHERE writeback_pending=1 AND is_deleted=0 LIMIT 500")
     if not rows:
@@ -210,6 +213,9 @@ def writeback_points(conn, ctx: Ctx) -> int:
 
 def writeback_releases(conn, ctx: Ctx) -> int:
     """心跳和版本回写版本发布表：版本变了立刻写，否则每台机器隔一段时间写一次；升级结果单独写"""
+    from ..config_source import database_owned
+    if database_owned("releases"):
+        return 0
     cfg = ctx.cfg
     app, table = cfg.feishu.main_app_token, cfg.feishu.table_releases
     cutoff = clock.now() - dt.timedelta(minutes=cfg.api.release_writeback_min)

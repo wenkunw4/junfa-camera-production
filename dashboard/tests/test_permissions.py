@@ -125,6 +125,7 @@ def test_group_member_first_feishu_login_without_business_grants(auth_client, co
     monkeypatch.setattr(feishu_auth.requests, 'post', Mock(return_value=Mock(json=lambda: {'access_token': 'test'})))
     monkeypatch.setattr(feishu_auth.requests, 'get', Mock(return_value=Mock(json=lambda: {'code': 0, 'data': {'open_id': 'ou_first', 'name': 'Test'}})))
     state = _sign({'exp': int(time.time()) + 60}, main.app.state.cfg.api.secret_key)
+    auth_client.cookies.set('feishu_oauth_state', state, path='/api/auth/feishu/callback')
     response = auth_client.get('/api/auth/feishu/callback', params={'code': 'test', 'state': state}, follow_redirects=False)
     assert response.status_code == 302
     assert response.headers['location'] == '/?auth=complete'

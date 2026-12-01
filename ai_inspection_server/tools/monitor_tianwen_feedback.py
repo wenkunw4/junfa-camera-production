@@ -18,7 +18,8 @@ import requests
 from PIL import Image, ImageOps
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.config import FeishuConfig
+from app import db
+from app.config import FeishuConfig, load
 from app.feishu import Feishu, FeishuError
 
 STATE = Path(os.environ.get("TW_FEEDBACK_STATE_PATH") or "/var/lib/ai-inspection-tw-feedback/state.sqlite3")
@@ -208,6 +209,60 @@ def picture_card(row, text, bot):
             "elements": elements}
 
 
+def sync_order_status(sr, conn, feedback, *, apply=True):
+    """用建单回执 ID 精确匹配天问主表，独立于群通知的去重状态。"""
+    completed = {value.strip() for value in os.getenv(
+        'TW_FEEDBACK_COMPLETED_STATES', '7').split(',') if value.strip()}
+    in_progress = {value.strip() for value in os.getenv(
+        'TW_FEEDBACK_IN_PROGRESS_STATES', '1,2,3,4,5,6').split(',') if value.strip()}
+    if completed & in_progress:
+        raise ValueError('天问完成与进行中状态配置不能重叠')
+    notes = {}
+    for row in feedback:
+        if row['note'] and confirmed(row['note']):
+            notes[str(row['id'])] = row['note']
+    orders = db.query(conn, "SELECT id, tw_order_id, handling_status, ai_misjudge_note "
+                            "FROM ai_inspection_order WHERE channel='tianwen' AND state='created' AND tw_order_id<>''")
+    changed = 0
+    unknown = set()
+    for start in range(0, len(orders), 500):
+        batch = orders[start:start + 500]
+        placeholders = ','.join(['%s'] * len(batch))
+        with sr.cursor() as cur:
+            cur.execute('SELECT id, incident_state FROM tb_incident_record WHERE id IN (' + placeholders + ')',
+                        tuple(order['tw_order_id'] for order in batch))
+            remote = {str(row['id']): str(row['incident_state']).strip() for row in cur.fetchall()}
+        for order in batch:
+            order_id = order['tw_order_id']
+            if order_id not in remote:
+                continue
+            source_status = remote[order_id]
+            note = notes.get(order_id)
+            if note is not None:
+                status = 2
+            elif order['handling_status'] == 2:
+                continue
+            elif source_status in completed:
+                status = 1
+            elif source_status in in_progress:
+                status = 0
+            else:
+                unknown.add(source_status)
+                continue
+            if (status, note) != (order['handling_status'], order['ai_misjudge_note']):
+                if not apply:
+                    changed += 1
+                    continue
+                changed += db.update(conn, 'ai_inspection_order',
+                                     dict(handling_status=status, ai_misjudge_note=note),
+                                     'id=%s AND tw_order_id=%s AND handling_status<=>%s',
+                                     (order['id'], order_id, order['handling_status']))
+    if apply:
+        conn.commit()
+    action = '已更新' if apply else '拟更新'
+    print(f'{action}工单处理状态 {changed} 条，未映射的天问状态：{sorted(unknown)}')
+
+
 def run(init_chat=None, check=False):
     if init_chat:
         STATE.parent.mkdir(parents=True, exist_ok=True)
@@ -218,6 +273,7 @@ def run(init_chat=None, check=False):
             state.execute("CREATE TABLE IF NOT EXISTS config (singleton INTEGER PRIMARY KEY, since TEXT, chat TEXT)")
             state.execute("CREATE TABLE IF NOT EXISTS sent (order_key TEXT PRIMARY KEY, message_id TEXT NOT NULL)")
         bot = feishu()
+        sync_failed = False
         with contextlib.closing(starrocks()) as sr, sr.cursor() as cur:
             if init_chat:
                 chat = bot.call("GET", "/im/v1/chats/" + init_chat)
@@ -233,6 +289,13 @@ def run(init_chat=None, check=False):
                 raise ValueError("迁移的目标群与中台运维群配置不一致")
             cur.execute(SQL, (since, since, since))
             rows = cur.fetchall()
+            if not check and not init_chat:
+                try:
+                    with contextlib.closing(db.connect(load().db)) as conn:
+                        sync_order_status(sr, conn, rows)
+                except (pymysql.MySQLError, ValueError) as exc:
+                    sync_failed = True
+                    print(f'工单状态写回失败：{type(exc).__name__}', file=sys.stderr)
         count = 0
         errors = []
         for r in rows:
@@ -256,6 +319,8 @@ def run(init_chat=None, check=False):
         print(f"启用时间 {since}；匹配到 {len(rows)} 条反馈记录；本轮已发送 {count} 条提醒")
         if errors:
             raise ValueError("；".join(dict.fromkeys(errors)))
+        if sync_failed:
+            raise RuntimeError('工单状态写回失败，请检查 aivideo 配置和权限')
 
 
 if __name__ == "__main__":
