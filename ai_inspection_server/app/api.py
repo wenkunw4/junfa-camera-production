@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from .config_source import database_owned
+from .config_source import LOCAL_POINT_PREFIX, database_owned
 from . import dispatch_settings, runtime_settings
 
 import datetime as dt
@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from . import clock, config as config_mod, configpkg, crypto, db, events, images, outbox, runtime, sync
+from . import client_releases, clock, config as config_mod, configpkg, crypto, db, events, images, outbox, runtime, sync
 from .channels import tianwen
 from .config import API_PREFIX, Config
 
@@ -180,6 +180,8 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     feishu_holder: dict = {}
 
     def _import(plot: str, sub_plot: str, conn, extra_ids: list) -> dict:
+        if database_owned("releases"):
+            return {"imported": 0}
         from .import_tracking import run_for_site
         ictx = ctx
         if ictx.feishu is None:
@@ -202,8 +204,10 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     @site.get("/config")
     def get_config(version: str = "", m: dict = Depends(machine_of), conn=Depends(get_conn)):
         current, package = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
+        current, package, release = client_releases.for_machine(conn, ctx, m, current, package)
         if version and version == current:
             return {"changed": False, "version": current, "server_time": clock.to_ms(clock.now())}
+        client_releases.note_delivery(conn, release)
         return {"changed": True, "version": current, "server_time": clock.to_ms(clock.now()), "config": package}
 
     # ── 心跳 ──
@@ -222,12 +226,13 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             # 离线（休眠、断网）刚恢复：定时任务要过一会儿才打点，从现在重新计时，不算停滞
             # 只记「这组值什么时候变的」（中台时间），不拿现场时钟和中台时钟比：现场电脑常有几分钟到几小时的偏差
             values.update({"tick_sig": sig, "tick_changed_at": now, "stall_alerted": 0})
-        if body.upgrade and body.upgrade.get("result"):
+        if body.upgrade and body.upgrade.get("result") and not client_releases.note_result(conn, m, body.upgrade):
             values.update({"upgrade_record_id": str(body.upgrade.get("record_id") or "")[:64],
                            "upgrade_result": str(body.upgrade["result"])[:500],
                            "upgrade_err": str(body.upgrade.get("err_log") or "")[:500], "upgrade_pending": 1})
         db.update(conn, "ai_inspection_machine", values, "id=%s", (m["id"],))
-        current, _ = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
+        current, package = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
+        current, _, _ = client_releases.for_machine(conn, ctx, m, current, package)
         return {"ok": True, "config_version": current, "server_time": clock.to_ms(now)}
 
     # ── 点位取图状态 ──
@@ -254,7 +259,9 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             current = p["status"] or POINT_ACTIVE      # 飞书里空着的状态按「有效」算
             if item.status != current:
                 values.update({"status": item.status, "status_changed_at": at,
-                               "writeback_pending": 1 if not database_owned("points") and item.status != (p["fs_status"] or POINT_ACTIVE) else 0})
+                               "writeback_pending": int(not database_owned("points")
+                                                        and not item.record_id.startswith(LOCAL_POINT_PREFIX)
+                                                        and item.status != (p["fs_status"] or POINT_ACTIVE))})
                 if item.status == POINT_INACTIVE:
                     values["err_log"] = item.err_log[:500]
                 changed += 1

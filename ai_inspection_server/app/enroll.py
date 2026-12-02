@@ -58,7 +58,10 @@ def create(conn, machine_id: str, plot: str, sub_plot: str = "", hours: int = 24
             raise ValueError("机器 %s 已吊销，确定要重新启用就加 --force" % machine_id)
     site = db.one(conn, "SELECT biz_app_token, biz_table_id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
                   (plot, sub_plot))
-    if site is None or not site["biz_app_token"] or not site["biz_table_id"]:
+    from .config_source import database_owned
+    if site is None:
+        raise ValueError("请先登记该地块与子地块")
+    if not database_owned("releases") and (not site["biz_app_token"] or not site["biz_table_id"]):
         raise ValueError("这个地块还没有同步到业务表 token / id，先 sync-once，再检查模型配置表")
     now = clock.now()
     db.update(conn, "ai_inspection_enroll", {"expire_at": now},

@@ -10,9 +10,9 @@ import logging
 import time
 from typing import Dict, List, Set, Tuple
 
-from . import cells, clock, db, outbox
+from . import cells, clock, db, outbox, point_photos
 from .runtime import Ctx
-from .config_source import database_owned
+from .config_source import LOCAL_POINT_PREFIX, database_owned
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +20,7 @@ Site = Tuple[str, str]
 ORDER = ("rules", "models", "releases", "roster", "points")
 # 这些字段由中台回写，不算配置：变了不触发现场重载
 VOLATILE = {
-    "points": ("状态", "报错日志", "最后检测时间"),
+    "points": ("状态", "报错日志", "最后检测时间", point_photos.FIELD),
     "releases": ("当前版本", "上报时间", "升级结果", "报错日志"),
 }
 ALL_SITES: Site = ("*", "*")
@@ -43,7 +43,7 @@ def _state(conn, key: str) -> dict:
     return db.one(conn, "SELECT * FROM ai_inspection_sync_state WHERE table_key=%s", (key,))
 
 
-def run_once(conn, ctx: Ctx, force: bool = False, allow_shrink: bool = False) -> dict:
+def run_once(conn, ctx: Ctx, force: bool = False, allow_shrink: bool = False, submit_photos=None) -> dict:
     """同步一轮，返回 {表: 'skip' | 'ok:改动行数' | 'error:原因'}"""
     cfg = ctx.cfg
     active = [key for key in ORDER if not database_owned(key)]
@@ -90,9 +90,23 @@ def run_once(conn, ctx: Ctx, force: bool = False, allow_shrink: bool = False) ->
                                  f"飞书配置同步连续 {n} 次失败（{key}），现场继续用上一版配置。\n{str(e)[:200]}")
                 db.update(conn, "ai_inspection_sync_state", {"alerted": 1}, "table_key=%s", (key,))
             summary[key] = f"error:{e}"
+        if key == "points" and summary[key].startswith("ok:"):
+            if submit_photos:
+                submit_photos(rows)
+            else:
+                _sync_photos(conn, rows, ctx.feishu.download_media)
     if touched:
         log.info("配置有变化的地块：%s", "全部" if ALL_SITES in touched else sorted(touched))
     return summary
+
+
+def _sync_photos(conn, rows, download):
+    try:
+        updated, failed = point_photos.sync_from_feishu(conn, rows, download)
+        if updated or failed:
+            log.info("飞书点位照片同步：更新 %d 个点位，失败 %d 个点位", updated, failed)
+    except Exception as exc:
+        log.warning("飞书点位照片同步未完成，将在下一次读取点位表后重试：%s", type(exc).__name__)
 
 
 def _bump(conn, sites: Set[Site]) -> None:
@@ -177,7 +191,8 @@ def _apply_points(conn, ctx: Ctx, rows: List[dict]):
         db.executemany(conn, "INSERT INTO ai_inspection_point (%s) VALUES (%s)" % (
             ", ".join(cols), db.placeholders(len(cols))), [[r[c] for c in cols] for r in fresh])
     for rid, cur in old.items():
-        if rid not in seen and not cur["is_deleted"]:
+        # 后台创建的点位使用 cam_ ID，飞书源表中没有对应行。
+        if rid not in seen and not cur["is_deleted"] and not rid.startswith(LOCAL_POINT_PREFIX):
             db.update(conn, "ai_inspection_point", {"is_deleted": 1, "writeback_pending": 0, "synced_at": now},
                       "record_id=%s", (rid,))
             sites.add((cur["plot"], cur["sub_plot"]))
@@ -228,8 +243,8 @@ def _apply_config_rows(key: str):
             digest = ctx.vault.digest(stable)
             plot = cells.field(fields, "标准地块")
             sub = "" if key == "roster" else cells.field(fields, "子地块")
-            if key == "models" and plot:
-                _ensure_site(conn, plot, sub, fields)
+            if key == "models" and plot and _ensure_site(conn, plot, sub, fields):
+                sites.add((plot, sub))
             cur = old.get(rid)
             if cur is not None and cur["content_hash"] == digest and not cur["is_deleted"]:
                 continue
@@ -254,7 +269,7 @@ def _apply_config_rows(key: str):
     return apply
 
 
-def _ensure_site(conn, plot: str, sub: str, model_fields: dict) -> None:
+def _ensure_site(conn, plot: str, sub: str, model_fields: dict) -> bool:
     """模型配置表里有这个地块就建地块行，并带上业务表和推送群"""
     now = clock.now()
     biz_token = cells.field(model_fields, "业务表token")[:64]
@@ -264,14 +279,15 @@ def _ensure_site(conn, plot: str, sub: str, model_fields: dict) -> None:
     cur = db.one(conn, "SELECT id, biz_app_token, biz_table_id, push_group_json FROM ai_inspection_site "
                        "WHERE plot=%s AND sub_plot=%s", (plot, sub))
     if cur is None:
-        db.insert(conn, "ai_inspection_site", {
+        return bool(db.insert(conn, "ai_inspection_site", {
             "plot": plot, "sub_plot": sub, "biz_app_token": biz_token, "biz_table_id": biz_table,
-            "push_group_json": group_json, "created_at": now, "updated_at": now}, ignore=True)
-        return
+            "push_group_json": group_json, "created_at": now, "updated_at": now}, ignore=True))
     if (cur["biz_app_token"], cur["biz_table_id"], cur["push_group_json"]) != (biz_token, biz_table, group_json):
         db.update(conn, "ai_inspection_site", {"biz_app_token": biz_token, "biz_table_id": biz_table,
                                                "push_group_json": group_json, "updated_at": now},
                   "id=%s", (cur["id"],))
+        return True
+    return False
 
 
 _APPLY = {
@@ -285,18 +301,40 @@ _APPLY = {
 
 def main() -> None:  # pragma: no cover - 进程入口
     import logging as _l
+    from dataclasses import replace
+    from threading import Thread
     from . import config, runtime, runtime_settings
+    from .feishu import Feishu
     _l.basicConfig(level=_l.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = config.load()
     ctx = runtime.build(cfg)
     defaults = runtime_settings.baseline(cfg, "sync")
+    media = Feishu(replace(cfg.feishu, qps=min(cfg.feishu.qps, 2)), on_call=ctx.log_call)
+    photo_thread = None
+
+    def import_photos(snapshot):
+        try:
+            with db.session(cfg.db, autocommit=True) as conn:
+                _sync_photos(conn, snapshot, media.download_media)
+        except Exception as exc:
+            log.warning("飞书点位照片同步无法连接数据库：%s", type(exc).__name__)
+
+    def submit_photos(rows):
+        nonlocal photo_thread
+        if photo_thread and photo_thread.is_alive():
+            return
+        field = point_photos.FIELD
+        snapshot = [{"record_id": row["record_id"], "fields": {field: row["fields"].get(field)}} for row in rows]
+        photo_thread = Thread(target=import_photos, args=(snapshot,), name="point-photos", daemon=True)
+        photo_thread.start()
+
     log.info("飞书同步进程启动，间隔 %ss", cfg.sync.interval_sec)
     while True:
         started = time.monotonic()
         try:
             with db.session(cfg.db, autocommit=True) as conn:
                 runtime_settings.refresh(conn, cfg, "sync", defaults)
-                log.info("本轮同步：%s", run_once(conn, ctx))
+                log.info("本轮同步：%s", run_once(conn, ctx, submit_photos=submit_photos))
         except Exception:  # noqa: BLE001
             log.exception("同步轮次异常")
         time.sleep(max(5.0, cfg.sync.interval_sec - (time.monotonic() - started)))

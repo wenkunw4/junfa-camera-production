@@ -28,7 +28,7 @@ def connect(cfg: DBConfig, autocommit: bool = False) -> pymysql.connections.Conn
         host=cfg.host, port=cfg.port, user=cfg.user, password=cfg.password,
         database=cfg.database, charset=cfg.charset, cursorclass=DictCursor,
         autocommit=autocommit, connect_timeout=15, read_timeout=120, write_timeout=120,
-        init_command=SESSION_SQL,
+        init_command=SESSION_SQL, binary_prefix=True,
     )
     return conn
 

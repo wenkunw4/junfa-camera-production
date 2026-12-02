@@ -1,5 +1,8 @@
 """Database-owned camera point maintenance with a live Feishu department check."""
 import ast
+import csv
+import io
+import ipaddress
 import json
 import os
 import re
@@ -11,7 +14,9 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, Field, SecretStr
+from pymysql.err import ProgrammingError
+from pydantic import BaseModel, Field, SecretStr, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from .. import db
 from .auth import POINT_API, POINT_COOKIE, camera_departments, load_user
@@ -31,6 +36,17 @@ class PointRoute(APIRoute):
 
 router = APIRouter(prefix="/api/point-maintenance", route_class=PointRoute)
 PAGE = "/manage/point-maintenance.html"
+POINT_DEFAULTS = {"channel": "1", "work_start": "09:00", "work_duration": "9", "detect_region": ""}
+IMPORT_COLUMNS = (
+    ("标准地块", "plot"), ("子地块", "sub_plot"), ("摄像头名称", "name"), ("摄像头 IP", "host"),
+    ("摄像头品牌", "brand"), ("摄像头账号", "username"), ("摄像头密码", "password"), ("AI 巡检规则编码", "rule_code"),
+    ("摄像头通道", "channel"), ("开始工作时间", "work_start"), ("工作时长（小时）", "work_duration"),
+    ("检测点位（截图区域）", "detect_region"),
+)
+REQUIRED_IMPORT_COLUMNS = {label: key for label, key in IMPORT_COLUMNS if key not in POINT_DEFAULTS}
+REQUIRED_LABEL = "（必填）"
+MAX_IMPORT_BYTES = 900_000
+MAX_IMPORT_ROWS = 500
 
 
 def enabled(request=None):
@@ -83,11 +99,13 @@ def logout(response: Response):
     return {"ok": True}
 
 
-def active_rules(conn):
+def active_rules(conn, *, include_inactive=False):
     from ai_inspection_server.app import cells
-    rows = db.query(conn, "SELECT rule_code,scene,fields_json FROM ai_inspection_rule "
-                          "WHERE is_deleted=0 AND fs_status<>'无效' AND rule_code<>'' ORDER BY scene,rule_code")
+    state_filter = "" if include_inactive else "AND fs_status<>'无效' "
+    rows = db.query(conn, "SELECT rule_code,scene,fields_json,fs_status FROM ai_inspection_rule "
+                          "WHERE is_deleted=0 AND rule_code<>'' " + state_filter + "ORDER BY scene,rule_code")
     return [dict(rule_code=r["rule_code"], name=r["scene"],
+                 enabled=r["fs_status"] != "无效",
                  category=cells.field(json.loads(r["fields_json"]), "摄像头位置分类")) for r in rows]
 
 
@@ -147,10 +165,22 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
         rows = db.query(conn, "SELECT record_id,name,auto_no,sub_plot,scene,rule_code,status,content_hash,"
                               "last_ok_at,last_fail_at,fields_enc FROM ai_inspection_point WHERE plot=%s AND is_deleted=0 "
                               "ORDER BY sub_plot,name,record_id", (plot,))
+        photos_by_point = {row["record_id"]: [] for row in rows}
+        try:
+            photos = db.query(conn, "SELECT p.record_id,f.photo_id FROM ai_inspection_point p "
+                                    "JOIN ai_inspection_point_photo f ON f.point_record_id=p.record_id "
+                                    "WHERE p.plot=%s AND p.is_deleted=0 ORDER BY f.sort_order,f.id", (plot,))
+        except ProgrammingError as exc:
+            if exc.args[0] != 1146:
+                raise
+            photos = []
+        for photo in photos:
+            photos_by_point[photo["record_id"]].append(photo["photo_id"])
         from ai_inspection_server.app import camera_inventory, cells, digital_scope
         vault = _vault()
         heartbeat_pairs = digital_scope.reported_pairs(conn) if digital_scope.plots(conn) is not None else None
         for row in rows:
+            row["photo_ids"] = photos_by_point[row["record_id"]]
             encrypted = row.pop("fields_enc")
             fields = {}
             try:
@@ -169,6 +199,7 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
             else:
                 row["display_status"] = "信息缺失" if missing else {"有效":"在线","无效":"离线"}.get(row["status"], "信息缺失")
         return dict(plot=plot, plots=plots, sites=sites, rules=rules, scenes=scenes, templates=templates, rows=rows,
+                    defaults=POINT_DEFAULTS,
                     writable=enabled(request) and not getattr(request.app.state, "point_preview", False),
                     live_test=getattr(request.app.state, "point_live_test", False))
 
@@ -223,6 +254,95 @@ def require_intent(request):
         raise HTTPException(403, "请从点位维护页面提交")
 
 
+def photo_point(conn, record_id, member, *, lock=False):
+    plots = allowed_plots(conn, member)
+    query = "SELECT plot FROM ai_inspection_point WHERE record_id=%s AND is_deleted=0"
+    row = db.one(conn, query + (" FOR UPDATE" if lock else ""), (record_id,))
+    if not row or row["plot"] not in plots:
+        raise HTTPException(404, "点位不存在或无权访问")
+    return row
+
+
+@router.get("/{record_id}/photos")
+def list_photos(request: Request, response: Response, record_id: str, member=Depends(access)):
+    try:
+        with db.session(request.app.state.cfg.db) as conn:
+            photo_point(conn, record_id, member)
+            rows = db.query(conn, "SELECT photo_id FROM ai_inspection_point_photo "
+                                  "WHERE point_record_id=%s ORDER BY sort_order,id", (record_id,))
+    except ProgrammingError as exc:
+        if exc.args[0] == 1146:
+            raise HTTPException(503, "点位照片尚未完成数据库迁移") from None
+        raise
+    response.headers["Cache-Control"] = "no-store"
+    return {"photos": rows}
+
+
+@router.get("/{record_id}/photos/{photo_id}")
+def get_photo(request: Request, record_id: str, photo_id: str, thumbnail: bool = False, member=Depends(access)):
+    with db.session(request.app.state.cfg.db) as conn:
+        photo_point(conn, record_id, member)
+        row = db.one(conn, "SELECT content FROM ai_inspection_point_photo WHERE point_record_id=%s AND photo_id=%s",
+                     (record_id, photo_id))
+    if not row:
+        raise HTTPException(404, "照片不存在")
+    image = row["content"]
+    if thumbnail:
+        from ai_inspection_server.app.point_photos import thumbnail_photo
+
+        image = thumbnail_photo(image)
+    return Response(image, media_type="image/jpeg",
+                    headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+                             "Cross-Origin-Resource-Policy": "same-origin"})
+
+
+def save_photo(request, record_id, member, user, raw):
+    from ai_inspection_server.app import point_photos
+
+    with db.session(request.app.state.cfg.db) as conn:
+        row = photo_point(conn, record_id, member, lock=True)
+        try:
+            content = point_photos.encode_photo(raw)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        position = db.scalar(conn, "SELECT COALESCE(MAX(sort_order),-1)+1 FROM ai_inspection_point_photo "
+                                   "WHERE point_record_id=%s", (record_id,))
+        photo_id = point_photos.insert(conn, record_id, content, position)
+        mark_photo_edit(conn, record_id, row["plot"], user, "photo_add")
+    return {"photo_id": photo_id}
+
+
+@router.post("/{record_id}/photos", status_code=201)
+async def upload_photo(request: Request, record_id: str, member=Depends(access), user=Depends(load_user)):
+    from ai_inspection_server.app.point_photos import MAX_BYTES
+
+    require_intent(request)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_BYTES:
+            raise HTTPException(413, "请选择 12 MB 以内的图片")
+        raw.extend(chunk)
+    return await run_in_threadpool(save_photo, request, record_id, member, user, raw)
+
+
+@router.delete("/{record_id}/photos/{photo_id}")
+def remove_photo(request: Request, record_id: str, photo_id: str,
+                 member=Depends(access), user=Depends(load_user)):
+    require_intent(request)
+    with db.session(request.app.state.cfg.db) as conn:
+        row = photo_point(conn, record_id, member, lock=True)
+        if not db.execute(conn, "DELETE FROM ai_inspection_point_photo WHERE point_record_id=%s AND photo_id=%s",
+                          (record_id, photo_id)):
+            raise HTTPException(404, "照片不存在")
+        mark_photo_edit(conn, record_id, row["plot"], user, "photo_remove")
+    return {"ok": True}
+
+
+def mark_photo_edit(conn, record_id, plot, user, action):
+    db.execute(conn, "UPDATE ai_inspection_point SET photos_managed=1 WHERE record_id=%s", (record_id,))
+    audit(conn, user, action, record_id, plot)
+
+
 class CredentialPage(BaseModel):
     plot: str = Field(min_length=1, max_length=64)
     record_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(min_length=1, max_length=25)
@@ -266,8 +386,8 @@ def build_stream(body, current, camera, generated_path=""):
     if not body.host.strip():
         return ""
     host = body.host.strip()
-    if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
-        raise HTTPException(422, "主机请输入 IPv4 地址或域名")
+    address = camera_ip(host)
+    host = f"[{host}]" if address.version == 6 else host
     try:
         previous = urlsplit(current)
         port = body.port or previous.port or 554
@@ -277,10 +397,10 @@ def build_stream(body, current, camera, generated_path=""):
     user = body.username.strip() or camera.get("username", "")
     password = body.password.get_secret_value() or camera.get("password", "")
     path = generated_path or body.stream_path.strip()
-    if (current and host == camera.get("ip") and user == camera.get("username")
+    if (current and str(address) == camera.get("ip") and user == camera.get("username")
             and port == (previous.port or 554) and not path and not body.password.get_secret_value()):
         return ""
-    if not user or not password or len(password) > 255:
+    if not user or not password.strip() or len(password) > 255:
         raise HTTPException(422, "请填写摄像头账号和密码")
     if path and (not path.startswith("/") or path.startswith("//") or "#" in path or any(c.isspace() for c in path)):
         raise HTTPException(422, "取流路径需以 / 开头，且不能包含空格或 #")
@@ -290,105 +410,246 @@ def build_stream(body, current, camera, generated_path=""):
                        netloc, suffix.path or "/", suffix.query, ""))
 
 
+def camera_ip(host):
+    try:
+        if "%" in host:
+            raise ValueError()
+        return ipaddress.ip_address(host)
+    except ValueError:
+        raise HTTPException(422, "摄像头 IP 请填写有效的 IPv4 或 IPv6 地址") from None
+
+
 @router.post("")
 @router.put("/{record_id}")
 def save(request: Request, body: PointForm, record_id: str = "",
          member=Depends(access), user=Depends(load_user)):
-    from ai_inspection_server.app import clock, cells, sync, db as hub_db
     require_intent(request)
+    with db.session(request.app.state.cfg.db) as conn:
+        return save_point(conn, body, allowed_plots(conn, member), user, record_id)
+
+
+def save_point(conn, body, plots, user, record_id="", *, catalog=None, touched=None):
+    from ai_inspection_server.app import clock, cells, sync, db as hub_db
+    from ai_inspection_server.app.config_source import LOCAL_POINT_PREFIX
     values = {key: value.strip() for key, value in body.model_dump(exclude={"link","password","port","work_start","work_duration","detect_region"}).items()}
     values["link"] = body.link.get_secret_value().strip()
     if len(values["link"]) > 2048:
         raise HTTPException(422, "RTSP 地址过长")
     plot, sub = values["plot"], values["sub_plot"]
-    if not all(values[key] for key in ("plot","sub_plot","name","rule_code","brand")):
-        raise HTTPException(422, "请填写完整的点位信息")
+    for label, key in IMPORT_COLUMNS:
+        if key in ("plot", "sub_plot", "name", "rule_code", "brand") and not values[key]:
+            raise HTTPException(422, f"请填写{label}")
     vault = _vault()
+    if plot not in plots:
+        raise HTTPException(403, "没有该标准地块的权限")
+    old = locked_point(conn, record_id, plots, values["version"]) if record_id else None
+    if old and old["plot"] != plot:
+        raise HTTPException(422, "编辑点位时不可更换标准地块")
+    site_exists = (plot, sub) in catalog[0] if catalog else db.one(
+        conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s", (plot, sub))
+    if not site_exists:
+        raise HTTPException(422, "请选择该标准地块下已登记的子地块")
+    rules = catalog[1] if catalog else active_rules(conn)
+    matches = {r["category"] for r in rules if r["rule_code"] == values["rule_code"]}
+    if len(matches) != 1:
+        raise HTTPException(422, "请选择分类明确的有效 AI 规则")
+    category = matches.pop()
+    if not category and old and old["rule_code"] == values["rule_code"]:
+        category = old["scene"]
+    if not category or len(category) > 64:
+        raise HTTPException(422, "该规则缺少有效的摄像头位置分类")
+    values["scene"] = category
+    rid = record_id or LOCAL_POINT_PREFIX + uuid4().hex
+    fields = vault.open(old["fields_enc"]) if old else {}
+    from ai_inspection_server.app.camera_inventory import connection
+    current = cells.field(fields, "link")
+    channel = values["channel"]
+    if values["host"]:
+        camera_ip(values["host"])
+    if not old and not values["link"]:
+        if not values["host"] or not values["username"] or not body.password.get_secret_value().strip():
+            raise HTTPException(422, "请填写摄像头 IP、账号和密码")
+        if not body.stream_path.strip():
+            channel = channel or POINT_DEFAULTS["channel"]
+    if not old:
+        if body.work_start is None:
+            body.work_start = POINT_DEFAULTS["work_start"]
+        if body.work_duration is None:
+            body.work_duration = POINT_DEFAULTS["work_duration"]
+    generated_path = ""
+    if channel:
+        if not re.fullmatch(r"[0-9]{1,8}", channel) or int(channel) == 0:
+            raise HTTPException(422, "摄像头通道须为正整数")
+        template = catalog[2].get(values["brand"]) if catalog else db.one(
+            conn, "SELECT path_prefix,stream_suffix FROM ai_inspection_rtsp_template WHERE brand=%s", (values["brand"],))
+        if not template or not body.host or (body.port is not None and body.port != 554):
+            raise HTTPException(422, "请选择已有厂家模板并填写摄像头地址，端口为 554")
+        generated_path = template["path_prefix"] + channel + template["stream_suffix"]
+        body.port = 554
+    if not old and not (channel or values["link"] or body.stream_path.strip()):
+        raise HTTPException(422, "新增点位需要填写摄像头通道")
+    replacement = build_stream(body, current, connection(fields), generated_path) if channel else (
+        values["link"] or build_stream(body, current, connection(fields)))
+    link = replacement or current
+    try:
+        url = urlsplit(link)
+        valid = (url.scheme in ("rtsp", "rtsps") and url.hostname and url.username and url.password
+                 and not any(ch.isspace() or ord(ch) < 32 for ch in link))
+        _ = url.port
+    except ValueError:
+        valid = False
+    if not valid:
+        raise HTTPException(422, "请输入含摄像头账号和密码的有效 RTSP 地址")
+    camera_ip(url.hostname)
+    if replacement or not old or not link:
+        # Drop imported overrides when replacing the stream. Display fields are derived from the new URL.
+        for key in ("摄像头ip","摄像头IP","IP地址","ip","IP","摄像头账号","摄像头帐号","账号","用户名","摄像头密码","密码","端口","摄像头端口"):
+            fields.pop(key, None)
+    code = old["auto_no"] if old else rid
+    fields.update({"标准地块":plot, "子地块":sub, "摄像头名称":values["name"], "自动编号":code,
+                   "摄像头场景分类":values["scene"], "巡检规则":values["rule_code"],
+                   "摄像头厂家":values["brand"], "link":link})
+    if channel:
+        fields["摄像头通道"] = channel
+        fields["各厂家RTSP"] = template["path_prefix"]
+        fields["码流"] = template["stream_suffix"]
+    if body.work_start is not None:
+        start = body.work_start.strip()
+        if start and not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", start, flags=re.ASCII):
+            raise HTTPException(422, "开始工作时间请输入有效的 HH:MM")
+        fields["开始时间"] = start.zfill(5) if start else ""
+    if body.work_duration is not None:
+        duration = body.work_duration.strip()
+        match = re.fullmatch(r"([0-9]{1,2})\s*(?:小时|[hH])?", duration)
+        if duration and (not match or not 1 <= int(match[1]) <= 24):
+            raise HTTPException(422, "工作时长请输入 1 至 24 小时")
+        fields["工作时长"] = str(int(match[1])) if match else ""
+    if body.detect_region is not None:
+        fields["检测点位"] = crop_config(body.detect_region)
+    record_type = old["record_type"] if old else "截图"
+    fields["录制类型"] = record_type
+    row = dict(plot=plot, sub_plot=sub, name=values["name"], auto_no=code, scene=values["scene"],
+               rule_code=values["rule_code"], record_type=record_type, fields_enc=vault.seal(fields),
+               content_hash=vault.digest(fields), synced_at=clock.now())
+    if old:
+        hub_db.update(conn, "ai_inspection_point", row, "record_id=%s", (rid,))
+        if old["sub_plot"] != sub:
+            sync.bump_site(conn, plot, old["sub_plot"])
+    else:
+        hub_db.insert(conn, "ai_inspection_point", dict(row, record_id=rid, status="有效", fs_status="有效"))
+    if touched is None:
+        sync.bump_site(conn, plot, sub)
+    else:
+        touched.add((plot, sub))
+    audit(conn, user, "update" if old else "create", rid, plot)
+    return {"record_id": rid}
+
+
+@router.get("/import-template")
+def import_template(request: Request, plot: str, sub_plot: str, member=Depends(access)):
+    from . import point_import_excel
+
+    with db.session(request.app.state.cfg.db) as conn:
+        if plot not in allowed_plots(conn, member):
+            raise HTTPException(403, "没有该标准地块的权限")
+        if not sub_plot or not db.one(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
+                                     (plot, sub_plot)):
+            raise HTTPException(422, "请选择模板的默认子地块")
+        rules = active_rules(conn, include_inactive=True)
+    data = {"plot": plot, "sub_plot": sub_plot, **POINT_DEFAULTS}
+    workbook = point_import_excel.template(IMPORT_COLUMNS, REQUIRED_IMPORT_COLUMNS, REQUIRED_LABEL,
+                                           data, rules, MAX_IMPORT_ROWS)
+    return Response(workbook, media_type=point_import_excel.MIME_TYPE,
+                    headers={"Cache-Control": "no-store", "Content-Disposition":
+                             "attachment; filename*=UTF-8''" + quote("摄像头点位批导模板.xlsx")})
+
+
+def import_rows(raw):
+    excel = raw.startswith(b"PK\x03\x04")
+    if excel:
+        from . import point_import_excel
+
+        text = point_import_excel.worksheet_as_csv(raw, MAX_IMPORT_ROWS)
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            try:
+                text = raw.decode("gb18030")
+            except UnicodeDecodeError:
+                raise HTTPException(422, "无法读取表格，请上传新版 Excel 模板或 CSV UTF-8 文件") from None
+    rows = []
+    try:
+        reader = csv.DictReader(io.StringIO(text, newline=""), strict=True)
+        columns = {label: key for label, key in IMPORT_COLUMNS}
+        headers = [header.strip().removesuffix(REQUIRED_LABEL).strip() for header in reader.fieldnames or []]
+        headers = ["AI 巡检规则编码" if header == "AI 巡检规则" else header for header in headers]
+        if not headers or len(headers) != len(set(headers)):
+            raise HTTPException(422, "CSV 表头缺失或有重复，请使用批导模板")
+        missing = [label for label in REQUIRED_IMPORT_COLUMNS if label not in headers]
+        if missing:
+            raise HTTPException(422, "CSV 缺少必填列：" + "、".join(missing))
+        reader.fieldnames = headers
+        for row in reader:
+            if None in row or any(value is None for value in row.values()):
+                raise HTTPException(422, f"第 {reader.line_num} 行列数与表头不一致")
+            if not any(value.strip() for value in row.values()):
+                continue
+            values = {columns[label]: value if columns[label] == "password" else value.strip()
+                      for label, value in row.items() if label in columns}
+            empty = [label for label, key in REQUIRED_IMPORT_COLUMNS.items() if not values[key].strip()]
+            if empty:
+                raise HTTPException(422, f"第 {reader.line_num} 行：{'、'.join(empty)}不能为空")
+            for key, default in POINT_DEFAULTS.items():
+                if not values.get(key):
+                    values[key] = default
+            if excel:
+                values["rule_code"] = values["rule_code"].rsplit(point_import_excel.RULE_SEPARATOR, 1)[-1].strip()
+            try:
+                rows.append((reader.line_num, PointForm.model_validate(values)))
+            except ValidationError as exc:
+                field = exc.errors(include_input=False)[0]["loc"][0]
+                label = next((label for label, key in IMPORT_COLUMNS if key == field), "点位资料")
+                raise HTTPException(422, f"第 {reader.line_num} 行：{label}格式无效或超长") from None
+            if len(rows) > MAX_IMPORT_ROWS:
+                raise HTTPException(422, f"单次最多导入 {MAX_IMPORT_ROWS} 个点位")
+    except csv.Error:
+        raise HTTPException(422, "CSV 格式不正确，请检查引号和列分隔符") from None
+    if not rows:
+        raise HTTPException(422, "CSV 中没有可以导入的点位")
+    return rows
+
+
+def save_import(request, member, user, raw):
+    from ai_inspection_server.app import sync
+
+    rows = import_rows(raw)
     with db.session(request.app.state.cfg.db) as conn:
         plots = allowed_plots(conn, member)
-        if plot not in plots:
-            raise HTTPException(403, "没有该标准地块的权限")
-        old = locked_point(conn, record_id, plots, values["version"]) if record_id else None
-        if old and old["plot"] != plot:
-            raise HTTPException(422, "编辑点位时不可更换标准地块")
-        if not db.one(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s", (plot, sub)):
-            raise HTTPException(422, "请选择该标准地块下已登记的子地块")
-        matches = {r["category"] for r in active_rules(conn) if r["rule_code"] == values["rule_code"]}
-        if len(matches) != 1:
-            raise HTTPException(422, "请选择分类明确的有效 AI 规则")
-        category = matches.pop()
-        if not category and old and old["rule_code"] == values["rule_code"]:
-            category = old["scene"]
-        if not category or len(category) > 64:
-            raise HTTPException(422, "该规则缺少有效的摄像头位置分类")
-        values["scene"] = category
-        rid = record_id or "cam_" + uuid4().hex
-        fields = vault.open(old["fields_enc"]) if old else {}
-        from ai_inspection_server.app.camera_inventory import connection
-        current = cells.field(fields, "link")
-        channel = values["channel"]
-        generated_path = ""
-        if channel:
-            if not re.fullmatch(r"[0-9]{1,8}", channel) or int(channel) == 0:
-                raise HTTPException(422, "摄像头通道须为正整数")
-            template = db.one(conn, "SELECT path_prefix,stream_suffix FROM ai_inspection_rtsp_template WHERE brand=%s", (values["brand"],))
-            if not template or not body.host or (body.port is not None and body.port != 554):
-                raise HTTPException(422, "请选择已有厂家模板并填写摄像头地址，端口为 554")
-            generated_path = template["path_prefix"] + channel + template["stream_suffix"]
-            body.port = 554
-        if not old and not (channel or values["link"] or body.stream_path.strip()):
-            raise HTTPException(422, "新增点位需要填写摄像头通道")
-        replacement = build_stream(body, current, connection(fields), generated_path) if channel else (
-            values["link"] or build_stream(body, current, connection(fields)))
-        link = replacement or current
-        if replacement or not old or not link:
+        sites = {(row["plot"], row["sub_plot"]) for row in db.query(conn, "SELECT plot,sub_plot FROM ai_inspection_site")}
+        templates = {row["brand"]: row for row in db.query(
+            conn, "SELECT brand,path_prefix,stream_suffix FROM ai_inspection_rtsp_template")}
+        catalog = sites, active_rules(conn), templates
+        touched = set()
+        for line, body in rows:
             try:
-                url = urlsplit(link)
-                valid = url.scheme in ("rtsp", "rtsps") and url.hostname and url.username and url.password
-                _ = url.port
-                valid = valid and not any(ch.isspace() or ord(ch) < 32 for ch in link)
-            except ValueError:
-                valid = False
-            if not valid:
-                raise HTTPException(422, "请输入含摄像头账号和密码的有效 RTSP 地址")
-            # Drop imported overrides when replacing the stream. Display fields are derived from the new URL.
-            for key in ("摄像头ip","摄像头IP","IP地址","ip","IP","摄像头账号","摄像头帐号","账号","用户名","摄像头密码","密码","端口","摄像头端口"):
-                fields.pop(key, None)
-        code = old["auto_no"] if old else rid
-        fields.update({"标准地块":plot, "子地块":sub, "摄像头名称":values["name"], "自动编号":code,
-                       "摄像头场景分类":values["scene"], "巡检规则":values["rule_code"],
-                       "摄像头厂家":values["brand"], "link":link})
-        if channel:
-            fields["摄像头通道"] = channel
-            fields["各厂家RTSP"] = template["path_prefix"]
-            fields["码流"] = template["stream_suffix"]
-        if body.work_start is not None:
-            start = body.work_start.strip()
-            if start and not re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d", start, flags=re.ASCII):
-                raise HTTPException(422, "开始工作时间请输入有效的 HH:MM")
-            fields["开始时间"] = start.zfill(5) if start else ""
-        if body.work_duration is not None:
-            duration = body.work_duration.strip()
-            match = re.fullmatch(r"([0-9]{1,2})\s*(?:小时|[hH])?", duration)
-            if duration and (not match or not 1 <= int(match[1]) <= 24):
-                raise HTTPException(422, "工作时长请输入 1 至 24 小时")
-            fields["工作时长"] = str(int(match[1])) if match else ""
-        if body.detect_region is not None:
-            fields["检测点位"] = crop_config(body.detect_region)
-        record_type = old["record_type"] if old else "截图"
-        fields["录制类型"] = record_type
-        row = dict(plot=plot, sub_plot=sub, name=values["name"], auto_no=code, scene=values["scene"],
-                   rule_code=values["rule_code"], record_type=record_type, fields_enc=vault.seal(fields),
-                   content_hash=vault.digest(fields), synced_at=clock.now())
-        if old:
-            hub_db.update(conn, "ai_inspection_point", row, "record_id=%s", (rid,))
-            if old["sub_plot"] != sub:
-                sync.bump_site(conn, plot, old["sub_plot"])
-        else:
-            hub_db.insert(conn, "ai_inspection_point", dict(row, record_id=rid, status="有效", fs_status="有效"))
-        sync.bump_site(conn, plot, sub)
-        audit(conn, user, "update" if old else "create", rid, plot)
-    return {"record_id": rid}
+                save_point(conn, body, plots, user, catalog=catalog, touched=touched)
+            except HTTPException as exc:
+                raise HTTPException(exc.status_code, f"第 {line} 行：{exc.detail}") from None
+        for plot, sub in sorted(touched):
+            sync.bump_site(conn, plot, sub)
+    return {"imported": len(rows)}
+
+
+@router.post("/import")
+async def import_points(request: Request, member=Depends(access), user=Depends(load_user)):
+    require_intent(request)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_IMPORT_BYTES:
+            raise HTTPException(413, "文件过大，请拆分后分批导入")
+        raw.extend(chunk)
+    return await run_in_threadpool(save_import, request, member, user, raw)
 
 
 @router.delete("/{record_id}")

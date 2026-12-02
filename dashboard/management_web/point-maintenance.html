@@ -16,14 +16,14 @@
  <section id="point-content" hidden>
   <div id="point-metrics" class="metric-grid" aria-label="点位统计"></div>
   <article class="panel point-directory">
-   <div class="panel-title"><div><h2>点位台账</h2><p id="point-count" class="muted"></p></div><button class="secondary" id="batch-open" disabled>批量维护</button><button id="point-add" class="primary">新增点位</button></div>
+   <div class="panel-title point-directory-title"><div><h2>点位台账</h2><p id="point-count" class="muted"></p><p id="point-table-status" class="muted" role="status" hidden></p></div><div class="point-directory-actions"><button type="button" class="secondary" id="point-export">下载点位明细</button><button type="button" class="secondary" id="point-import-open">批量导入</button><button type="button" class="secondary" id="batch-open" disabled>批量维护</button><button type="button" id="point-add" class="primary">新增点位</button></div></div>
    <div class="point-filters">
     <label>标准地块<select id="point-plot"></select></label>
     <label>子地块<select id="point-sub"></select></label>
     <label>状态<select id="point-state"><option value="">全部状态</option><option>在线</option><option>离线</option><option>未上线</option><option>信息缺失</option></select></label>
     <label>搜索<input id="point-search" type="search" placeholder="名称、编号、IP 或规则"></label>
    </div>
-   <div class="table-scroll"><table><thead><tr><th><input type="checkbox" id="batch-page" aria-label="选择本页点位"></th><th>摄像头 / 编号</th><th>子地块</th><th>品牌 / IP / 账号 / 密码</th><th>摄像头场景</th><th>AI 规则</th><th>状态 / 最近心跳</th><th>操作</th></tr></thead><tbody id="point-rows"></tbody></table></div>
+   <div class="table-scroll"><table><thead><tr><th><input type="checkbox" id="batch-page" aria-label="选择本页点位"></th><th>摄像头 / 编号</th><th>点位照片</th><th>子地块</th><th>品牌 / IP / 账号 / 密码</th><th>摄像头场景</th><th>AI 规则</th><th>状态 / 最近心跳</th><th>操作</th></tr></thead><tbody id="point-rows"></tbody></table></div>
    <footer class="table-footer"><span id="point-pagination"></span><div><button id="point-prev" class="page-button" aria-label="上一页">←</button><button id="point-next" class="page-button" aria-label="下一页">→</button></div></footer>
   </article>
  </section>
@@ -34,18 +34,20 @@
   <div class="point-editor-tabs" role="tablist" aria-label="点位配置">
    <button type="button" id="point-tab-basic" role="tab" aria-selected="true" aria-controls="point-basic">摄像头基础信息</button>
    <button type="button" id="point-tab-more" role="tab" aria-selected="false" aria-controls="point-more" tabindex="-1">更多配置</button>
+   <button type="button" id="point-tab-photos" role="tab" aria-selected="false" aria-controls="point-photos" tabindex="-1">点位照片</button>
   </div>
   <div class="point-form-grid" id="point-basic" role="tabpanel" aria-labelledby="point-tab-basic">
-   <label class="point-wide">摄像头名称<input name="name" required maxlength="255"></label>
-   <label>摄像头 IP / 域名<input name="host" required maxlength="253" spellcheck="false"></label>
-   <label>摄像头品牌<input name="brand" list="point-brands" required maxlength="128"><datalist id="point-brands"></datalist></label>
-   <label>摄像头账号<input name="username" required maxlength="255" autocomplete="off"></label>
-   <label>摄像头密码<input name="password" type="text" maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off"><small id="point-stream-hint"></small></label>
-   <label class="point-wide">AI 巡检规则<select name="rule_code" required></select></label>
+   <label class="point-wide"><span>摄像头名称 <b class="point-required" aria-hidden="true">*</b></span><input name="name" required maxlength="255"></label>
+   <label><span>标准地块 <b class="point-required" aria-hidden="true">*</b></span><input name="plot" required readonly></label>
+   <label><span>子地块 <b class="point-required" aria-hidden="true">*</b></span><select name="sub_plot" required></select></label>
+   <label><span>摄像头 IP <b class="point-required" aria-hidden="true">*</b></span><input name="host" required maxlength="45" spellcheck="false" placeholder="IPv4 或 IPv6"></label>
+   <label><span>摄像头品牌 <b class="point-required" aria-hidden="true">*</b></span><input name="brand" list="point-brands" required maxlength="128"><datalist id="point-brands"></datalist></label>
+   <label><span>摄像头账号 <b class="point-required" aria-hidden="true">*</b></span><input name="username" required maxlength="255" autocomplete="off"></label>
+   <label><span>摄像头密码 <b class="point-required" id="point-password-required" aria-hidden="true">*</b></span><input name="password" type="text" required maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off"><small id="point-stream-hint"></small></label>
+   <label class="point-wide"><span>AI 巡检规则 <b class="point-required" aria-hidden="true">*</b></span><select name="rule_code" required></select></label>
    <label>摄像头场景<input name="scene" readonly placeholder="由 AI 巡检规则带入"></label>
   </div>
   <div class="point-form-grid" id="point-more" role="tabpanel" aria-labelledby="point-tab-more" hidden>
-   <label>子地块<select name="sub_plot" required></select></label>
    <label>摄像头通道<input name="channel" maxlength="8" inputmode="numeric" pattern="[0-9]+"></label>
    <label>开始工作时间<input name="work_start" placeholder="00:00" maxlength="16"><small>按客户端本地时间，留空按 00:00。</small></label>
    <label>工作时长（小时）<input name="work_duration" placeholder="24" maxlength="16"><small>填 1–24，留空按 24 小时。时段可以跨午夜。</small></label>
@@ -53,9 +55,30 @@
     <small id="point-region-hint">以截图左上角为原点，可填写多组像素坐标。<span class="point-coordinate-example">示例 <code>[[[100, 100], [500, 400]]]</code></span></small></label>
    <label class="point-wide">RTSP 地址预览<input id="point-rtsp-preview" readonly><small>按厂家模板、通道和码流拼接，预览中的密码已隐藏。</small></label>
   </div>
+  <section id="point-photos" role="tabpanel" aria-labelledby="point-tab-photos" hidden>
+   <div class="point-photo-toolbar" id="point-photo-toolbar" hidden>
+    <button type="button" id="point-photo-add" class="secondary">上传照片</button>
+    <input id="point-photo-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/bmp,image/tiff" multiple hidden>
+    <p class="muted">上传和删除会立即保存。修改后，该点位的照片由后台维护。</p>
+   </div>
+   <p id="point-photo-status" class="muted" role="status"></p>
+   <ul id="point-photo-list" class="point-photo-grid" aria-label="点位照片"></ul>
+  </section>
   <p id="point-error" role="alert"></p>
   <div class="point-actions"><button id="point-delete" type="button" class="secondary danger">删除点位</button><button class="primary" type="submit">保存点位</button></div>
  </form>
+</dialog>
+<dialog id="point-photo-viewer" class="detail-dialog" aria-labelledby="point-photo-title">
+ <header><h2 id="point-photo-title"></h2><button type="button" class="close-button" id="point-photo-close" aria-label="关闭照片预览" autofocus>×</button></header>
+ <div class="point-photo-stage">
+  <img id="point-photo-full" alt="" hidden>
+  <p id="point-photo-view-status" role="status"></p>
+ </div>
+ <footer id="point-photo-controls" hidden>
+  <button type="button" id="point-photo-prev" class="secondary">上一张</button>
+  <span id="point-photo-position" aria-live="polite"></span>
+  <button type="button" id="point-photo-next" class="secondary">下一张</button>
+ </footer>
 </dialog>
 <dialog class="detail-dialog" id="batch-dialog"><header><h2>批量维护</h2></header>
 <form id="batch-form" class="detail-body"><p id="batch-scope"></p><div class="point-form-grid">
@@ -65,5 +88,20 @@
 <label>统一摄像头密码<input name="password" type="password" maxlength="255" autocomplete="new-password"></label>
 </div><p>留空的项目保留原值。更换厂家会按模板更新取流地址；更新凭据时需同时填写账号和密码。</p>
 <p id="batch-message" role="status"></p><div class="point-actions"><button type="button" id="batch-cancel" class="secondary">取消</button><button class="primary">确认批量保存</button></div></form></dialog>
+<dialog class="detail-dialog" id="point-import-dialog" aria-labelledby="point-import-title">
+ <header><h2 id="point-import-title">批量导入点位</h2><button class="close-button" type="button" id="point-import-close" aria-label="关闭批量导入">×</button></header>
+ <form class="detail-body" id="point-import-form">
+  <div class="point-form-grid">
+   <label>标准地块<input id="point-import-plot" readonly></label>
+   <label>模板默认子地块<select id="point-import-sub"></select></label>
+  </div>
+  <p><a id="point-import-template" class="secondary" download="摄像头点位批导模板.xlsx">下载 Excel 批导模板</a></p>
+  <p class="muted">每行填写一个点位。AI 巡检规则从 Excel 下拉列表选择。已停用或未配置场景的规则需先完善规则配置才能导入。必填项为空时整批导入失败，更多配置留空使用默认值。</p>
+  <details class="point-import-codes"><summary>查看可用的 AI 巡检规则编码</summary><ul id="point-import-rules"></ul></details>
+  <label class="point-import-file">选择导入文件（Excel 或 CSV）<input name="file" type="file" accept=".xlsx,.csv" required></label>
+  <p id="point-import-status" role="status"></p>
+  <div class="point-actions"><button class="primary" type="submit">开始导入</button></div>
+ </form>
+</dialog>
 </body>
 </html>

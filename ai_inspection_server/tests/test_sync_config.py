@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from app import db, sync
-from conftest import ADMIN, API, PLOT_A, PLOT_B
+from conftest import ADMIN, API, PLOT_A, PLOT_B, jpeg
 
 
 def gen(conn, plot, sub=""):
@@ -36,6 +36,37 @@ def test_full_refresh_after_interval_even_without_revision_change(conn, ctx, syn
     before = gen(conn, PLOT_A)
     assert all(v == "ok:0" for v in sync.run_once(conn, ctx).values())
     assert gen(conn, PLOT_A) == before          # 内容没变，现场不用重载
+
+
+def test_feishu_point_photos_backfill_and_retry_without_reloading_terminals(conn, ctx, synced, now):
+    query = "SELECT photo_id,feishu_token,content FROM ai_inspection_point_photo ORDER BY sort_order"
+    fields = synced.main("points")["recP1"]
+    synced.media["first"] = jpeg(100, 60)
+    fields["点位照片"] = [{"file_token": "first", "url": "https://open.feishu.cn/example?extra=%7B%7D"}]
+    before = gen(conn, PLOT_A)
+    now.tick(seconds=ctx.cfg.sync.full_refresh_sec + 1)
+    assert sync.run_once(conn, ctx)["points"] == "ok:0"
+    [first] = db.query(conn, query)
+    assert first["feishu_token"] == "first"
+    assert first["content"].startswith(b"\xff\xd8")
+    assert synced.calls[-1][2]["extra"] == "{}"
+
+    fields["点位照片"] = [{"file_token": "second"}]
+    synced.touch("points")
+    assert sync.run_once(conn, ctx)["points"] == "ok:0"
+    assert db.query(conn, query) == [first]
+    synced.media["second"] = jpeg(120, 60)
+    now.tick(seconds=ctx.cfg.sync.full_refresh_sec + 1)
+    sync.run_once(conn, ctx)
+    [second] = db.query(conn, query)
+    assert second["feishu_token"] == "second"
+
+    db.update(conn, "ai_inspection_point", {"photos_managed": 1}, "record_id=%s", ("recP1",))
+    fields.pop("点位照片")
+    synced.touch("points")
+    sync.run_once(conn, ctx)
+    assert db.query(conn, query) == [second]
+    assert gen(conn, PLOT_A) == before
 
 
 def test_point_edit_bumps_only_its_site(conn, ctx, synced):

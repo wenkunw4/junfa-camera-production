@@ -22,3 +22,33 @@
 .point-editor-tabs button[aria-selected="true"] { border-bottom-color: var(--green); color: var(--ink); font-weight: 700; }
 
 .point-coordinate-example { display: block; margin-top: 3px; color: #6e827f; }
+.point-photo-toolbar { margin-bottom: 12px; }
+.point-photo-grid { display: grid; grid-template-columns: repeat(auto-fill,minmax(130px,1fr)); gap: 12px; list-style: none; margin: 12px 0 0; padding: 0; }
+.point-photo-grid li { min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.point-photo-grid li.photo-expanded { grid-column: 1/-1; }
+.point-photo-preview { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.point-photo-preview img { display: block; width: 100%; aspect-ratio: 4/3; border-radius: 6px; object-fit: contain; background: #f1f6f4; }
+.photo-expanded .point-photo-preview { cursor: zoom-out; }
+.photo-expanded .point-photo-preview img { aspect-ratio: auto; max-height: 55vh; }
+.point-photo-grid .detail-link { margin-top: 6px; }
+.point-row-photo { display: block; position: relative; width: 72px; min-height: 50px; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 7px; background: #eef5f2; cursor: zoom-in; }
+.point-row-photo img { display: block; width: 100%; height: 50px; object-fit: cover; }
+.point-row-photo span { position: absolute; bottom: 3px; right: 3px; border-radius: 4px; padding: 1px 4px; background: #142c30dd; color: #fff; font-size: 10px; }
+#point-photo-viewer { width: min(920px, 94vw); }
+.point-photo-stage { display: grid; justify-items: center; padding: 16px; background: #f0f5f3; }
+.point-photo-stage img { max-width: 100%; max-height: 65vh; object-fit: contain; }
+.point-photo-stage p { margin: 16px; color: var(--muted); }
+#point-photo-controls { display: flex; justify-content: center; align-items: center; gap: 18px; padding: 12px; }
+#point-photo-controls[hidden], .point-photo-stage img[hidden] { display: none; }
+.point-directory-title, .point-directory-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.point-directory-actions { align-items: center; justify-content: flex-end; }
+.point-required { color: #a23734; }
+.client-release-status { margin: 0 18px 12px; color: var(--muted); }
+.latest-client-package { margin-bottom: 16px; }
+.legacy-release-title { margin: 24px 0 8px; }
+#client-release-rows small { display: block; max-width: 28ch; overflow-wrap: anywhere; margin-top: 4px; }
+#client-release-rows button + button { margin: 6px 0 0 6px; }
+.point-import-file { display: grid; gap: 6px; margin-top: 14px; }
+.point-import-codes ul { max-height: 160px; overflow: auto; padding-inline-start: 20px; }
+#point-import-status[data-error="true"] { color: #a23734; }
+#point-import-template[aria-disabled="true"] { opacity: .55; cursor: default; }

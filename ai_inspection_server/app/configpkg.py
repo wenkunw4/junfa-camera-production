@@ -76,6 +76,9 @@ def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
                 continue
             rules[r["rule_code"]] = {"record_id": r["record_id"], "fields": json.loads(r["fields_json"])}
     model = _config_row(conn, ctx, "models", plot, sub)
+    push_group = cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else []
+    if model and ("推送群" in model["fields"] or push_group):
+        model["fields"]["推送群"] = push_group
     release = _config_row(conn, ctx, "releases", plot, sub)
     since = clock.now() - dt.timedelta(days=ctx.cfg.api.closed_event_days)
     closed = [{"event_id": r["event_id"], "reason": r["close_reason"], "closed_at": clock.to_ms(r["closed_at"])}
@@ -87,7 +90,7 @@ def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
         "points": [{k: v for k, v in p.items() if k != "status"} for p in points],
         "rules": rules, "model": model, "release": release,
         "roster": roster_fields(conn, ctx, plot),
-        "push_group": cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else [],
+        "push_group": push_group,
     }
     version = "%d-%s" % (site["config_gen"], ctx.vault.digest(content)[:10])
     package = dict(content, points=points, closed_events=closed, version=version)

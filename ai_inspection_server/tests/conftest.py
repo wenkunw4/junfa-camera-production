@@ -38,6 +38,7 @@ class Cursor:
 
     def execute(self, sql, args=()):
         sql = sql.replace("%s", "?").replace("INSERT IGNORE", "INSERT OR IGNORE")
+        sql = sql.removesuffix(" FOR UPDATE")
         m = re.match(r"DELETE FROM (\w+) WHERE (.*) LIMIT \?$", sql, re.S)
         if m:
             sql = "DELETE FROM %s WHERE rowid IN (SELECT rowid FROM %s WHERE %s LIMIT ?)" % (m[1], m[1], m[2])
@@ -158,6 +159,7 @@ class FakeFeishu:
         self.calls: list = []
         self.fail: dict = {}          # 方法名 → 异常，用来模拟飞书出错
         self.sent: list = []
+        self.media: dict = {}
         self.forbidden: set = set()   # 没权限读的记录：既读不到，也不算「已删除」
         self._n = 0
 
@@ -194,9 +196,9 @@ class FakeFeishu:
             if all(fields.get(c["field_name"]) == c["value"][0] for c in conds):
                 yield {"record_id": rid, "fields": dict(fields)}
 
-    def download_media(self, file_token):
-        self._hit("download_media", file_token)
-        if file_token not in getattr(self, "media", {}):
+    def download_media(self, file_token, **kwargs):
+        self._hit("download_media", file_token, kwargs)
+        if file_token not in self.media:
             raise RuntimeError("没有这个文件 " + file_token)
         return self.media[file_token]
 

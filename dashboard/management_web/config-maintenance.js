@@ -3,14 +3,15 @@ const $ = id => document.getElementById(id);
 const sections = {
   rules:["巡检规则",["场景","规则编码"],["scene","rule_code"]],
   sites:["地块与子地块",["标准地块","子地块"],["plot","sub_plot"]],
-  models:["模型与远程维护",["标准地块","子地块"],["plot","sub_plot"]],
+  models:["模型与远程维护",["标准地块","子地块","推送群"],["plot","sub_plot","push_group_status"]],
   roster:["地块人员名册",["标准地块"],["plot"]],
-  releases:["客户端版本发布",["标准地块","子地块"],["plot","sub_plot"]],
+  releases:["客户端版本发布",["标准地块","子地块","当前版本（飞书）","目标版本","升级结果（飞书）"],["plot","sub_plot","cur_version","target_version","upgrade_result"]],
   templates:["厂家 RTSP 模板",["厂家","路径前缀","码流后缀"],["item_key","path_prefix","stream_suffix"]]
 };
 const kind = new URLSearchParams(location.search).get("kind");
 const [title, headings, columns] = sections[kind];
 const url = "/api/manage/config/"+kind;
+const configForm = $("editor").querySelector("form");
 let rows=[], currentKey="", version="", generation=0, saving=false;
 async function api(path="",options={}) {
   const response=await fetch(url+path,{cache:"no-store",...options});
@@ -21,7 +22,7 @@ async function api(path="",options={}) {
   return response.json();
 }
 function render() {
-  const body=document.querySelector("tbody");
+  const body=$("config-rows");
   body.replaceChildren();
   const query=$("filter").value.trim().toLowerCase();
   const matches=rows.filter(row=>columns.some(k=>String(row[k]??"").toLowerCase().includes(query)));
@@ -51,7 +52,7 @@ async function openEditor(key) {
     const plots = [...new Set(data.sites.map(site=>site.plot))];
     for(const f of data.fields) {
       const label=document.createElement("label"); label.textContent=f.label;
-      const large=f.structured || f.label==="Prompts";
+      const large=f.structured || f.group_input || f.label==="Prompts";
       let choices={"是否启用":[["1","启用"],["0","停用"]],"是否升级":[["","未设置"],["否","否"],["是","是"]]}[f.label];
       if (useSiteList && f.label==="标准地块") {
         choices=[["","请选择标准地块"], ...plots.map(plot=>[plot,plot])];
@@ -59,25 +60,43 @@ async function openEditor(key) {
       if (useSiteList && f.label==="子地块") choices=[];
       const input=document.createElement(choices?"select":large?"textarea":"input");
       if(choices) for(const [value,name] of choices) input.add(new Option(name,value));
-      if(large){ input.rows=f.structured?3:7; label.className="point-wide"; }
+      if(large){ input.rows=f.label==="Prompts"?7:3; label.className="point-wide"; }
       if(f.secret){ input.type="password"; input.autocomplete="new-password"; input.placeholder=key?"留空保留原值":"请输入"; }
       if(f.structured) input.placeholder='[{"id":"…"}]';
+      if(f.group_input) {
+        input.placeholder="请输入以 oc_ 开头的飞书群 ID";
+        input.spellcheck=false;
+      }
       input.value=f.label==="是否启用" && !key?"1":f.value;
       input.dataset.original=f.value; input.name=f.label; input.disabled=f.locked;
-      label.append(input); $("fields").append(label);
+      label.append(input);
+      if(f.group_input) {
+        const help=document.createElement("small");
+        help.textContent="多个群可每行填一个。清空并保存会取消该地块的报警群推送。";
+        label.append(help);
+      }
+      $("fields").append(label);
     }
     if (useSiteList) {
-      const form = document.querySelector("form");
+      const form = configForm;
       const plot = form.elements["标准地块"];
       const sub = form.elements["子地块"];
+      const groups = form.elements["推送群"];
+      const updateGroups = () => {
+        if (!groups || !sub) return;
+        const site=data.sites.find(site=>site.plot===plot.value && site.sub_plot===sub.value);
+        groups.value=groups.dataset.original=site?.push_groups || "";
+      };
       const updateSubplots = () => {
         if (!sub) return;
         const options = data.sites.filter(site=>site.plot===plot.value);
         sub.replaceChildren(...options.map(site=>new Option(site.sub_plot || "无子地块",site.sub_plot)));
         sub.disabled = !options.length;
+        updateGroups();
       };
       plot.required=true;
       plot.onchange=updateSubplots;
+      if (sub) sub.onchange=updateGroups;
       updateSubplots();
       if (!plots.length) {
         $("error").textContent="请先在「基础数据 → 地块与子地块」登记地块。";
@@ -88,14 +107,15 @@ async function openEditor(key) {
   } catch(error) { $("error").textContent=error.message; }
 }
 $("title").textContent=document.title=title;
-$("hint").textContent=kind==="templates"?"模板用于生成点位地址，现有点位在重新保存时应用。":"";
+$("hint").textContent=kind==="templates"?"模板用于生成点位地址，现有点位在重新保存时应用。":
+  kind==="models"?"推送群按标准地块和子地块匹配。飞书模型配置表同步开启期间，后续同步可能覆盖后台修改。":"";
 for(const text of [...headings,"操作"]){const th=document.createElement("th");th.textContent=text;$("head").append(th);}
 $("add").onclick=()=>openEditor("");
 $("close").onclick=()=>{if(!saving)$("editor").close();};
 $("editor").oncancel=e=>{if(saving)e.preventDefault();};
 $("editor").onclose=()=>{generation++;$("fields").replaceChildren();};
 $("filter").oninput=render;
-document.querySelector("form").onsubmit=async e=>{
+configForm.onsubmit=async e=>{
   e.preventDefault(); if(saving)return;
   const changes={};
   for(const input of $("fields").querySelectorAll("input,textarea,select")) {
@@ -110,3 +130,201 @@ document.querySelector("form").onsubmit=async e=>{
   finally{saving=false;$("save").disabled=false;}
 };
 refresh().catch(error=>{$("message").textContent=error.message;});
+
+if (kind==="releases") {
+  $("latest-client-package").hidden=false;
+  $("client-releases").hidden=false;
+  $("legacy-release-title").hidden=false;
+  $("hint").textContent="客户端接入中台后自动登记，当前版本和更新结果以客户端上报为准。已安排的更新由客户端轮询领取。";
+  $("add").textContent="新增地块配置";
+  const selected = new Set();
+  const selectAll = $("client-select-all");
+  const bulk = $("client-publish-selected");
+  const status = $("client-release-status");
+  const table = $("client-release-rows");
+  const releaseDialog = $("client-release-dialog");
+  const releaseForm = $("client-release-form");
+  const packageDialog = $("client-package-dialog");
+  const packageForm = $("client-package-form");
+  const packageEdit = $("client-package-edit");
+  const packageSummary = $("client-package-summary");
+  const headers = {"Content-Type":"application/json","X-Admin-Intent":"maintain-config"};
+  let clients = [], visible = [], targets = [], ready = false, savingRelease = false;
+  let latestPackage = null, savingPackage = false;
+  const when = value => value ? value.replace("T"," ").slice(0,19) : "—";
+
+  function showPackage(value) {
+    latestPackage=value;
+    packageSummary.textContent=value
+      ? "版本 "+value.version+" · 更新于 "+when(value.updated_at)
+      : "尚未配置。保存后可在发布时直接使用。";
+  }
+  function fillPackage(form) {
+    for (const key of ["version","url","sha256"]) {
+      form.elements[key].value=latestPackage?.[key] || "";
+    }
+  }
+  async function refreshPackage() {
+    try {
+      const result=await api("/latest-package");
+      showPackage(result.package);
+      packageEdit.disabled=!result.writable;
+    } catch (error) {
+      latestPackage=null;
+      packageSummary.textContent=error.message;
+    }
+  }
+  packageEdit.onclick=()=>{
+    fillPackage(packageForm);
+    $("client-package-error").textContent="";
+    packageDialog.showModal();
+  };
+  $("client-package-close").onclick=()=>{if(!savingPackage) packageDialog.close();};
+  packageDialog.oncancel=event=>{if(savingPackage) event.preventDefault();};
+  packageForm.onsubmit=async event=>{
+    event.preventDefault();
+    if (savingPackage) return;
+    savingPackage=true;
+    $("client-package-save").disabled=true;
+    $("client-package-error").textContent="";
+    try {
+      const body=Object.fromEntries(new FormData(packageForm));
+      const result=await api("/latest-package",{method:"PUT",headers,body:JSON.stringify(body)});
+      showPackage(result.package);
+      packageDialog.close();
+    } catch (error) {
+      $("client-package-error").textContent=error.message;
+    } finally {
+      savingPackage=false;
+      $("client-package-save").disabled=false;
+    }
+  };
+
+  function renderClients() {
+    const q = $("client-filter").value.trim().toLowerCase();
+    visible = clients.filter(row=>[row.machine_id,row.plot,row.sub_plot,row.cur_version,row.target_version,row.status]
+      .some(value=>String(value || "").toLowerCase().includes(q)));
+    table.replaceChildren();
+    for (const row of visible) {
+      const tr = table.insertRow();
+      const select = document.createElement("input");
+      select.type="checkbox";
+      select.setAttribute("aria-label","选择 "+row.machine_id);
+      select.checked=selected.has(row.client_id);
+      select.disabled=!ready;
+      select.onchange=()=>{
+        if (select.checked) selected.add(row.client_id);
+        else selected.delete(row.client_id);
+        renderSelection();
+      };
+      tr.insertCell().append(select);
+      for (const value of [row.machine_id,[row.plot,row.sub_plot].filter(Boolean).join(" / "),
+        row.cur_version || "待上报",row.target_version,row.status || "未发布",when(row.last_heartbeat_at)]) {
+        tr.insertCell().textContent=value || "—";
+      }
+      for (const value of [row.result,row.error_log,row.reported_at && ("结果上报 "+when(row.reported_at))]) {
+        if (!value) continue;
+        const info=document.createElement("small");
+        info.textContent=value;
+        tr.cells[5].append(info);
+      }
+      const actions = tr.insertCell();
+      const publish = document.createElement("button");
+      publish.type="button";
+      publish.className="secondary";
+      publish.textContent="发布更新";
+      publish.disabled=!ready;
+      publish.onclick=()=>openPublish([row.client_id]);
+      actions.append(publish);
+      if (row.can_cancel) {
+        const cancel = document.createElement("button");
+        cancel.type="button";
+        cancel.className="secondary";
+        cancel.textContent="取消发布";
+        cancel.onclick=()=>cancelRelease(row);
+        actions.append(cancel);
+      }
+    }
+    if (!visible.length) {
+      const cell=table.insertRow().insertCell();
+      cell.colSpan=8;
+      cell.textContent="没有符合条件的客户端";
+    }
+    renderSelection();
+  }
+  function renderSelection() {
+    const count=visible.filter(row=>selected.has(row.client_id)).length;
+    selectAll.disabled=!ready || !visible.length;
+    selectAll.checked=!!visible.length && count===visible.length;
+    selectAll.indeterminate=count>0 && count<visible.length;
+    bulk.disabled=!ready || !selected.size;
+    bulk.textContent=selected.size ? "批量发布（"+selected.size+"）" : "批量发布";
+  }
+  async function refreshClients(text="") {
+    $("client-refresh").disabled=true;
+    try {
+      const data=await api("/clients");
+      clients=data.clients;
+      ready=data.ready;
+      selected.clear();
+      renderClients();
+      status.textContent=text || (ready ? "共 "+clients.length+" 台已登记客户端" : "客户端定向发布等待数据库迁移。");
+    } catch (error) {
+      status.textContent=error.message;
+    } finally {
+      $("client-refresh").disabled=false;
+    }
+  }
+  async function openPublish(ids) {
+    await refreshPackage();
+    if (releaseDialog.open || packageDialog.open) return;
+    targets=ids;
+    releaseForm.reset();
+    fillPackage(releaseForm);
+    $("client-release-error").textContent="";
+    const targetNames=clients.filter(row=>ids.includes(row.client_id)).map(row=>row.machine_id);
+    $("client-release-targets").textContent=ids.length===1 ? targetNames[0] : "已选 "+ids.length+" 台客户端";
+    releaseDialog.showModal();
+  }
+  async function cancelRelease(row) {
+    if (!confirm("取消对 "+row.machine_id+" 的更新？客户端已开始的安装可能继续完成。")) return;
+    try {
+      await api("/clients/"+row.client_id+"/cancel",{method:"POST",headers,body:JSON.stringify({dispatch_id:row.dispatch_id})});
+      await refreshClients("已取消 "+row.machine_id+" 的更新。");
+    } catch (error) {
+      status.textContent=error.message;
+    }
+  }
+  $("client-refresh").onclick=()=>refreshClients();
+  $("client-filter").oninput=()=>{ selected.clear(); renderClients(); };
+  selectAll.onchange=()=>{
+    for (const row of visible) {
+      if (selectAll.checked) selected.add(row.client_id);
+      else selected.delete(row.client_id);
+    }
+    renderClients();
+  };
+  bulk.onclick=()=>openPublish([...selected]);
+  $("client-release-close").onclick=()=>{if(!savingRelease) releaseDialog.close();};
+  releaseDialog.oncancel=event=>{if(savingRelease) event.preventDefault();};
+  releaseForm.onsubmit=async event=>{
+    event.preventDefault();
+    if (savingRelease) return;
+    savingRelease=true;
+    $("client-release-save").disabled=true;
+    $("client-release-error").textContent="正在发布…";
+    try {
+      const body={...Object.fromEntries(new FormData(releaseForm)),client_ids:targets};
+      const result=await api("/clients/publish",{method:"POST",headers,body:JSON.stringify(body)});
+      releaseDialog.close();
+      await refreshClients("已发布 "+result.published+" 台，已有相同任务 "+result.unchanged+" 台，当前版本已达到目标 "+result.skipped+" 台。");
+    } catch (error) {
+      $("client-release-error").textContent=error.message;
+    } finally {
+      savingRelease=false;
+      $("client-release-save").disabled=false;
+    }
+  };
+  refreshClients();
+  refreshPackage();
+}

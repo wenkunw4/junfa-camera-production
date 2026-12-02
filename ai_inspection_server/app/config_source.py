@@ -1,6 +1,8 @@
 """Choose the authority for terminal configuration during cutover."""
 import os
 
+LOCAL_POINT_PREFIX = "cam_"
+
 
 def database_owned(table: str) -> bool:
     mode = os.environ.get("AI_INSPECTION_CONFIG_SOURCE", "feishu")

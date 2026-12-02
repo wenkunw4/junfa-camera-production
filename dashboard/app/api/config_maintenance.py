@@ -9,11 +9,14 @@ from pydantic import BaseModel, Field
 from pymysql.err import IntegrityError
 
 from .. import db
+from .client_releases import router as client_releases_router
 from .management import require_management_admin
 from .point_maintenance import _vault
 
 router = APIRouter(prefix="/api/manage/config", dependencies=[Depends(require_management_admin)])
+router.include_router(client_releases_router)
 PLOT, SUB = "标准地块", "子地块"
+PUSH_GROUP = "推送群"
 SITE_SCOPED = {"models", "releases", "roster"}
 PLOT_CONFIG = SITE_SCOPED | {"sites"}
 COLUMNS = {
@@ -23,7 +26,7 @@ COLUMNS = {
 FIELDS = {
     "sites": list(COLUMNS["sites"]), "templates": list(COLUMNS["templates"]),
     "rules": ["规则编码","场景","摄像头位置分类","Prompts","工作开始时间","工作时长","记录方式","状态","职能负责人","复核人员"],
-    "models": [PLOT,SUB,"厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限","todesk远程信息","ip/电脑密码/摄像头账号/密码","状态","信息人员","智能化责任人"],
+    "models": [PLOT,SUB,PUSH_GROUP,"厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限","todesk远程信息","ip/电脑密码/摄像头账号/密码","状态","信息人员","智能化责任人"],
     "releases": [PLOT,SUB,"目标版本","安装包URL","SHA256","是否升级","中台接入码","备注"],
     "roster": [PLOT,"项目","项目总姓名","地块主任姓名","地块环境主管姓名","地块秩序主管姓名"],
 }
@@ -67,13 +70,49 @@ def labels(kind, fields):
     return FIELDS[kind]
 
 
+def push_group_ids(raw):
+    from ai_inspection_server.app.cells import id_list
+
+    return id_list(json.loads(raw)) if raw else []
+
+
+def model_site(conn, plot, sub, *, lock=False):
+    return db.one(conn, "SELECT id,push_group_json FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s"
+                  + (" FOR UPDATE" if lock else ""), (plot, sub))
+
+
+def push_group_value(value):
+    ids = list(dict.fromkeys(re.split(r"[\s,，]+", value.strip()))) if value.strip() else []
+    if any(not re.fullmatch(r"oc_[A-Za-z0-9_-]{1,125}", chat_id) for chat_id in ids):
+        raise HTTPException(422, "推送群请输入以 oc_ 开头的飞书群 ID，多个群每行填写一个")
+    return [{"id": chat_id} for chat_id in ids]
+
+
 @router.get("/{kind}")
 def records(kind: str, request: Request):
     from ai_inspection_server.app import digital_scope
     table, ident, condition, args = scope(kind)
     cols = {"sites":"plot,sub_plot","rules":"scene,rule_code","templates":"path_prefix,stream_suffix"}.get(kind,"plot,sub_plot")
     with db.session(request.app.state.cfg.db,autocommit=True) as conn:
-        rows = db.query(conn,f"SELECT {ident} AS item_key,{cols} FROM {table} WHERE {condition} ORDER BY {cols}",args)
+        if kind == "models":
+            rows = db.query(conn, "SELECT m.record_id AS item_key,m.plot,m.sub_plot,s.push_group_json "
+                                  "FROM ai_inspection_config_row m LEFT JOIN ai_inspection_site s "
+                                  "ON s.plot=m.plot AND s.sub_plot=m.sub_plot "
+                                  "WHERE m.table_key=%s AND m.is_deleted=0 ORDER BY m.plot,m.sub_plot", args)
+            for row in rows:
+                count = len(push_group_ids(row.pop("push_group_json")))
+                row["push_group_status"] = f"已配置 {count} 个群" if count else "未配置"
+        elif kind == "releases":
+            from ai_inspection_server.app.cells import field
+
+            rows = db.query(conn, "SELECT record_id AS item_key,plot,sub_plot,fields_enc "
+                                  "FROM ai_inspection_config_row WHERE table_key=%s AND is_deleted=0 ORDER BY plot,sub_plot", args)
+            for row in rows:
+                fields = _vault().open(row.pop("fields_enc"))
+                row.update(cur_version=field(fields, "当前版本"), target_version=field(fields, "目标版本"),
+                           upgrade_result=field(fields, "升级结果"))
+        else:
+            rows = db.query(conn,f"SELECT {ident} AS item_key,{cols} FROM {table} WHERE {condition} ORDER BY {cols}",args)
         return digital_scope.filter_plots(rows, digital_scope.plots(conn)) if kind in PLOT_CONFIG else rows
 
 
@@ -89,6 +128,9 @@ def form(kind: str, request: Request, key: str = ""):
         if key and (not row or (allowed is not None and row["plot"] not in allowed)):
             raise HTTPException(404,"配置已不存在")
         fields = fields_for(kind,row,vault)
+        if kind == "models" and row:
+            site = model_site(conn, row["plot"], row["sub_plot"])
+            fields[PUSH_GROUP] = push_group_ids(site["push_group_json"]) if site else []
         available = labels(kind,fields)
         if not key and kind == "roster":
             sample = db.one(conn,f"SELECT fields_enc FROM {table} WHERE {condition} ORDER BY id LIMIT 1",args)
@@ -97,16 +139,24 @@ def form(kind: str, request: Request, key: str = ""):
         items = []
         for label in available:
             val = fields.get(label)
-            structured = label in STRUCTURED or "(人员" in label
+            group_input = kind == "models" and label == PUSH_GROUP
+            structured = not group_input and (label in STRUCTURED or "(人员" in label)
             if kind == "sites" and label == "推送群" and val:
                 val=json.loads(val)
-            value = json.dumps(val,ensure_ascii=False,indent=2) if structured and val else text(val)
+            value = "\n".join(val or []) if group_input else (
+                json.dumps(val,ensure_ascii=False,indent=2) if structured and val else text(val))
             items.append(dict(label=label,value="" if label in SECRET else value,secret=label in SECRET,
-                              structured=structured,locked=bool(key and label in (PLOT,SUB,"规则编码","摄像头厂家"))))
+                              structured=structured,group_input=group_input,
+                              locked=bool(key and label in (PLOT,SUB,"规则编码","摄像头厂家"))))
         impact = db.scalar(conn,"SELECT COUNT(*) FROM ai_inspection_point WHERE rule_code=%s AND is_deleted=0",
                            (row["rule_code"],)) if kind=="rules" and row else None
-        sites = db.query(conn, "SELECT plot,sub_plot FROM ai_inspection_site ORDER BY plot,sub_plot") if (
-            not key and kind in SITE_SCOPED) else []
+        sites = []
+        if not key and kind in SITE_SCOPED:
+            site_columns = "plot,sub_plot,push_group_json" if kind == "models" else "plot,sub_plot"
+            sites = db.query(conn, f"SELECT {site_columns} FROM ai_inspection_site ORDER BY plot,sub_plot")
+            if kind == "models":
+                for site in sites:
+                    site["push_groups"] = "\n".join(push_group_ids(site.pop("push_group_json")))
     return dict(fields=items,version=vault.digest(fields),impact=impact,sites=digital_scope.filter_plots(sites, allowed))
 
 
@@ -119,8 +169,19 @@ def save(kind: str, body: Edit, request: Request):
         raise HTTPException(403,"请从已启用维护的管理后台保存")
     vault = _vault()
     with db.session(request.app.state.cfg.db) as conn:
+        site = None
+        if kind == "models" and body.key:
+            current_site = db.one(conn, f"SELECT plot,sub_plot FROM {table} WHERE {condition} AND {ident}=%s",
+                                  args+(body.key,))
+            if current_site:
+                # Feishu sync also locks the site before updating its model row.
+                site = model_site(conn, current_site["plot"], current_site["sub_plot"], lock=True)
         row = db.one(conn,f"SELECT * FROM {table} WHERE {condition} AND {ident}=%s FOR UPDATE",args+(body.key,)) if body.key else None
         fields = fields_for(kind,row,vault)
+        if kind == "models" and row:
+            if not current_site or (row["plot"], row["sub_plot"]) != (current_site["plot"], current_site["sub_plot"]):
+                raise HTTPException(409,"配置已有变更，请重新打开")
+            fields[PUSH_GROUP] = push_group_ids(site["push_group_json"]) if site else []
         if (body.key and not row) or body.version != vault.digest(fields):
             raise HTTPException(409,"配置已有变更，请重新打开")
         permitted = set(labels(kind,fields))
@@ -128,9 +189,13 @@ def save(kind: str, body: Edit, request: Request):
             sample=db.one(conn,f"SELECT fields_enc FROM {table} WHERE {condition} ORDER BY id LIMIT 1",args)
             if sample:
                 permitted.update(labels(kind,fields_for(kind,sample,vault)))
+        model_groups = None
         for label,value in body.changes.items():
             if label not in permitted or (row and label in (PLOT,SUB,"规则编码","摄像头厂家")):
                 raise HTTPException(422,"包含不可修改的字段")
+            if kind == "models" and label == PUSH_GROUP:
+                model_groups = push_group_value(value)
+                continue
             if label in STRUCTURED or "(人员" in label:
                 try:
                     value=json.loads(value or "[]")
@@ -161,10 +226,23 @@ def save(kind: str, body: Edit, request: Request):
         if not row and kind in SITE_SCOPED:
             if kind == "roster":
                 registered = db.one(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s LIMIT 1", (plot,))
+            elif kind == "models":
+                site = registered = model_site(conn, plot, sub, lock=True)
             else:
                 registered = db.one(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s", (plot,sub))
             if not registered:
                 raise HTTPException(422, "请从基础数据选择已登记的地块")
+        if model_groups is not None:
+            if not site:
+                raise HTTPException(422, "请先在地块与子地块中登记对应地块")
+            hub.update(conn, "ai_inspection_site", {
+                "push_group_json": json.dumps(model_groups, ensure_ascii=False), "updated_at": now,
+            }, "id=%s", (site["id"],))
+            if row and set(body.changes) == {PUSH_GROUP}:
+                sync.bump_site(conn, plot, sub)
+                return {"ok": True}
+        if kind == "models":
+            fields.pop(PUSH_GROUP, None)
         if kind in COLUMNS:
             values={col:fields.get(label,"") for label,col in COLUMNS[kind].items()}
             if kind=="sites":

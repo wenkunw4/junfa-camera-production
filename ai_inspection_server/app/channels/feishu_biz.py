@@ -189,11 +189,12 @@ def readback(conn, ctx: Ctx, store) -> dict:
 
 def writeback_points(conn, ctx: Ctx) -> int:
     """点位取图状态有变化的，批量回写飞书点位表（一次最多 500 行）"""
-    from ..config_source import database_owned
+    from ..config_source import LOCAL_POINT_PREFIX, database_owned
     if database_owned("points"):
         return 0
     rows = db.query(conn, "SELECT record_id, status, err_log, status_changed_at, last_ok_at, last_fail_at "
-                          "FROM ai_inspection_point WHERE writeback_pending=1 AND is_deleted=0 LIMIT 500")
+                          "FROM ai_inspection_point WHERE writeback_pending=1 AND is_deleted=0 "
+                          "AND SUBSTR(record_id,1,%s)<>%s LIMIT 500", (len(LOCAL_POINT_PREFIX), LOCAL_POINT_PREFIX))
     if not rows:
         return 0
     payload = []

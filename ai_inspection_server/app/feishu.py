@@ -227,23 +227,34 @@ class Feishu:
             raise RuntimeError("飞书上传附件没有返回 file_token")
         return token
 
-    def download_media(self, file_token: str) -> bytes:
+    def download_media(self, file_token: str, *, max_bytes: int | None = None, extra: str = "") -> bytes:
         """下载多维表格附件。这个接口返回的是文件本身，不是 JSON。"""
         path = f"/drive/v1/medias/{file_token}/download"
         started = time.monotonic()
         self._bucket.take()
         try:
-            r = self._sess.get(f"{self.cfg.base_url}{path}",
-                               headers={"Authorization": f"Bearer {self.token()}"},
-                               timeout=self.cfg.timeout_sec)
+            with self._sess.get(f"{self.cfg.base_url}{path}",
+                                headers={"Authorization": f"Bearer {self.token()}"},
+                                params={"extra": extra} if extra else None,
+                                timeout=self.cfg.timeout_sec, stream=max_bytes is not None) as r:
+                if r.status_code != 200 or r.headers.get("Content-Type", "").startswith("application/json"):
+                    self._record("download_media", started, r.status_code, "download failed")
+                    raise RuntimeError("下载飞书附件失败 HTTP %s" % r.status_code)
+                if max_bytes is None:
+                    content = r.content
+                else:
+                    data = bytearray()
+                    for chunk in r.iter_content(chunk_size=65536):
+                        data.extend(chunk)
+                        if len(data) > max_bytes:
+                            self._record("download_media", started, "size_limit")
+                            raise ValueError("飞书附件体积过大")
+                    content = bytes(data)
         except requests.RequestException as e:
             self._record("download_media", started, "network", type(e).__name__)
             raise
-        if r.status_code != 200 or r.headers.get("Content-Type", "").startswith("application/json"):
-            self._record("download_media", started, r.status_code, "download failed")
-            raise RuntimeError("下载飞书附件失败 HTTP %s" % r.status_code)
         self._record("download_media", started, 0)
-        return r.content
+        return content
 
     def upload_image(self, content: bytes) -> str:
         d = self.call("POST", "/im/v1/images", files={"image": ("image.jpg", content, "image/jpeg")},

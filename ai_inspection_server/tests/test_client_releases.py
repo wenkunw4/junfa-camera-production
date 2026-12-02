@@ -1,0 +1,101 @@
+from contextlib import contextmanager
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from app import clock, db, enroll
+from conftest import API, PLOT_A
+
+
+def test_registered_clients_receive_only_their_release_and_own_result(client, conn, ctx, machine, monkeypatch):
+    from app.api import register_machine
+    from dashboard.app.api import client_releases, config_maintenance
+    from dashboard.app.api.auth import CurrentUser, load_user
+
+    @contextmanager
+    def session(_, autocommit=False):
+        with db.transaction(conn):
+            yield conn
+
+    monkeypatch.setattr(config_maintenance.db, "session", session)
+    monkeypatch.setattr(client_releases, "_vault", lambda: ctx.vault)
+    app = FastAPI()
+    app.state.cfg = ctx.cfg
+    app.include_router(config_maintenance.router)
+    app.dependency_overrides[load_user] = lambda: CurrentUser(1, "admin", "admin", True, [])
+    dashboard = TestClient(app)
+    base = "/api/manage/config/releases/clients"
+    intent = {"X-Admin-Intent": "maintain-config"}
+
+    def clients():
+        return {row["machine_id"]: row for row in dashboard.get(base).json()["clients"]}
+
+    def heartbeat(token, version, upgrade=None):
+        result = client.post(API+"/heartbeat", headers=token, json={"version": version, "upgrade": upgrade})
+        assert result.status_code == 200
+        return result.json()
+
+    peer = {"Authorization": "Bearer " + register_machine(conn, "peer-01", PLOT_A)}
+    assert clients()["peer-01"]["cur_version"] == ""
+    heartbeat(peer, "3.0.1")
+    heartbeat(machine, "3.0.1")
+    ids = {name: row["client_id"] for name, row in clients().items()}
+    data = dict(client_ids=[ids["gyh-01"]], version="3.0.2",
+                url="https://updates.example.com/client.zip", sha256="a"*64)
+    package_url = "/api/manage/config/releases/latest-package"
+    package = {key: data[key] for key in ("version", "url", "sha256")}
+    assert dashboard.get(package_url).json()["package"] is None
+    assert dashboard.put(package_url, json=package).status_code == 403
+    assert dashboard.put(package_url, headers=intent, json=package).status_code == 200
+    saved = dashboard.get(package_url).json()["package"]
+    assert {key: saved[key] for key in package} == package
+    assert "dispatch_id" not in clients()["gyh-01"]
+    assert dashboard.post(base+"/publish", json=data).status_code == 403
+    assert dashboard.post(base+"/publish", headers=intent, json={**data, "sha256":"bad"}).status_code == 422
+    assert dashboard.post(base+"/publish", headers=intent, json=data).json()["published"] == 1
+    pending = clients()["gyh-01"]
+    assert pending["cur_version"] == "3.0.1" and pending["status"] == "待客户端领取"
+    assert dashboard.put(package_url, headers=intent, json={**package, "version":"3.0.9"}).status_code == 200
+    got = client.get(API+"/config", headers=machine).json()
+    first = got["config"]["release"]["record_id"]
+    assert first == pending["dispatch_id"] and got["config"]["release"]["fields"]["目标版本"] == "3.0.2"
+    assert client.get(API+"/config", headers=peer).json()["config"]["release"]["record_id"] != first
+    assert clients()["gyh-01"]["status"] == "配置已下发"
+    assert client.get(API+"/config", headers=machine, params={"version":got["version"]}).json()["changed"] is False
+    assert heartbeat(machine, "3.0.1")["config_version"] == got["version"]
+    heartbeat(peer, "3.0.1", {"record_id":first, "result":"失败", "err_log":"other client"})
+    assert clients()["gyh-01"]["status"] == "配置已下发"
+    heartbeat(machine, "3.0.1", {"record_id":first, "result":"失败", "err_log":"SHA256 校验失败"})
+    assert clients()["gyh-01"]["error_log"] == "SHA256 校验失败"
+    assert clients()["gyh-01"]["status"] == "升级失败"
+    assert db.scalar(conn, "SELECT SUM(upgrade_pending) FROM ai_inspection_machine") == 0
+
+    next_release = {**data, "client_ids":list(ids.values()), "version":"3.0.3"}
+    assert dashboard.post(base+"/publish", headers=intent, json=next_release).json()["published"] == 2
+    assert dashboard.post(base+"/publish", headers=intent, json=next_release).json()["unchanged"] == 2
+    pending = clients()["gyh-01"]
+    heartbeat(machine, "3.0.1", {"record_id":first,"result":"旧任务失败","err_log":"过期"})
+    assert clients()["gyh-01"]["status"] == "待客户端领取"
+    heartbeat(machine, "3.0.3", {"record_id":pending["dispatch_id"],"result":"成功"})
+    finished = clients()["gyh-01"]
+    assert (finished["cur_version"], finished["status"], finished["result"]) == ("3.0.3","版本已确认","成功")
+    assert dashboard.post(base+"/publish", headers=intent, json=next_release).json()["skipped"] == 1
+    current_peer = clients()["peer-01"]
+    assert dashboard.post(f'{base}/{ids["peer-01"]}/cancel', headers=intent,
+                          json={"dispatch_id":current_peer["dispatch_id"]}).status_code == 200
+    assert client.get(API+"/config", headers=peer).json()["config"]["release"]["fields"] == {"是否升级":"否"}
+
+
+def test_new_database_owned_client_enrolls_without_feishu(client, conn, ctx, monkeypatch):
+    monkeypatch.setenv("AI_INSPECTION_CONFIG_SOURCE", "database")
+    now = clock.now()
+    db.insert(conn, "ai_inspection_site", dict(plot="新地块", sub_plot="一期", created_at=now, updated_at=now))
+    code = enroll.create(conn, "new-plot-01", "新地块", "一期")
+    result = client.post(API+"/enroll", json={"code":code,"plot":"新地块","sub_plot":"一期","version":"3.0.2"})
+    assert result.status_code == 200, result.text
+    token = {"Authorization":"Bearer " + result.json()["token"]}
+    assert client.post(API+"/heartbeat", headers=token, json={"version":"3.0.2"}).status_code == 200
+    assert ctx.feishu.calls == []
+    record = db.one(conn, "SELECT plot,sub_plot,cur_version,last_heartbeat_at FROM ai_inspection_machine WHERE machine_id=%s",
+                    ("new-plot-01",))
+    assert record == dict(plot="新地块", sub_plot="一期", cur_version="3.0.2", last_heartbeat_at=now)

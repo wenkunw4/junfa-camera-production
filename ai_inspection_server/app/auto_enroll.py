@@ -187,6 +187,9 @@ def scan(conn, ctx: Ctx, dry_run: bool = False) -> list:
 
 def run(conn, ctx: Ctx) -> str:
     """给后台定时任务用。没有新接入时返回空串，调度器就不打日志。"""
+    from .config_source import database_owned
+    if database_owned("releases"):
+        return ""
     done = [d for d in scan(conn, ctx) if d["action"] == "enroll"]
     if not done:
         return ""

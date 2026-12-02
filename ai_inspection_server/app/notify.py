@@ -90,7 +90,7 @@ def send(conn, ctx: Ctx, store, job: dict) -> None:
         # 没有群可发：告诉运维一次，这条提醒就此结束，不反复重试
         label = cells.site_label(ev["plot"], ev["sub_plot"])
         outbox.ops_alert(conn, "no-group:%s" % label,
-                         "地块 %s 没有配置推送群（模型配置表「推送群」），提醒发不出去" % label)
+                         "地块 %s 没有配置推送群，请检查模型与远程维护中的「推送群」。" % label)
         return
     image_key = None
     if kind not in ("order_failed", "order_unknown"):

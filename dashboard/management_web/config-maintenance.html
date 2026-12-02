@@ -1,4 +1,48 @@
 <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>基础数据</title><link rel="stylesheet" href="./admin.css"><link rel="stylesheet" href="./point-maintenance.css"><script src="./config-maintenance.js" defer></script></head>
 <body><main class="point-main"><header class="point-header"><div><h1 id="title">基础数据</h1><p id="hint"></p></div><button class="primary" id="add" disabled>新增配置</button></header>
-<p role="status" id="message">正在读取配置…</p><section class="panel"><div class="filters"><input type="search" id="filter" placeholder="搜索当前栏目" aria-label="搜索配置"></div><div class="table-scroll"><table><thead><tr id="head"></tr></thead><tbody></tbody></table></div></section>
+<section id="latest-client-package" class="panel latest-client-package" hidden>
+ <div class="panel-title point-directory-title"><div><h2>最新升级包</h2><p id="client-package-summary" class="muted">正在读取…</p></div>
+  <button type="button" class="secondary" id="client-package-edit" disabled>配置升级包</button>
+ </div>
+</section>
+<section id="client-releases" class="panel" hidden>
+ <div class="panel-title point-directory-title"><h2>中台客户端</h2><div class="point-directory-actions">
+  <button type="button" id="client-refresh" class="secondary">刷新客户端</button>
+  <button type="button" id="client-publish-selected" class="primary" disabled>批量发布</button>
+ </div></div>
+ <div class="point-filters"><label>搜索客户端<input id="client-filter" type="search" placeholder="客户端、地块、版本或状态"></label></div>
+ <p id="client-release-status" class="client-release-status" role="status">正在读取客户端…</p>
+ <div class="table-scroll"><table><thead><tr>
+  <th><input type="checkbox" id="client-select-all" aria-label="选择当前筛选客户端"></th><th>客户端</th><th>标准地块 / 子地块</th>
+  <th>当前版本</th><th>目标版本</th><th>更新状态</th><th>最近上报</th><th>操作</th>
+ </tr></thead><tbody id="client-release-rows"></tbody></table></div>
+</section>
+<dialog id="client-package-dialog" class="detail-dialog" aria-labelledby="client-package-title">
+ <header><h2 id="client-package-title">配置最新升级包</h2><button type="button" id="client-package-close" class="close-button" aria-label="关闭升级包配置">×</button></header>
+ <form id="client-package-form" class="detail-body">
+  <div class="point-form-grid">
+   <label>最新版本号<input name="version" required maxlength="32" placeholder="例如 3.0.4" pattern="[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?"></label>
+   <label class="point-wide">安装包 URL<input type="url" name="url" required maxlength="2048" placeholder="https://"></label>
+   <label class="point-wide">SHA256<input name="sha256" required minlength="64" maxlength="64" pattern="[0-9a-fA-F]{64}" spellcheck="false"></label>
+  </div>
+  <p class="muted">保存后，单点和批量发布会自动带入这些信息。选择客户端并确认发布后才会下发。</p>
+  <p id="client-package-error" role="alert"></p>
+  <div class="point-actions"><button class="primary" id="client-package-save" type="submit">保存升级包</button></div>
+ </form>
+</dialog>
+<h2 id="legacy-release-title" class="legacy-release-title" hidden>地块发布配置</h2>
+<p role="status" id="message">正在读取配置…</p><section class="panel"><div class="filters"><input type="search" id="filter" placeholder="搜索当前栏目" aria-label="搜索配置"></div><div class="table-scroll"><table><thead><tr id="head"></tr></thead><tbody id="config-rows"></tbody></table></div></section>
+<dialog id="client-release-dialog" class="detail-dialog" aria-labelledby="client-release-caption">
+ <header><h2 id="client-release-caption">发布客户端更新</h2><button type="button" class="close-button" id="client-release-close" aria-label="关闭发布窗口">×</button></header>
+ <form id="client-release-form" class="detail-body">
+  <p id="client-release-targets"></p>
+  <div class="point-form-grid">
+   <label>目标版本<input name="version" required maxlength="32" placeholder="例如 3.0.4" pattern="[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?"></label>
+   <label class="point-wide">安装包 URL<input type="url" name="url" required maxlength="2048" placeholder="https://"></label>
+   <label class="point-wide">SHA256<input name="sha256" required minlength="64" maxlength="64" pattern="[0-9a-fA-F]{64}" spellcheck="false"></label>
+  </div>
+  <p id="client-release-error" role="alert"></p>
+  <div class="point-actions"><button class="primary" id="client-release-save" type="submit">确认发布</button></div>
+ </form>
+</dialog>
 <dialog class="detail-dialog" id="editor"><header><h2 id="caption"></h2><button type="button" class="close-button" id="close" aria-label="关闭">×</button></header><form class="detail-body"><p id="impact"></p><div class="point-form-grid" id="fields"></div><p id="error" role="alert"></p><div class="point-actions"><button class="primary" id="save">保存配置</button></div></form></dialog></main></body></html>

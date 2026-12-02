@@ -28,7 +28,7 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     app.dependency_overrides[load_user]=lambda:CurrentUser(1,"admin","admin",True,[])
     client=TestClient(app)
     configs={
-        "sites":{"标准地块":"A","子地块":"B","是否启用":"1"},
+        "sites":{"标准地块":"A","子地块":"B","是否启用":"1","推送群":'[{"id":"oc_original"}]'},
         "rules":{"规则编码":"R","场景":"规则名称","摄像头位置分类":"环境类","Prompts":"检查地面"},
         "models":{"标准地块":"A","子地块":"B","厂商":"test","模型版本":"model","API KEY":"private-test-key"},
         "roster":{"标准地块":"A","项目总姓名":"测试"},
@@ -50,7 +50,33 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     assert package["model"]["fields"]["API KEY"]=="private-test-key"
     assert package["release"]["fields"]["目标版本"]=="1.2.3"
     assert package["roster"]["项目总姓名"]=="测试"
+    models = "/api/manage/config/models"
+    [model] = client.get(models).json()
+    assert model["push_group_status"] == "已配置 1 个群"
+    result = client.get(models+"/form", params={"key": model["item_key"]}).json()
+    push_group = next(field for field in result["fields"] if field["label"] == "推送群")
+    assert push_group["value"] == "oc_original" and push_group["group_input"]
+
+    def update_groups(value, version=result["version"]):
+        return client.post(models, headers=headers, json={
+            "key": model["item_key"], "version": version, "changes": {"推送群": value},
+        })
+
+    assert update_groups("ou_not_a_chat").status_code == 422
+    assert update_groups("oc_first\noc_second\noc_first").status_code == 200
+    assert update_groups("oc_stale").status_code == 409
+    groups = [{"id": "oc_first"}, {"id": "oc_second"}]
+    package = configpkg.get(conn, ctx, "A", "B")[1]
+    assert package["push_group"] == package["model"]["fields"]["推送群"] == groups
+    assert package["model"]["fields"]["API KEY"] == "private-test-key"
+    [site] = client.get("/api/manage/config/sites").json()
+    site_detail = client.get("/api/manage/config/sites/form", params={"key": site["item_key"]}).json()
     import json
+    site_groups = next(field for field in site_detail["fields"] if field["label"] == "推送群")
+    assert json.loads(site_groups["value"]) == groups
+    version = client.get(models+"/form", params={"key": model["item_key"]}).json()["version"]
+    assert update_groups("", version).status_code == 200
+    assert configpkg.get(conn, ctx, "A", "B")[1]["push_group"] == []
     from app import clock, runtime
     from app import digital_scope as local_scope
     from ai_inspection_server.app import digital_scope
