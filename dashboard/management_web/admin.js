@@ -36,17 +36,22 @@ if (typeof document !== 'undefined') (() => {
     const current=++sequence;
     message(''); $('loading').hidden=false; $('content').hidden=true; $('refresh').disabled=true; $('export').disabled=true;
     try {
-      const scope=new URLSearchParams({size:1});
+      const scope=new URLSearchParams();
       if($('plot').value) scope.set('plot',$('plot').value);
       if($('sub-plot').value) scope.set('sub_plot',$('sub-plot').value==='__none__'?'':$('sub-plot').value);
       const key=scope.toString();
+      const detailParams=params();
+      let detailPromise;
       if(statsKey!==key || !statsPromise) {
         statsKey=key;
-        const pending=api('/api/manage/cameras?'+scope);
+        detailParams.set('include_stats','true');
+        const pending=api('/api/manage/cameras?'+detailParams);
+        detailPromise=pending;
         statsPromise=pending;
         pending.catch(()=>{if(statsPromise===pending) statsPromise=null;});
       }
-      const [result,statistics]=await Promise.all([api('/api/manage/cameras?'+params()),statsPromise]);
+      if(!detailPromise) detailPromise=api('/api/manage/cameras?'+detailParams);
+      const [result,statistics]=await Promise.all([detailPromise,statsPromise]);
       Object.assign(result,{summary:statistics.summary,brands:statistics.brands,sites:statistics.sites,order_sites:statistics.order_sites,terminals:statistics.terminals,unlaunched_plots:statistics.unlaunched_plots,misjudge_analysis:statistics.misjudge_analysis});
       if(current!==sequence) return;
       data=result;

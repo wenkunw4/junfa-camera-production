@@ -10,7 +10,7 @@ import logging
 import time
 from typing import Dict, List, Set, Tuple
 
-from . import cells, clock, db, outbox, point_photos
+from . import camera_inventory, cells, clock, db, outbox, point_photos
 from .runtime import Ctx
 from .config_source import LOCAL_POINT_PREFIX, database_owned
 
@@ -156,7 +156,7 @@ def _apply_points(conn, ctx: Ctx, rows: List[dict]):
                 "rule_code": cells.rule_code(fields.get("巡检规则"))[:64],
                 "scene": cells.field(fields, "摄像头场景分类")[:64],
                 "record_type": cells.field(fields, "录制类型")[:32],
-                "fields_enc": ctx.vault.seal(stable), "content_hash": digest,
+                **camera_inventory.point_payload(ctx.vault, stable), "content_hash": digest,
                 "fs_status": fs_status, "status": fs_status, "synced_at": now})
             sites.add((plot, sub))
             changed += 1
@@ -169,7 +169,7 @@ def _apply_points(conn, ctx: Ctx, rows: List[dict]):
                 "rule_code": cells.rule_code(fields.get("巡检规则"))[:64],
                 "scene": cells.field(fields, "摄像头场景分类")[:64],
                 "record_type": cells.field(fields, "录制类型")[:32],
-                "fields_enc": ctx.vault.seal(stable), "content_hash": digest, "is_deleted": 0})
+                **camera_inventory.point_payload(ctx.vault, stable), "content_hash": digest, "is_deleted": 0})
             sites.update({(plot, sub), (cur["plot"], cur["sub_plot"])})
             changed += 1
         if fs_status != cur["fs_status"]:

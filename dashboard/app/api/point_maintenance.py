@@ -429,7 +429,7 @@ def save(request: Request, body: PointForm, record_id: str = "",
 
 
 def save_point(conn, body, plots, user, record_id="", *, catalog=None, touched=None):
-    from ai_inspection_server.app import clock, cells, sync, db as hub_db
+    from ai_inspection_server.app import camera_inventory, clock, cells, sync, db as hub_db
     from ai_inspection_server.app.config_source import LOCAL_POINT_PREFIX
     values = {key: value.strip() for key, value in body.model_dump(exclude={"link","password","port","work_start","work_duration","detect_region"}).items()}
     values["link"] = body.link.get_secret_value().strip()
@@ -529,8 +529,8 @@ def save_point(conn, body, plots, user, record_id="", *, catalog=None, touched=N
     record_type = old["record_type"] if old else "截图"
     fields["录制类型"] = record_type
     row = dict(plot=plot, sub_plot=sub, name=values["name"], auto_no=code, scene=values["scene"],
-               rule_code=values["rule_code"], record_type=record_type, fields_enc=vault.seal(fields),
-               content_hash=vault.digest(fields), synced_at=clock.now())
+               rule_code=values["rule_code"], record_type=record_type, content_hash=vault.digest(fields),
+               synced_at=clock.now(), **camera_inventory.point_payload(vault, fields))
     if old:
         hub_db.update(conn, "ai_inspection_point", row, "record_id=%s", (rid,))
         if old["sub_plot"] != sub:
@@ -709,7 +709,7 @@ def batch_brand(fields, camera, template, old_template, link, rid):
 
 @router.post("/batch")
 def batch_update(request: Request, body: BatchUpdate, member=Depends(access), user=Depends(load_user)):
-    from ai_inspection_server.app import cells, clock, sync, db as hub_db
+    from ai_inspection_server.app import camera_inventory, cells, clock, sync, db as hub_db
     from ai_inspection_server.app.camera_inventory import connection
     require_intent(request)
     password = body.password.get_secret_value()
@@ -766,8 +766,9 @@ def batch_update(request: Request, body: BatchUpdate, member=Depends(access), us
                 for key in ("摄像头密码","密码"):
                     if key == "摄像头密码" or key in fields:
                         fields[key] = password
-            hub_db.update(conn, "ai_inspection_point", dict(sub_plot=sub, fields_enc=vault.seal(fields),
-                          content_hash=vault.digest(fields), synced_at=clock.now()), "record_id=%s", (rid,))
+            hub_db.update(conn, "ai_inspection_point", dict(sub_plot=sub,
+                          content_hash=vault.digest(fields), synced_at=clock.now(),
+                          **camera_inventory.point_payload(vault, fields)), "record_id=%s", (rid,))
             affected.update((row["sub_plot"],sub))
             audit(conn,user,"batch_update",rid,body.plot)
         for sub in sorted(affected):

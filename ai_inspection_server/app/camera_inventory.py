@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import re
 from collections import Counter
 from urllib.parse import urlsplit, unquote
@@ -44,6 +45,52 @@ def secret_value(cell):
     if isinstance(cell, dict):
         return secret_value(cell.get("value", cell.get("text", "")))
     return str(cell)
+
+
+def connection_summary(camera):
+    return {key: bool(value) if key in ("username", "password") else value
+            for key, value in camera.items()}
+
+
+def point_payload(vault, fields):
+    """Keep credentials in the original encrypted fields only."""
+    token = vault.seal(fields)
+    return {"fields_enc": token, "inventory_enc": seal_summary(vault, token, fields)}
+
+
+def seal_summary(vault, token, fields):
+    return hashlib.sha256(token.encode("ascii")).hexdigest() + vault.seal(connection_summary(connection(fields)))
+
+
+CURRENT_SUMMARY = "SUBSTR(inventory_enc,1,64)=SHA2(fields_enc,256)"
+
+
+def backfill(conn, vault, batch_size=100):
+    """Fill historical summaries in batches before switching the running services."""
+    last_id = count = unreadable = 0
+    while True:
+        points = db.query(conn, "SELECT id,fields_enc FROM ai_inspection_point "
+                          f"WHERE id>%s AND is_deleted=0 AND NOT COALESCE({CURRENT_SUMMARY},0) "
+                          "ORDER BY id LIMIT %s", (last_id, batch_size))
+        if not points:
+            return count, unreadable
+        last_id = points[-1]["id"]
+        changes = []
+        for point in points:
+            token = point["fields_enc"]
+            try:
+                projection = seal_summary(vault, token, vault.open(token))
+            except (RuntimeError, ValueError, TypeError, AttributeError):
+                unreadable += 1
+                continue
+            changes.append((point["id"], projection[:64], projection))
+        if changes:
+            # Skip records that a running sync or editor changed after our read.
+            cases = " ".join("WHEN id=%s AND SHA2(fields_enc,256)=%s THEN %s" for _ in changes)
+            ids = tuple(row[0] for row in changes)
+            count += db.execute(conn, f"UPDATE ai_inspection_point SET inventory_enc=CASE {cases} ELSE inventory_enc END "
+                                f"WHERE id IN ({db.placeholders(len(ids))})",
+                                (*[value for row in changes for value in row], *ids))
 
 
 def stamp(t):
@@ -109,22 +156,19 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             "id": m["machine_id"], "version": m["cur_version"], "heartbeat": stamp(t),
             "online": bool(t and dt.timedelta(0) <= now - t <= dt.timedelta(minutes=offline_minutes))})
     points = db.query(conn, "SELECT record_id, plot, sub_plot, name, auto_no, scene, rule_code, "
-                           "record_type, fields_enc, fs_status, status, err_log, last_ok_at, last_fail_at, synced_at "
+                           "record_type, fs_status, status, last_ok_at, last_fail_at, synced_at, "
+                           f"CASE WHEN {CURRENT_SUMMARY} THEN SUBSTR(inventory_enc,65) END AS summary_enc, "
+                           f"CASE WHEN NOT COALESCE({CURRENT_SUMMARY},0) THEN fields_enc END AS fields_enc "
                            "FROM ai_inspection_point WHERE is_deleted=0 ORDER BY (plot=''), plot, sub_plot, name, record_id")
     points = digital_scope.filter_plots(points, digital_plots)
     runtime_rows, runtime_available = point_runtime.read_all(conn)
     samples = {r['record_id']:r for r in runtime_rows}
-    dispatched = {r['point_record_id']:r for r in db.query(conn,
-        "SELECT e.point_record_id, MAX(o.sent_at) AS last_dispatch_at, "
-        "SUM(CASE WHEN o.handling_status=2 THEN 1 ELSE 0 END) AS ai_misjudged FROM ai_inspection_order o "
-        "JOIN ai_inspection_event e ON e.event_id=o.event_id "
-        "WHERE o.state='created' AND o.sent_at IS NOT NULL AND e.point_record_id<>'' "
-        "GROUP BY e.point_record_id")}
     all_rows = []
     for p in points:
         unreadable = False
         try:
-            c = connection(ctx.vault.open(p["fields_enc"]))
+            c = (ctx.vault.open(p["summary_enc"]) if p["summary_enc"]
+                 else connection_summary(connection(ctx.vault.open(p["fields_enc"]))))
         except Exception:
             c, unreadable = connection({}), True
         hosts = by_site.get((p["plot"], p["sub_plot"]), [])
@@ -152,12 +196,9 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             "status": state, "status_label": LABELS[state], "configured_status": p["fs_status"] or "未设置",
             "last_ok": stamp(p["last_ok_at"]), "last_fail": stamp(p["last_fail_at"]),
             "heartbeat_at": stamp(max((t for t in (p["last_ok_at"], p["last_fail_at"]) if t), default=None)),
-            "last_dispatch_at": stamp(dispatched.get(p["record_id"], {}).get("last_dispatch_at")),
-            "ai_misjudged": int(dispatched.get(p["record_id"], {}).get("ai_misjudged", 0)),
             "last_ai_at": stamp(sample['last_ai_at']) if sample else None,
             "runtime_at": stamp(sample['checked_at']) if sample else None,
             "runtime_error": sample['error_code'] if sample else '',
-            "error_log": safe_error(p["err_log"], c) if state == "offline" else "",
             "validity": p['status'] or p['fs_status'] or '未设置',
             "synced_at": stamp(p["synced_at"]), "machines": hosts,
             "eligible": eligible, "missing": missing})
@@ -169,6 +210,8 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             and (not status or r["status"] == status)
             and (not incomplete or r["status"] == "incomplete")
             and (not needle or needle in " ".join(str(r[k]) for k in ("name", "code", "id", "ip", "plot", "sub_plot", "brand")).casefold())]
+    page_rows = rows[(page - 1) * size:page * size]
+    add_page_details(conn, ctx.vault, page_rows)
     scope_rows = [r for r in all_rows if (not plot or r['plot']==plot) and (sub_plot is None or r['sub_plot']==sub_plot)]
     site_pairs = {(r["plot"], r["sub_plot"]) for r in registered_sites + all_rows if r["plot"]}
     selected, sites, misjudge_analysis, terminals = {}, [], {}, []
@@ -287,10 +330,39 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
     return {"generated_at": stamp(now), "runtime_available": runtime_available, "summary": selected, "sync": sync_info, "misjudge_analysis": misjudge_analysis,
             "brands": [{"name": name, "count": count} for name, count in (Counter(r["brand"] for r in scope_rows).most_common() if include_stats else [])],
             "scenes": [{"name": name, "count": count} for name, count in (Counter(r["scene"] for r in scope_rows).most_common() if include_stats else [])],
-            "sites": sites, "order_sites": order_sites, "terminals": terminals, "unlaunched_plots": unlaunched_plots, "rows": rows[(page - 1) * size:page * size], "total": len(rows), "page": page, "size": size,
+            "sites": sites, "order_sites": order_sites, "terminals": terminals, "unlaunched_plots": unlaunched_plots, "rows": page_rows, "total": len(rows), "page": page, "size": size,
             "options": {"plots": sorted({site_plot for site_plot,_ in site_pairs}),
                         "sub_plots": sorted({site_sub for site_plot,site_sub in site_pairs if not plot or site_plot == plot}),
                         "brands": sorted({r["brand"] for r in all_rows}), "scenes": sorted({r["scene"] for r in all_rows})}}
+
+
+def add_page_details(conn, vault, rows):
+    if not rows:
+        return
+    ids = tuple(row["id"] for row in rows)
+    dispatched = {row["point_record_id"]: row for row in db.query(conn,
+        "SELECT e.point_record_id, MAX(o.sent_at) AS last_dispatch_at, "
+        "SUM(CASE WHEN o.handling_status=2 THEN 1 ELSE 0 END) AS ai_misjudged FROM ai_inspection_order o "
+        "JOIN ai_inspection_event e ON e.event_id=o.event_id "
+        "WHERE o.state='created' AND o.sent_at IS NOT NULL AND e.point_record_id<>'' "
+        f"AND e.point_record_id IN ({db.placeholders(len(ids))}) GROUP BY e.point_record_id", ids)}
+    offline_ids = tuple(row["id"] for row in rows if row["status"] == "offline")
+    errors = {}
+    if offline_ids:
+        details = db.query(conn, "SELECT record_id,fields_enc,err_log FROM ai_inspection_point "
+                           f"WHERE record_id IN ({db.placeholders(len(offline_ids))}) AND is_deleted=0 "
+                           "AND err_log<>''", offline_ids)
+        for detail in details:
+            try:
+                camera = connection(vault.open(detail["fields_enc"]))
+                errors[detail["record_id"]] = safe_error(detail["err_log"], camera)
+            except (RuntimeError, ValueError, TypeError, AttributeError):
+                # A legacy raw log may contain credentials whose value we can't verify.
+                continue
+    for row in rows:
+        order = dispatched.get(row["id"], {})
+        row.update(last_dispatch_at=stamp(order.get("last_dispatch_at")),
+                   ai_misjudged=int(order.get("ai_misjudged", 0)), error_log=errors.get(row["id"], ""))
 
 
 def credentials(conn, ctx, record_id):

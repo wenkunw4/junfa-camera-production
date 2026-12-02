@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import io
 import re
 import sqlite3
@@ -57,6 +58,7 @@ class Connection:
         self.raw = sqlite3.connect(":memory:", isolation_level=None, check_same_thread=False,
                                    detect_types=sqlite3.PARSE_DECLTYPES)
         self.raw.row_factory = sqlite3.Row
+        self.raw.create_function("SHA2", 2, lambda value, bits: hashlib.sha256(value.encode("ascii")).hexdigest() if value is not None else None)
 
     def cursor(self):
         return Cursor(self)

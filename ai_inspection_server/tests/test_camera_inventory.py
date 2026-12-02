@@ -46,6 +46,27 @@ def test_connection_preserves_secret_and_decodes_rtsp():
     assert connection({'link':'rtsp://['})['ip'] == ''
 
 
+def test_inventory_projection_backfill_and_legacy_edit(client, synced, conn, ctx):
+    from app import camera_inventory, db
+
+    db.execute(conn, "UPDATE ai_inspection_point SET inventory_enc=NULL")
+    legacy = client.get(API, headers=ADMIN).json()
+    assert camera_inventory.backfill(conn, ctx.vault, batch_size=2) == (3, 0)
+    assert camera_inventory.backfill(conn, ctx.vault, batch_size=2) == (0, 0)
+    projected = client.get(API, headers=ADMIN).json()
+    assert projected == legacy
+
+    token = db.scalar(conn, "SELECT inventory_enc FROM ai_inspection_point WHERE record_id='recP1'")
+    summary = ctx.vault.open(token[64:])
+    assert summary["username"] is True and summary["password"] is True
+    assert 'link' not in summary
+    db.execute(conn, "UPDATE ai_inspection_point SET fields_enc=%s WHERE record_id='recP1'",
+               (ctx.vault.seal({'摄像头品牌':'更新的品牌', 'link':'rtsp://test:secret@192.0.2.1/a'}),))
+    result = client.get(API, headers=ADMIN, params={'brand':'更新的品牌','include_stats':'false'}).json()
+    assert result['total'] == 1 and result['rows'][0]['ip'] == '192.0.2.1'
+    assert camera_inventory.backfill(conn, ctx.vault, batch_size=2) == (1, 0)
+
+
 def test_completeness_and_deleted_assets(client, synced, conn, ctx):
     from app import db
     fields={'摄像头品牌':'测试品牌','摄像头IP':'192.0.2.1','摄像头账号':'test','摄像头密码':' secret ', 'link':'rtsp://test:secret@192.0.2.1/a'}

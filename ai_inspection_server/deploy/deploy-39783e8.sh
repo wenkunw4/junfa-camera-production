@@ -7,8 +7,12 @@ if [ "$(id -u)" != 0 ]; then
 fi
 cd "$HOME/junfa-Ai-Camera-deploy"
 export GIT_SSH="$HOME/.ssh/junfa-camera-git-ssh"
-REV=39783e89fc0423eec8e01d8cd4e3c4e2eaa5f3df
-REL=39783e8
+REV=${AI_CAMERA_DEPLOY_REV:-39783e89fc0423eec8e01d8cd4e3c4e2eaa5f3df}
+if [[ ! "$REV" =~ ^[0-9a-f]{40}$ ]]; then
+    echo 'AI_CAMERA_DEPLOY_REV 必须是完整提交号。' >&2
+    exit 1
+fi
+REL=${REV:0:7}
 H=/opt/ai-inspection
 D=/opt/ai-dashboard
 HR="$H/releases/$REL"
@@ -59,9 +63,19 @@ from app import db, migrate
 config = migrate.load()
 migrate.run(config)
 with db.session(config.db, autocommit=True) as conn:
-    for filename in ("012_point_photos.sql", "013_client_releases.sql"):
+    required = ("012_point_photos.sql", "013_client_releases.sql")
+    inventory_migration = "014_camera_inventory_projection.sql"
+    if (Path("migrations") / inventory_migration).is_file():
+        required += (inventory_migration,)
+    for filename in required:
         if not db.one(conn, "SELECT filename FROM ai_inspection_migration WHERE filename=%s", (filename,)):
             raise RuntimeError(f"迁移未登记：{filename}")
+    if inventory_migration in required:
+        from app import camera_inventory
+        from app.crypto import Vault
+
+        count, unreadable = camera_inventory.backfill(conn, Vault(config.api.data_key))
+        print(f"点位摘要已补齐 {count} 条，原密文不可读 {unreadable} 条")
 PY
 )
 services="ai-inspection-api ai-inspection-worker ai-inspection-sync ai-dashboard-api"
