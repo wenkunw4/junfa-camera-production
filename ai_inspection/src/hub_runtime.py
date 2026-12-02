@@ -482,8 +482,27 @@ class HubRuntime:
                     self.store.finish(job["id"])
                     self._note_closed(payload)
             self.store.kv_set("last_push_error", "")
+            self._flush_runtime()
         finally:
             self._flush_lock.release()
+
+    def record_runtime(self, record_id, run_status, error_code='', last_ai_at=None, heartbeat_at=None):
+        self.store.record_runtime(record_id,run_status,error_code,last_ai_at,heartbeat_at=heartbeat_at)
+
+    def _flush_runtime(self):
+        if time.monotonic() < getattr(self, '_runtime_retry_after', 0):
+            return
+        rows=self.store.runtime_pending()
+        if not rows:
+            return
+        try:
+            self.client.points_runtime([dict(record_id=r['record_id'],at=r['at_ms'],
+                run_status=r['run_status'],error_code=r['error_code'],last_ai_at=r['last_ai_at'],heartbeat_at=r['heartbeat_at']) for r in rows])
+            self.store.runtime_ack(rows)
+        except Exception:
+            # New telemetry must not interrupt legacy event/point delivery; retain pending samples.
+            log.warning('逐点运行结果未送达，保留待下轮上报')
+            self._runtime_retry_after = time.monotonic() + 60
 
     @staticmethod
     def _durable(job: dict) -> bool:

@@ -389,12 +389,24 @@ class Inspector:
                     if report is not None and hasattr(report, k):   # failed 两边都要记
                         setattr(report, k, getattr(report, k) + v)
 
+        def _report_runtime(point_id, status, code='', ai_at=None, heartbeat_at=None):
+            reporter = getattr(getattr(self, '_hub', None), 'record_runtime', None)
+            if callable(reporter):
+                try:
+                    if heartbeat_at is not None:
+                        reporter(point_id, status, code, ai_at, heartbeat_at=heartbeat_at)
+                    else:
+                        reporter(point_id, status, code, ai_at)
+                except Exception:
+                    log.warning('点位运行结果暂存失败，不影响巡检')
+
         def _capture_worker() -> None:
             for item in iter(q_capture_in.get, None):
                 point, rule_code, rule, point_name, record_mode, point_auto, rule_auto = item
                 point_id = point["record_id"]
                 fields = point.get("fields", {})
                 t_cap = time.monotonic()
+                _report_runtime(point_id, 'checking', heartbeat_at=int(time.time()*1000))
                 try:
                     cap = self._rtsp.capture_frame(
                         point_id,
@@ -416,6 +428,12 @@ class Inspector:
                 point, cap, rule_code, rule, point_name, record_mode, point_auto, rule_auto = item
                 point_id = point["record_id"]
                 if not cap.success:
+                    from src.rtsp_capture import _is_local_fault
+                    err = str(cap.error).lower()
+                    unreachable = not _is_local_fault(err) and any(x in err for x in
+                        ('超时', 'timeout', 'timed out', 'connection refused', '无法连接', '连接失败', 'network is unreachable'))
+                    _report_runtime(point_id, 'offline' if unreachable else 'error',
+                                    'stream_unreachable' if unreachable else 'capture_error')
                     # 截图失败在飞书上是完全无痕的，本地日志是唯一线索
                     log.warning("点位 %s(%s) 截图失败, 跳过 AI/写飞书: %s",
                                 point_id, point_name, cap.error)
@@ -430,13 +448,16 @@ class Inspector:
                     ai_result = self._ai.analyze(
                         self._read_image_bytes(cap.file_path), prompt, point_id=point_id,
                     )
+                    _report_runtime(point_id, 'online', ai_at=int(time.time()*1000))
                 except AIJSONError as e:
+                    _report_runtime(point_id, 'error', 'ai_parse_error')
                     # v2.9: 解析不出结论 = 这一轮没看清，不动（以前按「正常」处理，
                     # 事件化之后「正常」会触发比对，不能拿解析失败去推进恢复）
                     log.warning("点位 %s 大模型返回解析失败，按「无法判断」处理: %s", point_id, e)
                     ai_result = AIResult(status=AI_UNCERTAIN, reason=f"JSON 解析失败: {e}", raw="")
                 except Exception as e:  # noqa: BLE001
                     self._ai_fail_streak += 1
+                    _report_runtime(point_id, 'error', 'ai_error')
                     level = log.error if self._ai_fail_streak >= AI_FAIL_ALERT_STREAK else log.warning
                     level("点位 %s 大模型调用失败（连续 %d 次），这一轮不写: %s",
                           point_id, self._ai_fail_streak, e)

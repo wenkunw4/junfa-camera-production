@@ -49,6 +49,14 @@ CREATE TABLE IF NOT EXISTS point_status (
   at_ms INTEGER NOT NULL DEFAULT 0,
   pending INTEGER NOT NULL DEFAULT 1
 );
+CREATE TABLE IF NOT EXISTS point_runtime (
+  record_id TEXT PRIMARY KEY,
+  at_ms INTEGER NOT NULL,
+  run_status TEXT NOT NULL,
+  error_code TEXT NOT NULL,
+  last_ai_at INTEGER,
+  pending INTEGER NOT NULL DEFAULT 1
+);
 """
 
 
@@ -62,6 +70,7 @@ class HubStore:
         self._db = sqlite3.connect(str(self.root / "hub.sqlite3"), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._ensure_column('point_runtime', 'heartbeat_at', 'INTEGER')
         self._ensure_column("open_event", "first_boxes_json", "TEXT")
         self._ensure_column("open_event", "closed_at", "REAL NOT NULL DEFAULT 0")
         self._ensure_column("outbox", "done_at", "REAL NOT NULL DEFAULT 0")
@@ -218,6 +227,26 @@ class HubStore:
         with self._lock:
             rows = self._db.execute(sql).fetchall()
         return [dict(r) for r in rows]
+
+    def record_runtime(self, record_id, run_status, error_code='', last_ai_at=None, at_ms=None, heartbeat_at=None):
+        at_ms = at_ms or int(time.time()*1000)
+        with self._lock:
+            self._db.execute('INSERT INTO point_runtime (record_id,at_ms,run_status,error_code,last_ai_at,pending,heartbeat_at) VALUES (?,?,?,?,?,1,?) '
+                'ON CONFLICT(record_id) DO UPDATE SET at_ms=excluded.at_ms,run_status=excluded.run_status,'
+                'error_code=excluded.error_code,last_ai_at=COALESCE(excluded.last_ai_at,point_runtime.last_ai_at),'
+                'heartbeat_at=COALESCE(excluded.heartbeat_at,point_runtime.heartbeat_at),pending=1 WHERE excluded.at_ms>=point_runtime.at_ms',
+                (record_id,at_ms,run_status,error_code,last_ai_at,heartbeat_at))
+            self._db.commit()
+
+    def runtime_pending(self):
+        with self._lock:
+            return [dict(r) for r in self._db.execute('SELECT * FROM point_runtime WHERE pending=1 LIMIT 500')]
+
+    def runtime_ack(self, rows):
+        with self._lock:
+            self._db.executemany('UPDATE point_runtime SET pending=0 WHERE record_id=? AND at_ms=?',
+                                 [(r['record_id'],r['at_ms']) for r in rows])
+            self._db.commit()
 
     def clear_point_pending(self, record_ids: list[str]) -> None:
         if not record_ids:

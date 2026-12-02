@@ -16,7 +16,7 @@ from pathlib import Path
 #: 版本号唯一来源 —— 仓库根的 VERSION 文件（installer_constants.py 读同一份）。
 #: 打包后 VERSION 可能不在预期位置，所以带硬编码兜底；两者必须同步升级，
 #: tests/test_version_single_source.py 会守住这条。
-_VERSION_FALLBACK = "3.0.5"
+_VERSION_FALLBACK = "3.0.6"
 
 
 def _read_version() -> str:

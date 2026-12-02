@@ -22,7 +22,7 @@
 
 | 目录 | 模块 | 运行环境 | 详细文档 |
 |---|---|---|---|
-| `ai_inspection/` | 现场巡检客户端（v3.0.5）与 Windows EXE 安装器 | Python 3.10+（Windows NSSM 服务） | [ai_inspection/README.md](ai_inspection/README.md) · [打包与发布](ai_inspection/docs/打包与发布.md) |
+| `ai_inspection/` | 现场巡检客户端（v3.0.6）与 Windows EXE 安装器 | Python 3.10+（Windows NSSM 服务） | [ai_inspection/README.md](ai_inspection/README.md) · [打包与发布](ai_inspection/docs/打包与发布.md) |
 | `ai_inspection_server/` | 巡检中台服务端（API / Sync / Worker / 运维脚本） | Python 3.11 + MySQL 5.7（CentOS 7） | [ai_inspection_server/README.md](ai_inspection_server/README.md) |
 | `dashboard/` | AI 巡检业务在线看板（FastAPI + 原生前端） | Python 3.10+ + MySQL 5.7 + Node（前端单测） | [dashboard/README.md](dashboard/README.md) |
 | `plugins/feishu-video-inspection/` | 飞书视频巡检本地 MCP 连接器（支持 Claude Code / Codex） | Python 3.10+（零第三方依赖） | [plugins/feishu-video-inspection/README.md](plugins/feishu-video-inspection/README.md) |

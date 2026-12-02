@@ -100,6 +100,9 @@ class HubClient:
     def points_status(self, items: list[dict]) -> dict:
         return self._request("POST", "/points/status", payload={"items": items})
 
+    def points_runtime(self, items: list[dict]) -> dict:
+        return self._request('POST', '/points/runtime', payload={'items': items})
+
     def post_event(self, payload: dict) -> dict:
         return self._request("POST", "/events", payload=payload)
 

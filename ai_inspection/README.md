@@ -75,5 +75,7 @@ python3 main.py --once --capture-source screenshot --config config.yaml
 ## 打包与发布
 
 - **Windows 离线安装器 EXE**：由 [.github/workflows/build-installer.yml](../.github/workflows/build-installer.yml) 在 GitHub Actions（`windows-latest` + Python 3.10）上自动打包并发布到 GitHub Release。
-- **远程增量升级包（zip）**：通过 `installer/build.py` 的 `make_upgrade_zip` 生成 `ai_inspection_<版本>.zip` 及 `.sha256`，上传后填入飞书「版本发布」表触发远程升级。
+- **远程升级包（ZIP）**：通过 `installer/build.py` 的 `make_upgrade_zip` 生成 `ai_inspection_<版本>.zip` 及 `.sha256`。上传到客户端可访问的下载地址后，在中台管理后台配置版本号、URL 和 SHA256，再选择目标客户端。旧版飞书模式仍使用飞书版本发布表。
+
+2026-12-02 的 3.0.6 增加中台逐点运行上报，含取流心跳、错误分类和最近 AI 分析完成时间。先用于一台已接入中台的 Windows 客户端验证，检查运行版本与升级结果回写后再扩大范围。
 - 详细步骤见 [docs/打包与发布.md](docs/打包与发布.md) 与 [docs/新增地块接入流程.md](docs/新增地块接入流程.md)。

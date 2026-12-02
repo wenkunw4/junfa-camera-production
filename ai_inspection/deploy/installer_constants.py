@@ -23,7 +23,7 @@ import sys
 # 导入顺序 —— 副本缺字段时，症状是"单跑测试全绿、全量跑就 ImportError"。
 # 所以版本号这一项必须两边同源：都读仓库根的 VERSION。
 # 彻底去重（让这份变成薄壳）是独立的一件事，不在本次改动范围内。
-_APP_VERSION_FALLBACK = "3.0.5"
+_APP_VERSION_FALLBACK = "3.0.6"
 
 
 def _read_app_version() -> str:
