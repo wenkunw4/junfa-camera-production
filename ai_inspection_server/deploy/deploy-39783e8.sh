@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+(
+set -euo pipefail
+if [ "$(id -u)" != 0 ]; then
+    echo '请在生产服务器的 root 会话运行。' >&2
+    exit 1
+fi
+cd "$HOME/junfa-Ai-Camera-deploy"
+export GIT_SSH="$HOME/.ssh/junfa-camera-git-ssh"
+REV=39783e89fc0423eec8e01d8cd4e3c4e2eaa5f3df
+REL=39783e8
+H=/opt/ai-inspection
+D=/opt/ai-dashboard
+HR="$H/releases/$REL"
+DR="$D/releases/$REL"
+OLD_H=$(readlink -f "$H/src")
+OLD_D=$(readlink -f "$D/src")
+test -L "$H/src"
+test -L "$D/src"
+test -d "$OLD_H"
+test -d "$OLD_D"
+echo '核对私有发布仓库和当前服务目录…'
+if [ "${1:-}" != "--fetched" ]; then git fetch origin main; fi
+git merge-base --is-ancestor "$REV" FETCH_HEAD
+if [ ! -f "$HR/.release-revision" ] || [ ! -f "$DR/.release-revision" ]; then
+    if [ -e "$HR" ] || [ -e "$DR" ]; then
+        echo "发布目录已存在且不完整，请先检查 $HR 和 $DR" >&2
+        exit 1
+    fi
+    ARCHIVE=$(mktemp /tmp/ai-camera-release.XXXXXX)
+    git archive --format=tar.gz -o "$ARCHIVE" "$REV" ai_inspection_server dashboard
+    install -d -m 0755 "$HR" "$DR"
+    tar -xzf "$ARCHIVE" -C "$HR" --strip-components=1 ai_inspection_server
+    tar -xzf "$ARCHIVE" -C "$DR" --strip-components=1 dashboard
+    ln -s "$HR" "$DR/ai_inspection_server"
+    printf '%s\n' "$REV" > "$HR/.release-revision"
+    printf '%s\n' "$REV" > "$DR/.release-revision"
+    rm -f "$ARCHIVE"
+fi
+test "$(cat "$HR/.release-revision")" = "$REV"
+test "$(cat "$DR/.release-revision")" = "$REV"
+test "$(readlink -f "$DR/ai_inspection_server")" = "$HR"
+test -f "$HR/migrations/012_point_photos.sql"
+test -f "$HR/migrations/013_client_releases.sql"
+"$D/.venv/bin/python" -m pip install --only-binary=:all: -r "$DR/requirements.txt"
+echo '执行中台数据库迁移…'
+(
+    cd "$HR"
+    "$H/.venv/bin/python" - <<'PY'
+import os
+from pathlib import Path
+
+for line in Path("/opt/ai-inspection/env").read_text(encoding="utf-8").splitlines():
+    if not line.lstrip().startswith("#") and "=" in line:
+        key, value = line.split("=", 1)
+        os.environ[key.strip()] = value
+from app import db, migrate
+
+config = migrate.load()
+migrate.run(config)
+with db.session(config.db, autocommit=True) as conn:
+    for filename in ("012_point_photos.sql", "013_client_releases.sql"):
+        if not db.one(conn, "SELECT filename FROM ai_inspection_migration WHERE filename=%s", (filename,)):
+            raise RuntimeError(f"迁移未登记：{filename}")
+PY
+)
+services="ai-inspection-api ai-inspection-worker ai-inspection-sync ai-dashboard-api"
+rollback() {
+    ln -sfnT "$OLD_H" "$H/src"
+    ln -sfnT "$OLD_D" "$D/src"
+    systemctl restart $services
+}
+healthy() {
+    for unit in $services; do systemctl is-active --quiet "$unit" || return 1; done
+    curl -fsS --max-time 8 --resolve chat.wy-jf.com:13121:127.0.0.1 \
+        https://chat.wy-jf.com:13121/ai_inspection/v1/healthz >/dev/null || return 1
+    curl -fsS --max-time 8 http://127.0.0.1:13520/api/health >/dev/null || return 1
+    curl -fsS --max-time 8 http://127.0.0.1:13520/manage/ >/dev/null
+}
+echo '切换中台及看板并检查服务…'
+if ! ln -sfnT "$HR" "$H/src" || ! ln -sfnT "$DR" "$D/src" || ! systemctl restart $services; then
+    rollback
+    exit 1
+fi
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if healthy; then
+        printf '生产服务验收通过 %s\n' "$REV"
+        exit 0
+    fi
+    sleep 2
+done
+echo '生产健康检查失败，正在恢复旧链接' >&2
+rollback
+exit 1
+)
