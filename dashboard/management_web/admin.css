@@ -224,3 +224,5 @@
 .startup-card h1{margin:16px 0 8px;font-size:20px}
 .startup-card p,.startup-card noscript{margin:0;color:var(--muted);line-height:1.6}
 .startup-card .secondary{margin-top:16px}
+
+.badge.terminal-offline { color: #a4372d; background: #fbe9e6; }

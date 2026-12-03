@@ -22,8 +22,8 @@
       ]
     },
     machines: {
-      title:"终端接入状态", description:"按终端查看所属地块、版本、最后心跳和接入状态。",
-      columns:{machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"版本",last_heartbeat_at:"最后心跳",is_enabled:"接入状态"}
+      title:"终端接入状态", description:"离线起算时间为最后心跳加上终端离线阈值。可搜索“离线”查看需要排查的终端。",
+      columns:{machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"版本",access_status:"接入状态",online_status:"在线状态",last_heartbeat_at:"最后心跳",offline_since:"离线起算时间",offline_reason:"离线依据"}
     },
     alerts:{title:"终端告警参数", description:"设置离线和巡检停滞阈值。后台任务约每 30 秒读取一次。"},
     sync:{title:"飞书同步参数", description:"设置中台检查和全量复查间隔，从下一轮同步开始生效。"},
@@ -72,7 +72,7 @@
   function display(key,value) {
     if (key==="channel") return dispatch[value] || value || "—";
     if (key==="is_enabled") return value ? "已启用" : "已停用";
-    if (key==="last_heartbeat_at") return value?.replace("T"," ") || "—";
+    if (key==="last_heartbeat_at" || key==="offline_since") return value?.replace("T"," ") || "—";
     return value ?? "—";
   }
   function renderRecords() {
@@ -82,7 +82,15 @@
     $("rows").replaceChildren();
     for (const row of matches) {
       const tr = $("rows").insertRow();
-      for (const key of columns) tr.insertCell().textContent = display(key,row[key]);
+      for (const key of columns) {
+        const cell = tr.insertCell();
+        if (key === "online_status") {
+          const tag = document.createElement("span");
+          tag.className = "badge " + ({"在线":"healthy","离线":"terminal-offline"}[row[key]] || "disabled");
+          tag.textContent = row[key];
+          cell.append(tag);
+        } else cell.textContent = display(key,row[key]);
+      }
       if (config.fields) {
         const button = document.createElement("button");
         button.className = "secondary";

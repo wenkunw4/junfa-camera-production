@@ -1,5 +1,6 @@
 """Management UI for hub settings backed by the existing hub tables."""
 import json
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StrictInt
@@ -125,13 +126,26 @@ def edit_rule(rule_code: str, body: RuleDispatch, request: Request,
 
 @router.get("/machines")
 def machines(request: Request):
-    from ai_inspection_server.app import digital_scope
+    from ai_inspection_server.app import clock, config, digital_scope, runtime_settings
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
-        rows = db.query(conn, "SELECT machine_id,plot,sub_plot,is_enabled,cur_version,last_heartbeat_at, "
+        minutes = runtime_settings.offline_minutes(conn, config.Config().api.heartbeat_offline_min)
+        rows = db.query(conn, "SELECT machine_id,plot,sub_plot,is_enabled,revoked_at,cur_version,last_heartbeat_at, "
                               "CASE WHEN is_enabled=1 AND revoked_at IS NULL AND last_heartbeat_at IS NULL "
                               "THEN 1 ELSE 0 END AS can_issue_code "
                               "FROM ai_inspection_machine ORDER BY plot,sub_plot,machine_id")
-        return digital_scope.filter_plots(rows, digital_scope.plots(conn))
+        rows = digital_scope.filter_plots(rows, digital_scope.plots(conn))
+        now = clock.now()
+        for row in rows:
+            heartbeat = row["last_heartbeat_at"]
+            deadline = heartbeat + timedelta(minutes=minutes) if heartbeat else None
+            enabled = row["is_enabled"] and not row["revoked_at"]
+            row["access_status"] = "已撤销" if row["revoked_at"] else "已启用" if enabled else "已停用"
+            row["online_status"] = ("不监测" if not enabled else "未上线" if deadline is None else
+                                    "离线" if now > deadline else "在线")
+            row["offline_since"] = deadline if row["online_status"] == "离线" else None
+            row["offline_reason"] = f"超过 {minutes} 分钟未收到心跳" if row["offline_since"] else None
+        return rows
+
 
 
 @router.post("/machines/{machine_id}/enroll-code")
