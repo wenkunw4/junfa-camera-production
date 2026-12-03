@@ -9,7 +9,7 @@ import logging
 import time
 from typing import Callable, Dict
 
-from . import auto_enroll, cells, clock, db, notify, outbox, runtime
+from . import ai_audit, auto_enroll, cells, clock, db, notify, outbox, runtime
 from .channels import feishu_biz, tianwen
 from .runtime import Ctx
 
@@ -21,6 +21,7 @@ HANDLERS: Dict[str, Callable] = {
     "tw_verify": tianwen.verify,
     "notify": notify.send,
     "ops_alert": notify.send_ops,
+    "ops_card": notify.send_ops_card,
 }
 
 
@@ -158,9 +159,13 @@ def refresh_tianwen(conn, ctx: Ctx) -> str:
     return ""
 
 
-def tick(conn, ctx: Ctx, store, sched: Schedule) -> int:
+def tick(conn, ctx: Ctx, store, sched: Schedule,
+         audit_breaker: "ai_audit.CircuitBreaker | None" = None) -> int:
     cfg = ctx.cfg
     n = run_jobs(conn, ctx, store)
+    if cfg.audit.enabled and not outbox.due(conn, 1):
+        sched.every("影子审核", max(1, int(cfg.audit.cooldown_sec)),
+                    lambda: ai_audit.run_shadow_step(conn, ctx, store, audit_breaker))
     sched.every("点位状态回写", 60, lambda: feishu_biz.writeback_points(conn, ctx))
     sched.every("版本发布表回写", 60, lambda: feishu_biz.writeback_releases(conn, ctx))
     sched.every("读回飞书判定结果", cfg.api.feishu_readback_sec, lambda: feishu_biz.readback(conn, ctx, store))
@@ -178,8 +183,12 @@ def tick(conn, ctx: Ctx, store, sched: Schedule) -> int:
     sched.every("巡检停滞检查", 300, lambda: check_stalled(conn, ctx))
     sched.every("积压检查", 600, lambda: check_backlog(conn))
     sched.every("图片容量兜底", 3600, lambda: store.enforce_quota(conn).get("removed"))
+    if cfg.audit.enabled and cfg.audit.daily_report_hour >= 0:
+        sched.daily(conn, "影子审核日报", cfg.audit.daily_report_hour,
+                    lambda: ai_audit.enqueue_daily_report(conn, ctx))
     sched.daily(conn, "到期图片清理", 3, lambda: store.purge_expired(conn))
     sched.daily(conn, "日志清理", 3, lambda: purge_logs(conn, ctx))
+    sched.daily(conn, "审核记录清理", 3, lambda: ai_audit.purge_old(conn, cfg.audit.keep_days))
     sched.daily(conn, "孤儿文件清理", 4, lambda: store.purge_orphans(conn), days=7)
     return n
 
@@ -189,9 +198,10 @@ def main() -> None:  # pragma: no cover - 进程入口
     from .images import make_store
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = config.load()
-    ctx = runtime.build(cfg, with_tianwen=True)
+    ctx = runtime.build(cfg, with_tianwen=True, with_auditor=True)
     store = make_store(cfg)
     sched = Schedule()
+    audit_breaker = ai_audit.CircuitBreaker()
     setting_groups = ("alerts", "orders")
     defaults = {group: runtime_settings.baseline(cfg, group) for group in setting_groups}
 
@@ -202,11 +212,16 @@ def main() -> None:  # pragma: no cover - 进程入口
     with db.session(cfg.db, autocommit=True) as conn:
         log.info("后台任务进程启动：放回 %s 个执行到一半的任务，%s 张工单转查证",
                  outbox.recover_running(conn), tianwen.recover_sending(conn))
+        if cfg.audit.enabled:
+            since = ai_audit.ensure_since(conn)
+            log.info("中台审核已启用：mode=%s provider=%s model=%s think=%s report_hour=%s since=%s",
+                     cfg.audit.mode, cfg.audit.provider, cfg.audit.model, cfg.audit.think,
+                     cfg.audit.daily_report_hour, since)
     while True:
         try:
             with db.session(cfg.db, autocommit=True) as conn:
                 sched.every("刷新中台运行参数", 30, lambda: refresh_settings(conn))
-                busy = tick(conn, ctx, store, sched)
+                busy = tick(conn, ctx, store, sched, audit_breaker=audit_breaker)
         except Exception:  # noqa: BLE001
             log.exception("后台任务轮次异常")
             busy = 0

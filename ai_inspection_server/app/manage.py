@@ -15,6 +15,9 @@
   python -m app.manage enroll <机器ID> <标准地块> [子地块] [--hours 24]   生成一次性接入码
   python -m app.manage enrolls                          最近的接入码和使用情况
   python -m app.manage auto-enroll [--dry-run]         把已经能进中台的地块接上
+  python -m app.manage audit-once [--event-id <ID>]    手动审核 1 条事件（影子验证用）
+  python -m app.manage audit-report [--days 7]         查看影子审核汇总与天问反馈对账
+  python -m app.manage audit-daily-report [--date YYYY-MM-DD] [--send]  预览或补发昨日误判识别日报
 """
 from __future__ import annotations
 
@@ -67,6 +70,15 @@ def main(argv=None) -> int:
     sub.add_parser("enrolls")
     p = sub.add_parser("auto-enroll")
     p.add_argument("--dry-run", action="store_true", help="只打印决定，不生成接入码")
+    p = sub.add_parser("audit-once", help="手动对单条事件执行一次审核（不拦截）")
+    p.add_argument("--event-id", default="", help="指定事件号（支持带 AIX- 前缀）；留空则取最新 1 条未审事件")
+    p.add_argument("--force", action="store_true", help="已有审核记录时重新审核")
+    p = sub.add_parser("audit-report", help="打印影子审核统计与天问反馈交叉对账")
+    p.add_argument("--days", type=int, default=7)
+    p.add_argument("--limit", type=int, default=10, help="展示最近几条判为误判的样本")
+    p = sub.add_parser("audit-daily-report", help="预览或手工向运维群推送昨日误判识别日报")
+    p.add_argument("--date", default="", help="目标日期 YYYY-MM-DD，默认昨天")
+    p.add_argument("--send", action="store_true", help="将日报卡片入队并发送至运维群")
     args = ap.parse_args(argv)
 
     if args.cmd == "gen-keys":
@@ -180,6 +192,75 @@ def main(argv=None) -> int:
                 print("同步 %-9s %5s 行  最近成功 %s  %s" % (r["table_key"], r["row_count"], r["last_ok_at"], r["last_err"]))
             print("未关闭事件：%s" % db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_event WHERE status='open'"))
             print("待执行任务：%s" % db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_outbox WHERE state='pending'"))
+        elif args.cmd == "audit-once":
+            from . import ai_audit, images
+            ctx = runtime.build(cfg, with_feishu=False, with_tianwen=False, with_auditor=False)
+            ctx.auditor = ai_audit.AuditClient(cfg.audit, on_call=ctx.log_call)
+            store = images.make_store(cfg)
+            eid = args.event_id.strip().lower().removeprefix("aix-")
+            if not eid:
+                row = db.one(
+                    conn,
+                    "SELECT e.event_id FROM ai_inspection_event e "
+                    "JOIN ai_inspection_event_image i ON i.event_id=e.event_id AND i.kind='first' AND i.state='ready' "
+                    "LEFT JOIN ai_inspection_audit a ON a.event_id=e.event_id "
+                    "WHERE a.id IS NULL ORDER BY e.id DESC LIMIT 1",
+                )
+                if not row:
+                    print("没有待审核且首图就绪的事件")
+                    return 0
+                eid = row["event_id"]
+            res = ai_audit.audit_event(conn, ctx, store, eid, force=args.force)
+            if res is None:
+                print("没有找到事件：%s" % eid)
+                return 1
+            print(json.dumps({
+                "event_id": res["event_id"], "status": res["status"], "verdict": res["verdict"],
+                "what_seen": res["what_seen"], "reason": res["reason"], "image_count": res["image_count"],
+                "cost_ms": res["cost_ms"], "model": res["model"], "last_error": res["last_error"],
+            }, ensure_ascii=False, indent=2))
+        elif args.cmd == "audit-report":
+            from . import ai_audit
+            st = ai_audit.summary(conn, days=args.days)
+            print("影子审核汇总（近 %d 天，水位 %s）：" % (st["days"], st["since"] or "未启动"))
+            print("  配置：enabled=%s mode=%s provider=%s model=%s" % (
+                cfg.audit.enabled, cfg.audit.mode, cfg.audit.provider, cfg.audit.model))
+            print("  总计：%d  状态=%s  结论=%s  拟拦截率=%.1f%%" % (
+                st["total"], st["by_status"], st["by_verdict"], st["reject_rate"] * 100))
+            print("  性能：均耗时 %dms（最大 %dms）  均Token %d/%d" % (
+                st["avg_cost_ms"], st["max_cost_ms"], st["avg_prompt_tokens"], st["avg_eval_tokens"]))
+            vf = st["vs_feedback"]
+            mj = vf["confirmed_misjudge"]
+            cp = vf["completed_order"]
+            print("  对账-一线确认误判(%d)：审核判误判=%d  存疑=%d  漏过(确认)=%d" % (
+                mj["total"], mj["reject"], mj["uncertain"], mj["confirm"]))
+            print("  对账-正常办结工单(%d)：审核确认=%d  存疑=%d  潜在误杀(误判)=%d" % (
+                cp["total"], cp["confirm"], cp["uncertain"], cp["reject"]))
+            if args.limit > 0:
+                samples = ai_audit.list_audits(conn, verdict="误判", status="done", days=args.days, limit=args.limit)
+                if samples:
+                    print("  最近拟拦截样本（%d 条）：" % len(samples))
+                    for s in samples:
+                        print("    %s  %s·%s [%s]  看到：%s | 理由：%s" % (
+                            s["event_id"][:8], s.get("plot") or "-", s.get("point_name") or "-",
+                            s.get("category") or "-", (s.get("what_seen") or "")[:24], (s.get("reason") or "")[:40]))
+        elif args.cmd == "audit-daily-report":
+            import datetime as dt
+            from . import ai_audit
+            target = None
+            if args.date:
+                try:
+                    target = dt.date.fromisoformat(args.date)
+                except ValueError:
+                    print("日期格式须为 YYYY-MM-DD")
+                    return 2
+            stats = ai_audit.daily_stats(conn, target)
+            print("【昨日误判识别与影子审核日报（%s）】" % stats["date"])
+            for line in ai_audit.format_daily_lines(stats):
+                print(line.replace("**", ""))
+            if args.send:
+                ctx = runtime.build(cfg, with_feishu=True, with_tianwen=False)
+                print("推送结果：" + ai_audit.enqueue_daily_report(conn, ctx, target_date=target, force=True))
     return 0
 
 

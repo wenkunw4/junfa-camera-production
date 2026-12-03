@@ -163,6 +163,13 @@ python3 -m unittest discover -s tests -v
 - 未接入的旧终端通过「中台维护 → 终端接入状态」获取接入码，由现场运行 `ai_inspection/deploy/enroll_terminal.py`。逸天峰 4 地块已用这一流程接入中台并领取原任务，13:15:22 收到升级到 3.0.6 的成功回执。验收须核对终端心跳、安装回执和实际版本。
 - 发布升级包前，先在后台验证客户端心跳、目标版本和任务权限。首轮只选择一台已接入中台的客户端，等待实际版本和升级结果写回。旧客户端仍可按既有流程使用飞书发布表。
 
+### 2026-12-03 中台本地 `qwen3.8` 影子审核与每日误判日报（分支 `feat/hub-ai-audit-shadow`）
+
+- 新增中台视觉大模型影子审核模块（`ai_inspection_server/app/ai_audit.py`）及迁移 `015_ai_audit.sql`（新建 `ai_inspection_audit` 表），默认关闭（`AI_INSPECTION_AUDIT_ENABLED=0`）。
+- 开启后以 `shadow` 模式运行：仅在 `worker` 发件箱空闲时调用本机 Ollama `qwen3.8:27b-q4_K_M`（`think=false`，传全景带框图 + 框内局部放大原图），只记录 `确认 / 误判 / 存疑` 与理由，**不拦截天问建单与群通知**；记水位避免回扫旧事件，带 3 次失败熔断保护同卡服务。
+- 运维监控补充每日 `09:00` 自动推送「昨日误判识别与影子审核日报」飞书卡片至运维群（`AI_INSPECTION_OPS_CHAT_ID`），包含昨日审核结论分布、与天问一线反馈的昨日+近 7 天交叉对账、潜在误杀及拟拦截样本；配套新增 `GET /admin/audits*` 接口与 `run.sh audit-once / audit-report / audit-daily-report` 命令。
+- 部署前执行 `run.sh migrate` 创建 `ai_inspection_audit` 表；回滚只需在 `/opt/ai-inspection/env` 设 `AI_INSPECTION_AUDIT_ENABLED=0` 并重启 `ai-inspection-worker`。
+
 2026-12-01 生产发布记录。中台和管理后台已切换到 `4f05021`，中台健康检查返回正常、管理后台入口返回 HTTP 200，飞书配置同步继续运行。部署时为看板虚拟环境补装了 `cryptography`。天问反馈脚本已更新，12:00 首轮新版任务验证回填 87 条工单。点位飞书登录由看板环境变量 `DASH_POINT_MAINTENANCE` 控制。
 
 ### 2026-12-01 中台维护与运行总览

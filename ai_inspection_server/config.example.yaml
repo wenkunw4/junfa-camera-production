@@ -29,3 +29,15 @@ tianwen:
 api:
   port: 13121
   public_base: https://chat.wy-jf.com:13121
+
+audit:
+  enabled: false             # AI_INSPECTION_AUDIT_ENABLED=1 开启
+  mode: shadow               # 影子模式：仅异步审核记录，不拦截派单
+  provider: ollama           # ollama 或 openai
+  base_url: http://127.0.0.1:11434
+  model: qwen3.8:27b-q4_K_M
+  think: false               # 关闭思考，均耗时约 5s
+  timeout_sec: 30
+  max_crops: 2
+  cooldown_sec: 3
+  daily_report_hour: 9       # 每日 09:00 向运维群推送昨日误判识别日报（-1 关闭）

@@ -110,3 +110,13 @@ def send_ops(conn, ctx: Ctx, store, job: dict) -> None:
         return
     uuid = hashlib.md5(job["dedup_key"].encode("utf-8")).hexdigest()
     ctx.feishu.send_text(chat, "【巡检中台】" + text, uuid=uuid)
+
+
+def send_ops_card(conn, ctx: Ctx, store, job: dict) -> None:
+    card = outbox.payload(job).get("card")
+    chat = ctx.cfg.feishu.ops_chat_id
+    if not chat or not isinstance(card, dict):
+        log.warning("未配置运维群或卡片内容为空，跳过发送：%s", job["dedup_key"])
+        return
+    uuid = hashlib.md5(job["dedup_key"].encode("utf-8")).hexdigest()
+    ctx.feishu.send_card(chat, card, uuid=uuid)

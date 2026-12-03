@@ -511,6 +511,32 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         args.append(max(1, min(int(limit), 1000)))
         return {"orders": db.query(conn, sql, args)}
 
+    @ops.get("/audits")
+    def list_audits(verdict: str = "", status: str = "", plot: str = "",
+                    days: int = 7, limit: int = 200, conn=Depends(get_conn)):
+        from . import ai_audit
+        return {"audits": ai_audit.list_audits(conn, verdict=verdict, status=status,
+                                               plot=plot, days=days, limit=limit)}
+
+    @ops.get("/audits/summary")
+    def audit_summary(days: int = 7, conn=Depends(get_conn)):
+        from . import ai_audit
+        return dict(ai_audit.summary(conn, days=days),
+                    enabled=cfg.audit.enabled, mode=cfg.audit.mode,
+                    provider=cfg.audit.provider, model=cfg.audit.model)
+
+    @ops.get("/audits/daily")
+    def audit_daily(date: str = "", conn=Depends(get_conn)):
+        from . import ai_audit
+        target = None
+        if date:
+            try:
+                target = dt.date.fromisoformat(date)
+            except ValueError:
+                raise HTTPException(422, "date 须为 YYYY-MM-DD 格式") from None
+        return dict(ai_audit.daily_stats(conn, target),
+                    enabled=cfg.audit.enabled, mode=cfg.audit.mode, model=cfg.audit.model)
+
     @ops.post("/outbox/requeue-dead")
     def requeue_dead(conn=Depends(get_conn)):
         return {"ok": True, "requeued": outbox.requeue_dead(conn)}
@@ -533,6 +559,15 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                                "GROUP BY target", (hour,))
         used = store.used_bytes(conn)
         accepting, why = store.accepting(conn)
+        day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        audit_today = db.one(
+            conn,
+            "SELECT COUNT(*) AS total, "
+            "SUM(CASE WHEN status='done' AND verdict='误判' THEN 1 ELSE 0 END) AS reject, "
+            "SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) AS failed "
+            "FROM ai_inspection_audit WHERE created_at>=%s",
+            (day_start,),
+        ) or {}
         return {
             "time": now, "machines": machines,
             "sync": db.query(conn, "SELECT table_key, row_count, last_ok_at, last_err, consecutive_err "
@@ -545,6 +580,10 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                                      "GROUP BY state"),
             "images": {"used_gb": round(used / images.GB, 2), "quota_gb": cfg.image.quota_gb,
                        "disk_ratio": round(store.disk_ratio(), 3), "accepting": accepting, "reason": why},
+            "audit": {"enabled": cfg.audit.enabled, "mode": cfg.audit.mode, "model": cfg.audit.model,
+                      "today_total": int(audit_today.get("total") or 0),
+                      "today_reject": int(audit_today.get("reject") or 0),
+                      "today_failed": int(audit_today.get("failed") or 0)},
         }
 
     app.include_router(site)

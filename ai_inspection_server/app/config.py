@@ -114,6 +114,26 @@ class APIConfig:
 
 
 @dataclass
+class AuditConfig:
+    """中台视觉大模型二次审核配置。默认关闭；开启后默认仅走影子模式（不拦截派单）。"""
+    enabled: bool = False          # AI_INSPECTION_AUDIT_ENABLED=1 开启
+    mode: str = "shadow"           # shadow（只审不拦）
+    provider: str = "ollama"       # ollama / openai
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen3.8:27b-q4_K_M"
+    api_key: str = ""              # 本地 Ollama 留空；云端 OpenAI 兼容接口填密钥
+    think: bool = False            # 实测关闭思考耗时 5s 且召回与拦截更稳
+    timeout_sec: int = 30
+    max_crops: int = 2             # 最多附带几张红框局部放大原图
+    cooldown_sec: int = 3          # 两次审核间隔，避免与同卡服务争抢单槽 GPU
+    max_attempts: int = 2          # 单事件最多重试次数
+    retry_delay_sec: int = 120     # 失败重试退避秒数
+    max_age_hours: int = 24        # 超过此时长的旧事件不再补审
+    keep_days: int = 180           # 审核记录保留天数
+    daily_report_hour: int = 9     # 每日几点推送昨日误判识别日报到运维群（-1 表示关闭）
+
+
+@dataclass
 class Config:
     db: DBConfig = field(default_factory=DBConfig)
     feishu: FeishuConfig = field(default_factory=FeishuConfig)
@@ -121,14 +141,24 @@ class Config:
     image: ImageConfig = field(default_factory=ImageConfig)
     tianwen: TianwenConfig = field(default_factory=TianwenConfig)
     api: APIConfig = field(default_factory=APIConfig)
+    audit: AuditConfig = field(default_factory=AuditConfig)
+
+
+def _cast(cur, val):
+    if isinstance(cur, bool):
+        if isinstance(val, bool):
+            return val
+        return str(val).strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(cur, list):
+        return list(val)
+    return type(cur)(val)
 
 
 def _apply(obj, data: Optional[dict]) -> None:
     for k, v in (data or {}).items():
         if not hasattr(obj, k):
             continue
-        cur = getattr(obj, k)
-        setattr(obj, k, list(v) if isinstance(cur, list) else type(cur)(v))
+        setattr(obj, k, _cast(getattr(obj, k), v))
 
 
 _ENV = (
@@ -145,6 +175,21 @@ _ENV = (
     ("AI_INSPECTION_DATA_KEY", "api", "data_key"),
     ("AI_INSPECTION_URL_SECRET", "api", "url_secret"),
     ("AI_INSPECTION_PUBLIC_BASE", "api", "public_base"),
+    ("AI_INSPECTION_AUDIT_ENABLED", "audit", "enabled"),
+    ("AI_INSPECTION_AUDIT_MODE", "audit", "mode"),
+    ("AI_INSPECTION_AUDIT_PROVIDER", "audit", "provider"),
+    ("AI_INSPECTION_AUDIT_BASE_URL", "audit", "base_url"),
+    ("AI_INSPECTION_AUDIT_MODEL", "audit", "model"),
+    ("AI_INSPECTION_AUDIT_API_KEY", "audit", "api_key"),
+    ("AI_INSPECTION_AUDIT_THINK", "audit", "think"),
+    ("AI_INSPECTION_AUDIT_TIMEOUT_SEC", "audit", "timeout_sec"),
+    ("AI_INSPECTION_AUDIT_MAX_CROPS", "audit", "max_crops"),
+    ("AI_INSPECTION_AUDIT_COOLDOWN_SEC", "audit", "cooldown_sec"),
+    ("AI_INSPECTION_AUDIT_MAX_ATTEMPTS", "audit", "max_attempts"),
+    ("AI_INSPECTION_AUDIT_RETRY_DELAY_SEC", "audit", "retry_delay_sec"),
+    ("AI_INSPECTION_AUDIT_MAX_AGE_HOURS", "audit", "max_age_hours"),
+    ("AI_INSPECTION_AUDIT_KEEP_DAYS", "audit", "keep_days"),
+    ("AI_INSPECTION_AUDIT_REPORT_HOUR", "audit", "daily_report_hour"),
 )
 
 
@@ -153,11 +198,11 @@ def load(path: "str | Path | None" = None) -> Config:
     p = Path(path) if path else Path(os.environ.get("AI_INSPECTION_CONFIG", ROOT / "config.yaml"))
     if p.exists() and yaml:
         raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-        for name in ("db", "feishu", "sync", "image", "tianwen", "api"):
+        for name in ("db", "feishu", "sync", "image", "tianwen", "api", "audit"):
             _apply(getattr(cfg, name), raw.get(name))
     for env, section, attr in _ENV:
         val = os.environ.get(env)
-        if val:
+        if val is not None and val != "":
             obj = getattr(cfg, section)
-            setattr(obj, attr, type(getattr(obj, attr))(val))
+            setattr(obj, attr, _cast(getattr(obj, attr), val))
     return cfg

@@ -353,3 +353,17 @@ cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观�
 生产切换保留现用 `AI_INSPECTION_CONFIG_SOURCE`。客户端升级独立使用 `AI_INSPECTION_RELEASE_SOURCE`，默认 `database`，停用飞书版本发布表同步、旧升级下发和回写及飞书自动发码。数据库中的升级任务继续有效。需要回退升级兼容模式时可显式设置 `AI_INSPECTION_RELEASE_SOURCE=feishu`，并重启中台 API、Worker、同步进程和管理后台。已经开始执行的客户端安装无法由取消发布中断。
 
 从飞书模式迁移的旧终端在管理后台获取新码后，通过现场接入工具换取机器令牌。保留现用配置来源期间，接入接口仍会导入飞书未关闭的跟踪记录，避免切换时遗漏事件。已接入终端无需重新发码。
+
+### 中台视觉大模型影子审核与每日误判日报（2026-12-03）
+
+- **改动原因与行为**：客户端初筛模型仍存在地坪反光、保洁洗地、车位内正常停车、亮灯行驶车辆、镜头起雾等视觉误判。中台新增 `app/ai_audit.py` 与迁移 `015_ai_audit.sql`（新建 `ai_inspection_audit` 表），默认关闭；开启后以 **`shadow`（影子模式）** 运行：
+  - 仅在 `worker` 发件箱清空时串行审核 1 条新事件，**绝不阻塞、绝不拦截**天问建单、飞书同步与群卡片通知。
+  - 首次启用时在 `ai_inspection_kv` 写入 `ai_audit:since` 水位，只审启用后的新事件（且在 24 小时内），防止上线瞬间回扫历史旧图冲击同卡服务。
+  - 送审图片采用「全景带红框图 + 最多 2 张框内局部放大原图」，默认调本机 Ollama `qwen3.8:27b-q4_K_M`（`think=false`，均耗时约 5s）；连续失败 3 次自动熔断冷却 5 分钟。同时支持 `provider=openai`，后续可无缝切至 `GLM-4.6V` / `qwen3.5-plus` 等云端视觉模型。
+  - **每日上午误判识别日报**：开启审核后，每日 `09:00`（可由 `AI_INSPECTION_AUDIT_REPORT_HOUR` 调整，`-1` 关闭）自动汇总昨日巡检事件、影子审核结论分布、与天问反馈（`handling_status` / `is_misjudge`）的昨日+近 7 天交叉对账、潜在误杀与拟拦截典型样本，以飞书卡片经发件箱（`ops_card`）推送至运维群（`AI_INSPECTION_OPS_CHAT_ID`）。
+- **运维命令与接口**：
+  - `/opt/ai-inspection/run.sh audit-once [--event-id <ID>]`：手工抽跑 1 条事件验证链路。
+  - `/opt/ai-inspection/run.sh audit-report [--days 7]`：终端查看影子审核汇总与交叉对账。
+  - `/opt/ai-inspection/run.sh audit-daily-report [--date YYYY-MM-DD] [--send]`：预览或补发某日误判识别日报卡片。
+  - 运维接口：`GET /admin/audits`、`GET /admin/audits/summary`、`GET /admin/audits/daily`（以及 `GET /admin/overview` 中的 `audit` 摘要）。
+- **回滚**：在 `/opt/ai-inspection/env` 将 `AI_INSPECTION_AUDIT_ENABLED=0`（或删除该行）并 `systemctl restart ai-inspection-worker`，立即停用审核与日报，保留历史审核数据不影响业务。
