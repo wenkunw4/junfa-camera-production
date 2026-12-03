@@ -244,8 +244,8 @@ class HubStore:
 
     def runtime_ack(self, rows):
         with self._lock:
-            self._db.executemany('UPDATE point_runtime SET pending=0 WHERE record_id=? AND at_ms=?',
-                                 [(r['record_id'],r['at_ms']) for r in rows])
+            self._db.executemany('UPDATE point_runtime SET pending=0 WHERE record_id=? AND at_ms=? AND run_status=? AND error_code=?',
+                                 [(r['record_id'],r['at_ms'],r['run_status'],r['error_code']) for r in rows])
             self._db.commit()
 
     def clear_point_pending(self, record_ids: list[str]) -> None:

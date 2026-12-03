@@ -297,10 +297,9 @@ def test_stats_records_failures(client: BaseAIProvider) -> None:
         with pytest.raises(ZhipuServerError):
             client.analyze(b"fake", "prompt")
     s = client.get_stats()
-    # max_retries=2，所以 total=1 (初始) + 2 (重试) = 3 次调用
-    assert s["total"] == 3
+    assert s["total"] == 1
     assert s["success"] == 0
-    assert s["failed"] == 3
+    assert s["failed"] == 1
 
 
 # ─── v2 新增：AIResult 数据类 ──────────────────────────────

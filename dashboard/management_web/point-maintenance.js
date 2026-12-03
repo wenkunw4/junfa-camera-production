@@ -269,11 +269,11 @@
       render();
     };
     $('point-rows').innerHTML = visible.map(row => {
-      const heartbeat = [row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1);
+      const heartbeat = [row.runtime_at,row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1);
       const tone = {'在线':'healthy','离线':'offline','信息缺失':'incomplete','未上线':'unlaunched'}[row.display_status];
       const photos = row.photo_ids || [];
       const thumbnail = photos.length ? `<button type="button" class="point-row-photo" data-photo-point="${escape(row.record_id)}" aria-label="预览 ${escape(row.name || '该点位')} 的 ${photos.length} 张照片"><img src="${escape(photoUrl(row,photos[0]))}?thumbnail=true" loading="lazy" width="72" height="50" alt="">${photos.length>1 ? `<span aria-hidden="true">${photos.length}</span>` : ''}</button>` : '<span class="muted">暂无照片</span>';
-      return `<tr><td><input type="checkbox" aria-label="选择点位" data-select="${escape(row.record_id)}" ${selected.has(row.record_id)?"checked":""} ${data.writable?"":"disabled"}></td><td><strong>${escape(row.name || '未命名')}</strong><small>${escape(row.auto_no || row.record_id)}</small></td><td>${thumbnail}</td><td>${escape(row.sub_plot || '未登记')}</td><td class="point-connection">${escape(row.brand || '未登记')}<small>IP：${escape(row.ip || '未登记')}</small><small>账号：${escape(row.username || '未登记')}</small>${data.writable && row.has_password ? `<small data-point-password="${escape(row.record_id)}">密码：读取中…</small>` : `<small>密码：${row.has_password?'已设置':'未登记'}</small>`}</td><td>${escape(row.scene || '未登记')}</td><td>${escape(rules.get(row.rule_code) || row.rule_code || '未登记')}</td><td><span class="badge ${tone}">${escape(row.display_status)}</span><small>${escape(heartbeat?.replace('T',' ') || '无')}</small></td><td><button class="detail-link" data-point="${escape(row.record_id)}">${data.writable?'编辑':'查看'}</button></td></tr>`;
+      return `<tr><td><input type="checkbox" aria-label="选择点位" data-select="${escape(row.record_id)}" ${selected.has(row.record_id)?"checked":""} ${data.writable?"":"disabled"}></td><td><strong>${escape(row.name || '未命名')}</strong><small>${escape(row.auto_no || row.record_id)}</small></td><td>${thumbnail}</td><td>${escape(row.sub_plot || '未登记')}</td><td class="point-connection">${escape(row.brand || '未登记')}<small>IP：${escape(row.ip || '未登记')}</small><small>账号：${escape(row.username || '未登记')}</small>${data.writable && row.has_password ? `<small data-point-password="${escape(row.record_id)}">密码：读取中…</small>` : `<small>密码：${row.has_password?'已设置':'未登记'}</small>`}</td><td>${escape(row.scene || '未登记')}</td><td>${escape(rules.get(row.rule_code) || row.rule_code || '未登记')}</td><td><span class="badge ${tone}">${escape(row.display_status)}</span><small>${escape(row.offline_reason || (row.display_status==="在线"?row.analysis_status:""))}</small><small>${escape(heartbeat?.replace('T',' ') || '无')}</small></td><td><button class="detail-link" data-point="${escape(row.record_id)}">${data.writable?'编辑':'查看'}</button></td></tr>`;
     }).join('') || '<tr><td colspan="9">没有符合条件的点位</td></tr>';
     loadPasswords(visible);
   }
@@ -438,7 +438,7 @@
     const labels=['标准地块','子地块','摄像头名称','编号','摄像头品牌','摄像头 IP','摄像头场景',
       'AI 巡检规则编码','状态','最近摄像头心跳','摄像头通道','开始工作时间','工作时长（小时）','检测点位（截图区域）','点位照片数'];
     const records=filteredRows.map(row=>[data.plot,row.sub_plot,row.name,row.auto_no || row.record_id,row.brand,
-      row.ip,row.scene,row.rule_code,row.display_status,[row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1),
+      row.ip,row.scene,row.rule_code,row.display_status,[row.runtime_at,row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1),
       row.channel,row.work_start,row.work_duration,row.detect_region,row.photo_ids?.length || 0]);
     const cell=value=>'"'+String(value ?? '').replace(/^(?=\s*[=+@-]|[\t\r\n])/, "'").replace(/"/g,'""')+'"';
     const csv='\ufeff'+[labels,...records].map(row=>row.map(cell).join(',')).join('\r\n');

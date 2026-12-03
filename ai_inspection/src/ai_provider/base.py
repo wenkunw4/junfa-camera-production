@@ -210,7 +210,7 @@ class BaseAIProvider(AIProvider):
         # 默认 client（启动时选中的 KEY）
         self._client = OpenAI(
             api_key=self._key_pool[self._key_idx],
-            base_url=cfg.base_url,
+            base_url=cfg.base_url, max_retries=0,
         )
         # ⭐v2.4：限流器按 KEY 独立（一个 KEY 限流不影响其他 KEY）
         self._rate_limiters: dict[str, TokenBucket] = {
@@ -257,7 +257,7 @@ class BaseAIProvider(AIProvider):
             self._key_idx = (self._key_idx + 1) % len(self._key_pool)
             new_key = self._key_pool[self._key_idx]
             # 重建 client（新 KEY 的 api_key 生效）
-            self._client = OpenAI(api_key=new_key, base_url=self._cfg.base_url)
+            self._client = OpenAI(api_key=new_key, base_url=self._cfg.base_url, max_retries=0)
             # 同步默认 bucket / semaphore（兼容旧测试访问）
             self._bucket = self._rate_limiters[new_key]
             self._semaphore = self._concurrency_semaphores[new_key]
@@ -286,17 +286,15 @@ class BaseAIProvider(AIProvider):
     def analyze(self, image_bytes: bytes, prompt: str, point_id: str = "") -> AIResult:
         """分析图片（公开入口）
 
-        流程：令牌桶限流 → 信号量并发 → 重试调用 → 解析响应
-
-        v2.4：失败 429/5xx 切下个 KEY 重试；所有 KEY 都失败 → AllKeysExhaustedError
+        每轮巡检只请求一次，异常交由巡检流水线上报。
         """
-        return self._guarded_call(image_bytes, prompt, point_id, self._parse_response)
+        return self._guarded_call(image_bytes, prompt, point_id, self._parse_response, single_attempt=True)
 
     def ask(self, image_bytes: bytes, prompt: str, point_id: str = "") -> str:
         """与 analyze 同一套限流、重试、切 KEY，只是不解析、原样返回模型输出"""
         return self._guarded_call(image_bytes, prompt, point_id, str)
 
-    def _guarded_call(self, image_bytes: bytes, prompt: str, point_id: str, parse) -> Any:
+    def _guarded_call(self, image_bytes: bytes, prompt: str, point_id: str, parse, single_attempt=False) -> Any:
         timeout = self._cfg.request_timeout_sec
         # 限流 + 并发：使用当前 KEY 的资源
         key = self._current_key()
@@ -307,6 +305,19 @@ class BaseAIProvider(AIProvider):
         if not semaphore.acquire(blocking=True, timeout=timeout):
             raise ZhipuRateLimitError(f"KEY {key[:8]} 并发信号量超时")
         try:
+            if single_attempt:
+                started = time.monotonic()
+                try:
+                    content = self._openai_compatible_analyze(base64.b64encode(image_bytes).decode("ascii"), prompt, timeout)
+                    result = parse(content)
+                except Exception as exc:
+                    self._stats.record(success=False, latency_ms=int((time.monotonic()-started)*1000),
+                                       rate_limited=isinstance(exc, ZhipuRateLimitError), json_error=isinstance(exc, AIJSONError))
+                    if isinstance(exc, (ZhipuRateLimitError, ZhipuServerError)) and len(self._key_pool) > 1:
+                        self._next_key()  # 后续点位使用备用密钥，本轮不重发。
+                    raise
+                self._stats.record(success=True, latency_ms=int((time.monotonic()-started)*1000))
+                return result
             return self._call_with_retry(image_bytes, prompt, timeout,
                                          point_id=point_id, parse=parse)
         finally:

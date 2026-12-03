@@ -44,3 +44,16 @@ def test_heartbeat_does_not_overwrite_ai_time(client,machine,now,conn):
     row=db.one(conn,'SELECT * FROM ai_inspection_point_runtime WHERE record_id=%s',('recP1',))
     assert row['heartbeat_at']==clock.from_ms(beat)
     assert row['last_ai_at']==clock.from_ms(at)
+
+
+def test_last_analysis_and_offline_reason_are_independent():
+    from app.camera_inventory import runtime_labels
+    sample = dict(run_status='online', error_code='ai_rate_limit', last_ai_at=None)
+    hosts = [dict(heartbeat=True, online=True)]
+    assert runtime_labels('offline', sample, hosts)[:3] == ('healthy', '', '分析失败')
+    hosts[0]['online'] = False
+    assert runtime_labels('healthy', sample, hosts)[:2] == ('offline', '客户端离线')
+    hosts[0]['online'] = True
+    sample.update(run_status='offline', error_code='stream_path')
+    assert runtime_labels('healthy', sample, hosts)[:2] == ('offline', '取流路径不存在')
+    assert runtime_labels('unlaunched', None, [])[:2] == ('unlaunched', '')

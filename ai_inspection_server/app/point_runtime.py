@@ -2,7 +2,8 @@
 import datetime as dt
 from . import db, clock
 
-ERRORS = {'', 'stream_unreachable', 'capture_error', 'ai_error', 'ai_parse_error'}
+ERRORS = {'', 'stream_unreachable', 'capture_error', 'ai_error', 'ai_parse_error', 'ai_rate_limit', 'ai_pending', 'ai_timeout',
+          'stream_auth', 'stream_timeout', 'stream_path'}
 
 
 def ingest(conn, machine, items):

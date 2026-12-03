@@ -3,6 +3,7 @@ import pytest
 from tests.test_event_pipeline import site, NORMAL, violation, TRASH
 from src.ai_provider import AIJSONError, AIResult
 from src.rtsp_capture import CaptureResult
+from src.utils import ZhipuRateLimitError, ZhipuTimeoutError
 
 
 @pytest.mark.parametrize('result', [NORMAL, violation(TRASH), AIResult('无法判断','太暗','{}')])
@@ -17,18 +18,21 @@ def test_ai_completion_reported_even_without_new_order(site,result):
     assert samples[-1][3]>0
 
 
-@pytest.mark.parametrize('failure,code',[(RuntimeError('failed'),'ai_error'),(AIJSONError('bad json'),'ai_parse_error')])
+@pytest.mark.parametrize('failure,code',[(RuntimeError('failed'),'ai_error'),(AIJSONError('bad json'),'ai_parse_error'),
+    (ZhipuRateLimitError('429'),'ai_rate_limit'),(ZhipuTimeoutError('timeout'),'ai_timeout')])
 def test_ai_failure_never_claims_completed(site,failure,code):
     _,_,_,ins,round_=site
     samples=[]
     ins._hub=SimpleNamespace(record_runtime=lambda *args,**kwargs:samples.append(args+(kwargs,) if kwargs else args))
     round_(failure)
-    assert samples[-1][1:]==('error',code,None)
+    assert samples[-1][1:]==('online',code,None)
 
 
 @pytest.mark.parametrize('error,status,code',[
-    ('ffmpeg 截图超时','offline','stream_unreachable'),
-    ('RTSP 鉴权失败','error','capture_error'),
+    ('ffmpeg 截图超时','offline','stream_timeout'),
+    ('RTSP 鉴权失败','offline','stream_auth'),
+    ('RTSP 路径不存在','offline','stream_path'),
+    ('RTSP 连接失败','offline','stream_unreachable'),
     ('找不到 ffmpeg','error','capture_error')])
 def test_capture_failure_is_separate_from_ai(site,monkeypatch,error,status,code):
     _,cam,_,ins,round_=site

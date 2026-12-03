@@ -105,6 +105,31 @@ def classify(point, hosts=None, now=None):
     return {'有效':'healthy', '无效':'offline'}.get(point.get('status') or point.get('fs_status'), 'incomplete')
 
 
+def runtime_labels(state, sample, hosts):
+    runtime_error = sample['error_code'] if sample else ''
+    phase = sample['run_status'] if sample else ''
+    analysis = '待上报'
+    reason = ''
+    if state not in ('incomplete', 'unlaunched'):
+        if any(h['heartbeat'] for h in hosts) and not any(h['online'] for h in hosts):
+            state, reason = 'offline', '客户端离线'
+        elif phase == 'offline':
+            state = 'offline'
+            reason = {'stream_auth': '账号或密码校验失败', 'stream_path': '取流路径不存在',
+                      'stream_timeout': '取流超时', 'stream_unreachable': '取流连接失败'}.get(runtime_error, '原因待上报')
+        elif phase == 'online' or runtime_error.startswith('ai_'):
+            state = 'healthy'
+            analysis = ('等待分析结果' if runtime_error == 'ai_pending' else
+                        '分析失败' if runtime_error else '分析成功' if sample['last_ai_at'] else '待上报')
+        elif runtime_error == 'capture_error':
+            analysis = '截图失败，本轮未分析'
+        elif phase == 'checking':
+            analysis = '等待截图结果'
+        if state == 'offline' and not reason:
+            reason = '截图处理失败' if runtime_error == 'capture_error' else '原因待上报'
+    return state, reason, analysis, runtime_error
+
+
 def safe_error(message, credentials):
     text = str(message or '')
     # Historical errors can contain full URLs or explicit camera credentials.
@@ -186,6 +211,7 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
         eligible = not missing
         state = ('unlaunched' if digital_plots is not None and (p['plot'],p['sub_plot']) not in reported_pairs
                  else classify(p))
+        state, reason, analysis, runtime_error = runtime_labels(state, sample, hosts)
         # 不返回原始字段、完整 RTSP 或错误原文（旧日志可能含明文密码）。
         all_rows.append({"id": p["record_id"], "name": p["name"], "code": p["auto_no"],
             "plot": p["plot"], "sub_plot": p["sub_plot"], "scene": p["scene"] or "未分类",
@@ -195,10 +221,10 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             "has_stream": c["has_stream"], "fields_unreadable": unreadable,
             "status": state, "status_label": LABELS[state], "configured_status": p["fs_status"] or "未设置",
             "last_ok": stamp(p["last_ok_at"]), "last_fail": stamp(p["last_fail_at"]),
-            "heartbeat_at": stamp(max((t for t in (p["last_ok_at"], p["last_fail_at"]) if t), default=None)),
+            "heartbeat_at": stamp(max((t for t in (p["last_ok_at"], p["last_fail_at"], sample["heartbeat_at"] if sample else None) if t), default=None)),
             "last_ai_at": stamp(sample['last_ai_at']) if sample else None,
             "runtime_at": stamp(sample['checked_at']) if sample else None,
-            "runtime_error": sample['error_code'] if sample else '',
+            "runtime_error": runtime_error, "offline_reason": reason, "analysis_status": analysis,
             "validity": p['status'] or p['fs_status'] or '未设置',
             "synced_at": stamp(p["synced_at"]), "machines": hosts,
             "eligible": eligible, "missing": missing})

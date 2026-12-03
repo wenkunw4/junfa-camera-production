@@ -171,44 +171,16 @@ def _ok_response(status: str = STATUS_NORMAL, reason: str = "ok") -> MagicMock:
     return resp
 
 
-def test_base_retry_recovers_from_429(base: BaseAIProvider) -> None:
-    """429 后重试成功（指数退避生效）"""
-    fail_exc = Exception("HTTP 429 rate limit exceeded")
-    with patch.object(
-        base._client.chat.completions, "create",
-        side_effect=[fail_exc, _ok_response(STATUS_VIOLATION, "x")],
-    ):
-        r = base.analyze(b"fake", "prompt")
-    assert r.status == STATUS_VIOLATION
-    s = base.get_stats()
-    # 2 次调用：1 失败 + 1 成功
-    assert s["total"] == 2
-    assert s["rate_limited"] == 1
-
-
-def test_base_retry_recovers_from_500(base: BaseAIProvider) -> None:
-    """500 后重试成功"""
-    fail_exc = Exception("HTTP 500 Internal Server Error")
-    with patch.object(
-        base._client.chat.completions, "create",
-        side_effect=[fail_exc, _ok_response()],
-    ):
-        r = base.analyze(b"fake", "prompt")
-    assert r.status == STATUS_NORMAL
-
-
-def test_base_retry_gives_up_after_max_retries(base: BaseAIProvider) -> None:
-    """重试 max_retries 次后仍失败 → 抛 ZhipuServerError"""
-    fail_exc = Exception("HTTP 502 Bad Gateway")
-    with patch.object(
-        base._client.chat.completions, "create", side_effect=fail_exc,
-    ):
-        with pytest.raises(ZhipuServerError):
-            base.analyze(b"fake", "prompt")
-    # 1 + 2 = 3 次调用
-    s = base.get_stats()
-    assert s["total"] == 3
-    assert s["failed"] == 3
+@pytest.mark.parametrize("message,expected", [("HTTP 429 rate limit exceeded", ZhipuRateLimitError),
+                                              ("HTTP 500 Internal Server Error", ZhipuServerError)])
+def test_poll_failure_waits_for_next_poll(base, message, expected):
+    with patch.object(base._client.chat.completions, "create",
+                      side_effect=[Exception(message), _ok_response()]) as request:
+        with pytest.raises(expected):
+            base.analyze(b"first", "prompt")
+        assert request.call_count == 1
+        assert base.analyze(b"next", "prompt").status == STATUS_NORMAL
+    assert base.get_stats()["failed"] == 1
 
 
 def test_base_retry_does_not_retry_auth_error(base: BaseAIProvider) -> None:

@@ -33,7 +33,7 @@ from pathlib import Path
 try:
     from installer_constants import APP_VERSION
 except ImportError:     # 单独拷到 deploy/ 跑时常量模块可能不在
-    APP_VERSION = "3.0.6"
+    APP_VERSION = "3.0.7"
 
 
 # Windows 服务名

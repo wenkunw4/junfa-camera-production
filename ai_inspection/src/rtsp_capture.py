@@ -363,7 +363,7 @@ class RTSPCapture:
             )
         except subprocess.TimeoutExpired as e:
             raise RTSPTimeoutError(
-                f"ffmpeg 截图超时 (>{self._cfg.timeout_sec}s): {rtsp_url[:50]}"
+                f"ffmpeg 截图超时 (>{self._cfg.timeout_sec}s)"
             ) from e
         except FileNotFoundError as e:
             # 本机故障：ffmpeg 丢了会让**所有**点位同时失败，
@@ -423,7 +423,7 @@ class RTSPCapture:
         t0 = time.monotonic()
         log.info(
             "[step=1/3] 截图中（裁剪）: point=%s region=(%d,%d,%d,%d) url=%s",
-            point_id, x, y, w, h, rtsp_url[:50],
+            point_id, x, y, w, h, _mask_rtsp(rtsp_url),
         )
         try:
             success, err = self._run_ffmpeg_with_crop(
@@ -482,7 +482,7 @@ class RTSPCapture:
             )
         except subprocess.TimeoutExpired as e:
             raise RTSPTimeoutError(
-                f"ffmpeg 截图超时 (crop, >{self._cfg.timeout_sec}s): {rtsp_url[:50]}"
+                f"ffmpeg 截图超时 (crop, >{self._cfg.timeout_sec}s)"
             ) from e
         except FileNotFoundError as e:
             # 本机故障：ffmpeg 丢了会让**所有**点位同时失败，

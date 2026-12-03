@@ -177,6 +177,17 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
         for photo in photos:
             photos_by_point[photo["record_id"]].append(photo["photo_id"])
         from ai_inspection_server.app import camera_inventory, cells, digital_scope
+        from ai_inspection_server.app import clock, runtime_settings
+        from datetime import timedelta
+        cutoff = clock.now() - timedelta(minutes=runtime_settings.offline_minutes(conn, 15))
+        hosts = {}
+        for machine in db.query(conn, "SELECT sub_plot,machine_id,last_heartbeat_at FROM ai_inspection_machine "
+                                      "WHERE plot=%s AND is_enabled=1 AND revoked_at IS NULL", (plot,)):
+            heartbeat = machine["last_heartbeat_at"]
+            hosts.setdefault(machine["sub_plot"], []).append(dict(id=machine["machine_id"], heartbeat=heartbeat,
+                                                                  online=bool(heartbeat and heartbeat >= cutoff)))
+        samples = {r["record_id"]: r for r in db.query(conn, "SELECT r.* FROM ai_inspection_point_runtime r "
+                   "JOIN ai_inspection_point p ON p.record_id=r.record_id WHERE p.plot=%s AND p.is_deleted=0", (plot,))}
         vault = _vault()
         heartbeat_pairs = digital_scope.reported_pairs(conn) if digital_scope.plots(conn) is not None else None
         for row in rows:
@@ -198,6 +209,14 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
                 row["display_status"] = "未上线"
             else:
                 row["display_status"] = "信息缺失" if missing else {"有效":"在线","无效":"离线"}.get(row["status"], "信息缺失")
+            group = hosts.get(row["sub_plot"], [])
+            sample = samples.get(row["record_id"])
+            if sample and not any(h["id"] == sample["machine_id"] for h in group):
+                sample = None
+            base = {"在线":"healthy", "离线":"offline", "未上线":"unlaunched", "信息缺失":"incomplete"}[row["display_status"]]
+            state, reason, analysis, error = camera_inventory.runtime_labels(base, sample, group)
+            row.update(display_status=camera_inventory.LABELS[state], offline_reason=reason, analysis_status=analysis,
+                       runtime_error=error, runtime_at=sample["checked_at"] if sample else None, last_ai_at=sample["last_ai_at"] if sample else None)
         return dict(plot=plot, plots=plots, sites=sites, rules=rules, scenes=scenes, templates=templates, rows=rows,
                     defaults=POINT_DEFAULTS,
                     writable=enabled(request) and not getattr(request.app.state, "point_preview", False),
