@@ -157,7 +157,7 @@ def camera_departments(request, open_id, *, roles_only=False):
 
     # Some app grants omit department_ids from the user resource even though
     # the same tenant can read direct department members.
-    with db.session(request.app.state.cfg.db) as conn:
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
         sql = "SELECT department_id FROM camera_management_department_role"
         if not roles_only:
             sql += " UNION SELECT department_id FROM camera_management_department"
@@ -234,7 +234,9 @@ def load_user(request: Request) -> CurrentUser:
         if point_token:
             if not u.get("open_id"):
                 raise HTTPException(401, "飞书身份已失效")
-            ids = camera_departments(request, u["open_id"])
+            path = request.url.path
+            point_route = path == POINT_API or path.startswith(POINT_API + "/")
+            ids = camera_departments(request, u["open_id"], roles_only=not point_route)
             role = camera_role(conn, ids)
             request.state.camera_departments = ids
             return CurrentUser(u["id"], u["username"], role, role == "admin", [],

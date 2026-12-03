@@ -8,4 +8,11 @@ def database_owned(table: str) -> bool:
     mode = os.environ.get("AI_INSPECTION_CONFIG_SOURCE", "feishu")
     if mode not in ("feishu", "database_points", "database"):
         raise RuntimeError("Invalid AI_INSPECTION_CONFIG_SOURCE")
-    return mode == "database" or (mode == "database_points" and table == "points")
+    if mode == "database" or (mode == "database_points" and table == "points"):
+        return True
+    if table == "releases":
+        releases = os.environ.get("AI_INSPECTION_RELEASE_SOURCE", "database")
+        if releases not in ("feishu", "database"):
+            raise RuntimeError("Invalid AI_INSPECTION_RELEASE_SOURCE")
+        return releases == "database"
+    return False

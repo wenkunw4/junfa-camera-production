@@ -1,7 +1,7 @@
 """Management UI for hub settings backed by the existing hub tables."""
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field, StrictInt
 
 from .. import db
@@ -127,6 +127,35 @@ def edit_rule(rule_code: str, body: RuleDispatch, request: Request,
 def machines(request: Request):
     from ai_inspection_server.app import digital_scope
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
-        rows = db.query(conn, "SELECT machine_id,plot,sub_plot,is_enabled,cur_version,last_heartbeat_at "
+        rows = db.query(conn, "SELECT machine_id,plot,sub_plot,is_enabled,cur_version,last_heartbeat_at, "
+                              "CASE WHEN is_enabled=1 AND revoked_at IS NULL AND last_heartbeat_at IS NULL "
+                              "THEN 1 ELSE 0 END AS can_issue_code "
                               "FROM ai_inspection_machine ORDER BY plot,sub_plot,machine_id")
         return digital_scope.filter_plots(rows, digital_scope.plots(conn))
+
+
+@router.post("/machines/{machine_id}/enroll-code")
+def issue_enroll_code(machine_id: str, request: Request, response: Response,
+                      actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app import digital_scope, enroll
+
+    require_write(request)
+    with db.session(request.app.state.cfg.db) as conn:
+        selected = digital_scope.plots(conn)
+        machine = db.one(conn, "SELECT plot,sub_plot,is_enabled,revoked_at,last_heartbeat_at "
+                               "FROM ai_inspection_machine WHERE machine_id=%s FOR UPDATE", (machine_id,))
+        if not machine or (selected is not None and machine["plot"] not in selected):
+            raise HTTPException(404, "找不到该项目终端")
+        if not machine["is_enabled"] or machine["revoked_at"] or machine["last_heartbeat_at"]:
+            raise HTTPException(409, "仅可为已启用且从未上报心跳的终端生成接入码")
+        plot, sub = machine["plot"], machine["sub_plot"]
+        if not db.one(conn, "SELECT id FROM ai_inspection_point WHERE plot=%s AND sub_plot=%s "
+                            "AND is_deleted=0 AND record_type IN ('','截图') LIMIT 1", (plot, sub)):
+            raise HTTPException(409, "该地块没有已同步的截图点位")
+        try:
+            code = enroll.create(conn, machine_id, plot, sub)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+    log.info("hub_enrollment_code_issued user_id=%s machine_id=%s", actor.id, machine_id)
+    response.headers["Cache-Control"] = "no-store"
+    return {"code": code, "expires_in_hours": 24}

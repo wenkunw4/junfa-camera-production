@@ -311,6 +311,12 @@ def cfg(tmp_path):
     return c
 
 
+@pytest.fixture(autouse=True)
+def legacy_release_source(monkeypatch):
+    """Legacy sync and writeback tests exercise the explicit compatibility mode."""
+    monkeypatch.setenv("AI_INSPECTION_RELEASE_SOURCE", "feishu")
+
+
 @pytest.fixture
 def ctx(cfg):
     c = runtime.Ctx(cfg=cfg, vault=Vault(cfg.api.data_key))

@@ -89,6 +89,25 @@
         button.textContent = "编辑";
         button.onclick = () => openEditor(row);
         tr.insertCell().append(button);
+      } else if (section==="machines") {
+        const cell = tr.insertCell();
+        if (row.can_issue_code) {
+          const button = document.createElement("button");
+          button.className = "secondary";
+          button.textContent = "生成接入码";
+          button.onclick = async () => {
+            if (!confirm("为 "+row.machine_id+" 生成新的接入码？此地块尚未使用的旧码将失效。")) return;
+            button.disabled = true;
+            try {
+              const result = await api(endpoint+"/"+encodeURIComponent(row.machine_id)+"/enroll-code","POST");
+              $("enroll-machine").textContent = row.machine_id;
+              $("enroll-code").value = result.code;
+              $("enroll-dialog").showModal();
+            } catch (error) { $("message").textContent = error.message; }
+            finally { button.disabled = false; }
+          };
+          cell.append(button);
+        } else cell.textContent = "—";
       }
     }
     $("message").textContent = matches.length ? "共 " + matches.length + " 条" : "没有匹配的记录";
@@ -134,8 +153,10 @@
   $("close").onclick = () => { if (!$("edit").querySelector("button").disabled) $("editor").close(); };
   $("editor").oncancel = event => { if ($("edit").querySelector("button").disabled) event.preventDefault(); };
   $("search").oninput = renderRecords;
+  $("enroll-close").onclick = () => $("enroll-dialog").close();
+  $("enroll-dialog").onclose = () => { $("enroll-code").value = ""; };
   if (config.columns) {
-    for (const label of [...Object.values(config.columns), ...(config.fields ? ["操作"] : [])]) {
+    for (const label of [...Object.values(config.columns), ...(config.fields || section==="machines" ? ["操作"] : [])]) {
       const th = document.createElement("th");
       th.textContent = label;
       $("columns").append(th);

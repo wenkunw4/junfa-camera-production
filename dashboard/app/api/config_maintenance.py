@@ -164,9 +164,12 @@ def form(kind: str, request: Request, key: str = ""):
 def save(kind: str, body: Edit, request: Request):
     from ai_inspection_server.app import clock, digital_scope, sync, db as hub
     from ai_inspection_server.app.cells import text
+    from ai_inspection_server.app.config_source import database_owned
     table, ident, condition, args = scope(kind)
     if getattr(request.app.state,"point_preview",False) or request.headers.get("X-Admin-Intent")!="maintain-config" or request.headers.get("Sec-Fetch-Site")=="cross-site":
         raise HTTPException(403,"请从已启用维护的管理后台保存")
+    if kind == "releases" and database_owned("releases"):
+        raise HTTPException(409, "请在客户端版本发布页面选中终端后发布升级")
     vault = _vault()
     with db.session(request.app.state.cfg.db) as conn:
         site = None

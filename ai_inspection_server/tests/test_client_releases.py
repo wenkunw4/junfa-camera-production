@@ -11,6 +11,13 @@ def test_registered_clients_receive_only_their_release_and_own_result(client, co
     from app.api import register_machine
     from dashboard.app.api import client_releases, config_maintenance
     from dashboard.app.api.auth import CurrentUser, load_user
+    from app import auto_enroll, config_source
+    from app.channels import feishu_biz
+
+    monkeypatch.setenv("AI_INSPECTION_CONFIG_SOURCE", "feishu")
+    monkeypatch.delenv("AI_INSPECTION_RELEASE_SOURCE")
+    assert config_source.database_owned("releases")
+    assert not config_source.database_owned("points")
 
     @contextmanager
     def session(_, autocommit=False):
@@ -39,6 +46,14 @@ def test_registered_clients_receive_only_their_release_and_own_result(client, co
     assert clients()["peer-01"]["cur_version"] == ""
     heartbeat(peer, "3.0.1")
     heartbeat(machine, "3.0.1")
+    legacy = client.get(API+"/config", headers=peer).json()["config"]
+    assert legacy["release"] is None
+    assert legacy["points"]
+    heartbeat(peer, "3.0.1", {"record_id":"legacy", "result":"旧升级回执"})
+    calls = list(ctx.feishu.calls)
+    assert feishu_biz.writeback_releases(conn, ctx) == 0
+    assert auto_enroll.run(conn, ctx) == ""
+    assert ctx.feishu.calls == calls
     ids = {name: row["client_id"] for name, row in clients().items()}
     data = dict(client_ids=[ids["gyh-01"]], version="3.0.2",
                 url="https://updates.example.com/client.zip", sha256="a"*64)
@@ -59,7 +74,7 @@ def test_registered_clients_receive_only_their_release_and_own_result(client, co
     got = client.get(API+"/config", headers=machine).json()
     first = got["config"]["release"]["record_id"]
     assert first == pending["dispatch_id"] and got["config"]["release"]["fields"]["目标版本"] == "3.0.2"
-    assert client.get(API+"/config", headers=peer).json()["config"]["release"]["record_id"] != first
+    assert client.get(API+"/config", headers=peer).json()["config"]["release"] is None
     assert clients()["gyh-01"]["status"] == "配置已下发"
     assert client.get(API+"/config", headers=machine, params={"version":got["version"]}).json()["changed"] is False
     assert heartbeat(machine, "3.0.1")["config_version"] == got["version"]
@@ -99,3 +114,34 @@ def test_new_database_owned_client_enrolls_without_feishu(client, conn, ctx, mon
     record = db.one(conn, "SELECT plot,sub_plot,cur_version,last_heartbeat_at FROM ai_inspection_machine WHERE machine_id=%s",
                     ("new-plot-01",))
     assert record == dict(plot="新地块", sub_plot="一期", cur_version="3.0.2", last_heartbeat_at=now)
+
+
+def test_admin_issues_code_for_registered_client_without_heartbeat(client, conn, ctx, machine, monkeypatch):
+    from dashboard.app.api import hub_maintenance
+    from dashboard.app.api.auth import CurrentUser, load_user
+
+    @contextmanager
+    def session(_, autocommit=False):
+        with db.transaction(conn):
+            yield conn
+
+    monkeypatch.setattr(hub_maintenance.db, "session", session)
+    monkeypatch.setenv("AI_INSPECTION_CONFIG_SOURCE", "database")
+    app = FastAPI()
+    app.state.cfg = ctx.cfg
+    app.include_router(hub_maintenance.router)
+    app.dependency_overrides[load_user] = lambda: CurrentUser(1, "admin", "admin", True, [])
+    dashboard = TestClient(app)
+    path = "/api/manage/hub/machines/gyh-01/enroll-code"
+    headers = {"X-Admin-Intent": "maintain-hub"}
+    assert dashboard.post(path).status_code == 403
+    issued = dashboard.post(path, headers=headers)
+    assert issued.status_code == 200, issued.text
+    assert issued.headers["cache-control"] == "no-store"
+    code = issued.json()["code"]
+    assert code not in dashboard.get("/api/manage/hub/machines").text
+    result = client.post(API+"/enroll", json={"code":code,"plot":PLOT_A,"version":"3.0.5"})
+    assert result.status_code == 200, result.text
+    token = {"Authorization": "Bearer " + result.json()["token"]}
+    assert client.post(API+"/heartbeat", headers=token, json={"version":"3.0.5"}).status_code == 200
+    assert dashboard.post(path, headers=headers).status_code == 409

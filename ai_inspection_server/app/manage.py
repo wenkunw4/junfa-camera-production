@@ -158,6 +158,10 @@ def main(argv=None) -> int:
                   file=sys.stderr)
         elif args.cmd == "auto-enroll":
             from . import auto_enroll
+            from .config_source import database_owned
+            if database_owned("releases"):
+                print("客户端版本由管理后台维护，已停止向飞书写入接入码。")
+                return
             rows = auto_enroll.scan(conn, runtime.build(cfg), dry_run=args.dry_run)
             for d in rows:
                 if args.dry_run or d["action"] == "enroll":

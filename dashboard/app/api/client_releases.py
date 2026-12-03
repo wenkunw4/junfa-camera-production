@@ -66,7 +66,7 @@ def clients(request: Request):
         elif release["sent_at"]:
             status = "配置已下发"
         else:
-            status = "待客户端领取"
+            status = "待客户端领取" if row["last_heartbeat_at"] else "待接入中台"
         row.update({key: release[key] for key in ("dispatch_id", "target_version", "published_at", "sent_at",
                                                    "reported_at", "result", "error_log")})
         row["status"] = status

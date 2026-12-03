@@ -10,6 +10,7 @@ import threading
 from typing import Dict, Optional, Tuple
 
 from . import cells, clock, db
+from .config_source import database_owned
 from .runtime import Ctx
 
 RECORD_TYPE_SCREENSHOT = "截图"
@@ -79,7 +80,7 @@ def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
     push_group = cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else []
     if model and ("推送群" in model["fields"] or push_group):
         model["fields"]["推送群"] = push_group
-    release = _config_row(conn, ctx, "releases", plot, sub)
+    release = None if database_owned("releases") else _config_row(conn, ctx, "releases", plot, sub)
     since = clock.now() - dt.timedelta(days=ctx.cfg.api.closed_event_days)
     closed = [{"event_id": r["event_id"], "reason": r["close_reason"], "closed_at": clock.to_ms(r["closed_at"])}
               for r in db.query(conn, "SELECT event_id, close_reason, closed_at FROM ai_inspection_event "

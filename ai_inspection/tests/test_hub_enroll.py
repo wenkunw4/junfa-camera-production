@@ -58,7 +58,7 @@ def site(tmp_path, monkeypatch):
     (install / "deploy").mkdir()
     (install / "deploy" / "set_env.py").write_bytes((TEMPLATE.parent / "set_env.py").read_bytes())
     text = (TEMPLATE.read_text(encoding="utf-8").replace("REPLACE_WITH_YOUR_PLOT", "观云海")
-            .replace("/opt/ai_inspection", str(install)))
+            .replace("/opt/ai_inspection", install.as_posix()))
     text = text.replace("\n", "\r\n")                     # 现场的 config.yaml 是 Windows 换行
     (install / "config.yaml").write_bytes(text.encode("utf-8"))
     (install / ".env").write_bytes(ENV_BYTES)
@@ -76,6 +76,22 @@ def _enroller(site, hub, events=None, reports=None):
     return Enroller(install_dir=site.dir, config_path=site.config, plot="观云海", sub_plot="", version="3.0.1",
                     events=events or Events(), report=lambda r, e: reports.append((r, e)),
                     client_factory=lambda base, token: hub, settle_sec=0)
+
+
+def test_manual_enrollment_switches_without_feishu_release_table(site, monkeypatch):
+    from functools import partial
+    from deploy import enroll_terminal
+    from src import hub_enroll
+
+    hub = EnrollHub()
+    (site.dir / "VERSION").write_text("3.0.5", encoding="utf-8")
+    monkeypatch.setattr(enroll_terminal, "os", SimpleNamespace(name="nt", environ={LAUNCHER_ENV: "set_env"}))
+    monkeypatch.setattr(enroll_terminal, "service_directory", lambda _: site.dir)
+    monkeypatch.setattr(enroll_terminal.getpass, "getpass", lambda _: "ABCD-2345-EFGH")
+    monkeypatch.setattr(hub_enroll, "Enroller", partial(Enroller, client_factory=lambda base, token: hub, settle_sec=0))
+    assert enroll_terminal.main([]) == 0
+    assert hub.enrolls == [("ABCD2345EFGH", "观云海", "", "3.0.5")]
+    assert "hub:" in site.config.read_text(encoding="utf-8")
 
 
 def test_switch_writes_encrypted_token_and_hub_section(site, monkeypatch):

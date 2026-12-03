@@ -28,6 +28,14 @@
       <div class="point-actions"><button class="primary">保存配置</button></div>
     </form>
   </dialog>
+  <dialog class="detail-dialog" id="enroll-dialog" aria-labelledby="enroll-title">
+    <header><h2 id="enroll-title">终端接入码</h2><button type="button" class="close-button" id="enroll-close" aria-label="关闭">×</button></header>
+    <div class="detail-body">
+      <p id="enroll-machine"></p>
+      <p>请在现场终端的接入工具中输入接入码。新码有效期 24 小时，仅此一次显示。</p>
+      <label>接入码 <input id="enroll-code" readonly spellcheck="false" autocomplete="off"></label>
+    </div>
+  </dialog>
 </main>
 </body>
 </html>

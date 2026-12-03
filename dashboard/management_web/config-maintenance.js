@@ -129,14 +129,14 @@ configForm.onsubmit=async e=>{
   }catch(error){($("editor").open?$("error"):$("message")).textContent=error.message;}
   finally{saving=false;$("save").disabled=false;}
 };
-refresh().catch(error=>{$("message").textContent=error.message;});
+if (kind!=="releases") refresh().catch(error=>{$("message").textContent=error.message;});
 
 if (kind==="releases") {
   $("latest-client-package").hidden=false;
   $("client-releases").hidden=false;
-  $("legacy-release-title").hidden=false;
-  $("hint").textContent="客户端接入中台后自动登记，当前版本和更新结果以客户端上报为准。已安排的更新由客户端轮询领取。";
-  $("add").textContent="新增地块配置";
+  $("generic-config").hidden=true;
+  $("add").hidden=true;
+  $("hint").textContent="升级任务由客户端从中台领取，当前版本和更新结果以客户端上报为准。未接入的终端可在「中台维护 → 终端接入状态」处理。";
   const selected = new Set();
   const selectAll = $("client-select-all");
   const bulk = $("client-publish-selected");

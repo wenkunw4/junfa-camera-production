@@ -180,7 +180,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     feishu_holder: dict = {}
 
     def _import(plot: str, sub_plot: str, conn, extra_ids: list) -> dict:
-        if database_owned("releases"):
+        if database_owned("sites"):
             return {"imported": 0}
         from .import_tracking import run_for_site
         ictx = ctx
@@ -226,10 +226,12 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             # 离线（休眠、断网）刚恢复：定时任务要过一会儿才打点，从现在重新计时，不算停滞
             # 只记「这组值什么时候变的」（中台时间），不拿现场时钟和中台时钟比：现场电脑常有几分钟到几小时的偏差
             values.update({"tick_sig": sig, "tick_changed_at": now, "stall_alerted": 0})
-        if body.upgrade and body.upgrade.get("result") and not client_releases.note_result(conn, m, body.upgrade):
-            values.update({"upgrade_record_id": str(body.upgrade.get("record_id") or "")[:64],
-                           "upgrade_result": str(body.upgrade["result"])[:500],
-                           "upgrade_err": str(body.upgrade.get("err_log") or "")[:500], "upgrade_pending": 1})
+        if body.upgrade and body.upgrade.get("result"):
+            managed = client_releases.note_result(conn, m, body.upgrade)
+            if not managed and not database_owned("releases"):
+                values.update({"upgrade_record_id": str(body.upgrade.get("record_id") or "")[:64],
+                               "upgrade_result": str(body.upgrade["result"])[:500],
+                               "upgrade_err": str(body.upgrade.get("err_log") or "")[:500], "upgrade_pending": 1})
         db.update(conn, "ai_inspection_machine", values, "id=%s", (m["id"],))
         current, package = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
         current, _, _ = client_releases.for_machine(conn, ctx, m, current, package)

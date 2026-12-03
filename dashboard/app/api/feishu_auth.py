@@ -158,7 +158,7 @@ def feishu_callback(request: Request, code: str = Query(None),
 
     if maintenance:
         ids = camera_departments(request, open_id, roles_only=True)
-        with db.session(cfg.db) as conn:
+        with db.session(cfg.db, autocommit=True) as conn:
             role = camera_role(conn, ids)
         token = _sign({"uid": u["id"], "aud": "camera-points",
                        "exp": int(dt.datetime.now().timestamp() + cfg.api.session_hours * 3600)},

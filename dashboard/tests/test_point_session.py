@@ -18,7 +18,13 @@ def test_point_session_cannot_be_used_for_admin_or_dashboard(monkeypatch):
     monkeypatch.setattr(auth.db, "one", lambda *a, **k: {
         "id":1, "username":"staff", "open_id":"ou-test", "role":"admin",
     })
-    monkeypatch.setattr(auth, "camera_departments", lambda request, open_id: ["od-test"])
+    checks = []
+
+    def departments(request, open_id, *, roles_only):
+        checks.append((request.url.path, roles_only))
+        return ["od-test"]
+
+    monkeypatch.setattr(auth, "camera_departments", departments)
     monkeypatch.setattr(auth, "camera_role", lambda conn, ids: "viewer")
     app = FastAPI()
     app.state.cfg = SimpleNamespace(api=SimpleNamespace(secret_key="test-key"), db=None)
@@ -41,5 +47,6 @@ def test_point_session_cannot_be_used_for_admin_or_dashboard(monkeypatch):
     assert client.get(auth.POINT_API).json() == {"role":"viewer", "open_id":"ou-test"}
     assert client.get("/api/me").json() == {"role":"viewer"}
     assert client.get("/api/manage/test").status_code == 403
+    assert checks == [(auth.POINT_API, False), ("/api/me", True), ("/api/manage/test", True)]
     client.cookies.clear()
     assert client.get("/api/manage/test", headers={"Authorization":"Bearer "+token}).status_code == 401
