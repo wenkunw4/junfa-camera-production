@@ -30,16 +30,13 @@ log = logging.getLogger('management.local')
 
 @contextlib.contextmanager
 def readonly_connection(cfg):
-    conn = db.connect(cfg, autocommit=False)
-    try:
+    with db.session(cfg, autocommit=True) as conn:
         with conn.cursor() as cur:
             cur.execute('START TRANSACTION READ ONLY')
-        yield conn
-    finally:
         try:
-            conn.rollback()
+            yield conn
         finally:
-            conn.close()
+            conn.rollback()
 
 
 def create_app(cfg, data_key, *, point_live_test=False):

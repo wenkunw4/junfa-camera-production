@@ -54,10 +54,36 @@ def test_static_entry_keeps_existing_dashboard():
     client = TestClient(app)  # 不进入 lifespan，不读取生产配置。
     page = client.get('/manage/')
     assert page.status_code == 200 and '设备管理中心' in page.text
+    assert '<main id="startup" class="startup">' in page.text
+    assert '正在验证登录状态…' in page.text
     assert page.headers['cache-control'] == 'no-store'
     assert client.get('/manage/admin.js').status_code == 200
     root = client.get('/')
     assert root.status_code == 200 and 'id="health-donut"' not in root.text
+
+
+def test_admin_login_returns_identity_and_establishes_session(monkeypatch):
+    from app.api import auth
+    from app.api.management_session import install_management_session
+
+    app = FastAPI()
+    app.state.cfg = SimpleNamespace(db=None, api=SimpleNamespace(secret_key="test-session-key"))
+    install_management_session(app)
+    account = dict(id=1, username="admin", role="admin", display_name="管理员",
+                   is_active=True, password_hash=auth.hash_password("test-password"))
+    lookup = Mock(return_value=account)
+    monkeypatch.setattr(auth, "management_account", lookup)
+    client = TestClient(app)
+    assert client.get("/api/manage/me").status_code == 401
+    login = client.post("/api/manage/login", json={"username": "admin", "password": "test-password"})
+    assert login.status_code == 200
+    lookup.assert_called_once_with(None, "username", "admin")
+    identity = client.get("/api/manage/me").json()
+    assert login.json() == {"ok": True, **identity}
+    assert identity["can_manage"] and identity["can_change_password"]
+    assert "password_hash" not in login.json()
+    account["is_active"] = False
+    assert client.get("/api/manage/me").status_code == 401
 
 
 def test_functional_department_can_read_details_but_cannot_manage(management):

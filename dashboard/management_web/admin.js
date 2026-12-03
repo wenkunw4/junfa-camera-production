@@ -21,6 +21,18 @@ if (typeof document !== 'undefined') (() => {
     if (!response.ok) { const error=new Error(typeof result.detail==='string'?result.detail:'请求失败，请稍后重试'); error.status=response.status; throw error; }
     return result;
   }
+  async function sessionApi(url, options={}) {
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),15000);
+    try {
+      return await api(url,{...options,signal:controller.signal});
+    } catch(err) {
+      if(controller.signal.aborted) throw new Error('连接管理后台超时，请重试。');
+      throw err;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
   function params(size=25,p=page) {
     const q=new URLSearchParams({page:p,size,incomplete:view==='quality',include_stats:false});
     for(const [id,key] of [['search','q'],['plot','plot'],['brand','brand'],['scene','scene'],['status-filter','status']]) if($(id).value) q.set(key,$(id).value);
@@ -288,19 +300,35 @@ if (typeof document !== 'undefined') (() => {
   }
   $('auth-switch').onclick=()=>selectAdminLogin($('admin-sign-in').hidden);
   if(new URLSearchParams(location.search).get('login')==='admin') selectAdminLogin(true);
-  function showAuth(error='') { statsKey=null; statsPromise=null; closeModule(); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); $('plot-status-dialog').close(); $('unlaunched-dialog').close(); data=null; $('shell').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
-  async function start() {
-    try { const u=await api('/api/manage/me'); if(!u.can_manage && !u.can_overview) return showAuth();
-      overviewOnly=!!u.can_overview;
-      $('system-menu').hidden=!u.can_manage;
-      $('maintenance-menu').hidden=!u.can_manage;
-      $('hub-menu').hidden=!u.can_manage;
-      $('shell').classList.toggle('overview-only',overviewOnly);
-      $('inventory-panel').hidden=overviewOnly;
-      if(overviewOnly) { $('inventory-panel').hidden=false; }
-       $('change-password').hidden=!u.can_change_password; $('username').textContent=u.display_name || u.username; $('auth').hidden=true; $('shell').hidden=false; switchView('overview'); }
-    catch(err) { showAuth(err.status===401?'':err.message); }
+  function showAuth(error='') { statsKey=null; statsPromise=null; closeModule(); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); $('plot-status-dialog').close(); $('unlaunched-dialog').close(); data=null; $('shell').hidden=true; $('startup').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
+  function showWorkspace(user) {
+    if(!user.can_manage && !user.can_overview) return showAuth();
+    overviewOnly=!!user.can_overview;
+    $('system-menu').hidden=!user.can_manage;
+    $('maintenance-menu').hidden=!user.can_manage;
+    $('hub-menu').hidden=!user.can_manage;
+    $('shell').classList.toggle('overview-only',overviewOnly);
+    $('change-password').hidden=!user.can_change_password;
+    $('username').textContent=user.display_name || user.username;
+    $('auth').hidden=true;
+    $('startup').hidden=true;
+    $('shell').hidden=false;
+    switchView('overview');
   }
+  async function start() {
+    $('startup-status').textContent='正在验证登录状态…';
+    $('startup-retry').hidden=true;
+    $('startup').hidden=false;
+    $('auth').hidden=true;
+    try {
+      showWorkspace(await sessionApi('/api/manage/me'));
+    } catch(err) {
+      if(err.status===401 || err.status===403) return showAuth(err.status===403?err.message:'');
+      $('startup-status').textContent=err.message;
+      $('startup-retry').hidden=false;
+    }
+  }
+  $('startup-retry').onclick=start;
   document.addEventListener('click',ev=>{
     const b=ev.target.closest('button'); if(!b) return;
     if(b.dataset.module) showModule(b);
@@ -406,7 +434,26 @@ if (typeof document !== 'undefined') (() => {
     }
   };
   $('logout').onclick=async()=>{try {await api('/api/manage/logout',{method:'POST'});showAuth();}catch(err){toast(err.message);}};
-  $('login-form').onsubmit=async ev=>{ev.preventDefault(); const form=ev.currentTarget; const button=form.querySelector('button'); button.disabled=true; try {await api('/api/manage/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(Object.fromEntries(new FormData(form)))});form.reset();await start();}catch(err){$('login-error').textContent=err.message;}finally{button.disabled=false;}};
+  $('login-form').onsubmit=async ev=>{
+    ev.preventDefault();
+    const form=ev.currentTarget;
+    const button=form.querySelector('button');
+    button.disabled=true;
+    $('login-label').textContent='正在登录…';
+    $('login-error').textContent='';
+    try {
+      const user=await sessionApi('/api/manage/login',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(Object.fromEntries(new FormData(form)))});
+      form.reset();
+      if(user.can_manage) showWorkspace(user);
+      else await start();
+    } catch(err) {
+      $('login-error').textContent=err.message;
+    } finally {
+      button.disabled=false;
+      $('login-label').textContent='登录';
+    }
+  };
   $('export').onclick=async()=>{
     const query=params(100,1), current=sequence; $('export').disabled=true;
     try {

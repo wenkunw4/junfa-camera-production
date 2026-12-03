@@ -2,9 +2,19 @@
 import time
 
 from fastapi import Depends, HTTPException, Request, Response
+from starlette.concurrency import run_in_threadpool
 
 from .. import db
 from . import auth
+
+
+def authenticate(cfg, username, password):
+    account = auth.management_account(cfg.db, 'username', username)
+    if not account or not account['is_active'] or not auth.verify_password(password, account['password_hash']):
+        raise HTTPException(401, '用户名或密码错误')
+    if account['role'] != 'admin':
+        raise HTTPException(403, '需要管理员权限')
+    return account
 
 
 def install_management_session(app, *, local=False):
@@ -12,17 +22,16 @@ def install_management_session(app, *, local=False):
         if request.headers.get('Sec-Fetch-Site') == 'cross-site':
             raise HTTPException(403, '请从管理后台登录')
         body = await request.json()
-        account = auth.management_account(request.app.state.cfg.db, 'username', (body.get('username') or '').strip())
-        if not account or not account['is_active'] or not auth.verify_password(body.get('password') or '', account['password_hash']):
-            raise HTTPException(401, '用户名或密码错误')
-        if account['role'] != 'admin':
-            raise HTTPException(403, '需要管理员权限')
+        account = await run_in_threadpool(authenticate, request.app.state.cfg,
+                                          (body.get('username') or '').strip(), body.get('password') or '')
         token = auth._sign(dict(uid=account['id'], aud='camera-management', exp=int(time.time())+3600,
                                 credential_version=auth.credential_version(account)), request.app.state.cfg.api.secret_key)
         response.delete_cookie(auth.POINT_COOKIE,path='/')
         response.set_cookie(auth.MANAGEMENT_COOKIE, token,
                             httponly=True,samesite='strict',max_age=3600,path='/')
-        return {'ok':True}  # no last_login write
+        user = auth.CurrentUser(account['id'], account['username'], account['role'], True, [],
+                                display_name=account['display_name'])
+        return {'ok':True, **me(user)}  # no last_login write
 
     def me(user=Depends(auth.load_user)):
         return dict(username=user.username,display_name=user.display_name,role=user.role, can_manage=user.is_admin, can_overview=user.role=="overview",

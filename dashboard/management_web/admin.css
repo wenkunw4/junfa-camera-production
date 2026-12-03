@@ -219,3 +219,8 @@
 .plot-status-dialog { width: min(560px, calc(100vw - 28px)); }
 .plot-status-dialog table { min-width: 0; }
 .plot-status-dialog :is(th, td):last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.startup{display:grid;min-height:100vh;place-items:center;padding:24px}
+.startup-card{width:min(100%,400px);padding:30px;border:1px solid var(--line);border-radius:14px;background:white}
+.startup-card h1{margin:16px 0 8px;font-size:20px}
+.startup-card p,.startup-card noscript{margin:0;color:var(--muted);line-height:1.6}
+.startup-card .secondary{margin-top:16px}

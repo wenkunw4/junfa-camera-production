@@ -1,7 +1,8 @@
 import contextlib
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api import management_local as local
@@ -14,11 +15,23 @@ def test_connection_always_rolls_back(monkeypatch):
     cursor=Mock()
     conn.cursor.return_value.__enter__=Mock(return_value=cursor)
     conn.cursor.return_value.__exit__=Mock(return_value=False)
-    monkeypatch.setattr(local.db,'connect',Mock(return_value=conn))
-    with local.readonly_connection(Config().db):
-        pass
-    cursor.execute.assert_called_once_with('START TRANSACTION READ ONLY')
+    connect = Mock(return_value=conn)
+    monkeypatch.setattr(local.db, 'connect', connect)
+    monkeypatch.setattr(local.db, 'POOL', local.db._Pool())
+    cfg = Config().db
+    with local.readonly_connection(cfg) as first:
+        assert first is conn
     conn.rollback.assert_called_once()
+    conn.close.assert_not_called()
+
+    with pytest.raises(RuntimeError, match='query failed'):
+        with local.readonly_connection(cfg) as reused:
+            assert reused is first
+            raise RuntimeError('query failed')
+
+    connect.assert_called_once_with(cfg, autocommit=True)
+    assert cursor.execute.call_args_list == [call('START TRANSACTION READ ONLY')] * 2
+    assert conn.rollback.call_count == 2
     conn.close.assert_called_once()
     conn.commit.assert_not_called()
 
