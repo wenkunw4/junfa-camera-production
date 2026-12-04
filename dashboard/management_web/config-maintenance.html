@@ -5,6 +5,8 @@
   <button type="button" class="secondary" id="client-package-edit" disabled>配置升级包</button>
  </div>
 </section>
+<section id="progress" class="panel" hidden><div class="panel-title point-directory-title"><h2>客户端更新进度</h2><label>目标版本 <select id="progress-version"></select></label></div><div class="release-cards"><button type="button" data-group="已完成">已完成<strong>—</strong></button><button type="button" data-group="进行中">进行中<strong>—</strong></button><button type="button" data-group="升级失败">升级失败<strong>—</strong></button></div><p class="client-release-status" id="progress-time"></p></section>
+<dialog id="progress-dialog" class="detail-dialog release-details" aria-labelledby="progress-heading"><header><h2 id="progress-heading"></h2><button class="close-button" id="progress-close" aria-label="关闭明细">×</button></header><div class="table-scroll"><table><thead><tr><th>客户端</th><th>标准地块 / 子地块</th><th>当前版本</th><th>状态</th><th>结果 / 错误</th><th>回执时间</th></tr></thead><tbody id="progress-rows"></tbody></table></div></dialog>
 <section id="client-releases" class="panel" hidden>
  <div class="panel-title point-directory-title"><h2>中台客户端</h2><div class="point-directory-actions">
   <button type="button" id="client-refresh" class="secondary">刷新客户端</button>

@@ -153,6 +153,56 @@ if (kind==="releases") {
   let latestPackage = null, savingPackage = false;
   const when = value => value ? value.replace("T"," ").slice(0,19) : "—";
 
+  const versions=$("progress-version"), details=$("progress-dialog");
+  const cards=document.querySelectorAll("#progress [data-group]");
+  let group="", requestId=0;
+  function groupOf(row) {
+    if (["版本已确认","已超过目标版本"].includes(row.status)) return "已完成";
+    if (row.status==="升级失败") return "升级失败";
+    if (["待客户端领取","配置已下发","待接入中台","已回报，待确认版本"].includes(row.status)) return "进行中";
+    return "";
+  }
+  function drawProgress() {
+    const scoped=clients.filter(row=>row.target_version===versions.value);
+    for (const card of cards) {
+      card.querySelector("strong").textContent=scoped.filter(row=>groupOf(row)===card.dataset.group).length;
+      card.disabled=!ready || !versions.value;
+    }
+    if (!details.open) return;
+    const subset=scoped.filter(row=>groupOf(row)===group);
+    $("progress-heading").textContent=versions.value+" · "+group+"（"+subset.length+" 台）";
+    const body=$("progress-rows");
+    body.replaceChildren();
+    for (const row of subset) {
+      const tr=body.insertRow();
+      for (const value of [row.machine_id,[row.plot,row.sub_plot].filter(Boolean).join(" / "),row.cur_version,row.status,
+                           [row.result,row.error_log].filter(Boolean).join("\n"),when(row.reported_at)])
+        tr.insertCell().textContent=value || "—";
+    }
+    if (!subset.length) {
+      const cell=body.insertRow().insertCell();
+      cell.colSpan=6;
+      cell.textContent="暂无该状态的客户端";
+    }
+  }
+  function refreshProgress() {
+    const published=clients.filter(r=>r.target_version).sort((a,b)=>String(b.published_at).localeCompare(String(a.published_at)));
+    const options=[...new Set(published.map(r=>r.target_version))];
+    const previous=versions.value;
+    versions.replaceChildren(...options.map(v=>new Option(v,v)));
+    if (options.includes(previous)) versions.value=previous;
+    $("progress").hidden=false;
+    $("progress-time").textContent=options.length ? "按终端当前任务统计 · 每 30 秒刷新 · 最近刷新 "+new Date().toLocaleTimeString() : "暂无已发布任务";
+    drawProgress();
+  }
+  versions.onchange=drawProgress;
+  for (const card of cards) card.onclick=()=>{
+    group=card.dataset.group;
+    details.showModal();
+    drawProgress();
+  };
+  $("progress-close").onclick=()=>details.close();
+
   function showPackage(value) {
     latestPackage=value;
     packageSummary.textContent=value
@@ -260,19 +310,22 @@ if (kind==="releases") {
     bulk.disabled=!ready || !selected.size;
     bulk.textContent=selected.size ? "批量发布（"+selected.size+"）" : "批量发布";
   }
-  async function refreshClients(text="") {
+  async function refreshClients(text="", background=false) {
+    const id=++requestId;
     $("client-refresh").disabled=true;
     try {
       const data=await api("/clients");
+      if (id!==requestId) return;
       clients=data.clients;
       ready=data.ready;
-      selected.clear();
+      if (!background) selected.clear();
+      refreshProgress();
       renderClients();
       status.textContent=text || (ready ? "共 "+clients.length+" 台已登记客户端" : "客户端定向发布等待数据库迁移。");
     } catch (error) {
       status.textContent=error.message;
     } finally {
-      $("client-refresh").disabled=false;
+      if (id===requestId) $("client-refresh").disabled=false;
     }
   }
   async function openPublish(ids) {
@@ -325,6 +378,10 @@ if (kind==="releases") {
       $("client-release-save").disabled=false;
     }
   };
+  setInterval(()=>{
+    if (!document.hidden && !$("client-refresh").disabled && !releaseDialog.open && !packageDialog.open)
+      refreshClients("",true);
+  },30000);
   refreshClients();
   refreshPackage();
 }

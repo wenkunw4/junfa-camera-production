@@ -52,3 +52,13 @@
 .point-import-codes ul { max-height: 160px; overflow: auto; padding-inline-start: 20px; }
 #point-import-status[data-error="true"] { color: #a23734; }
 #point-import-template[aria-disabled="true"] { opacity: .55; cursor: default; }
+
+.release-cards {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 20px}
+.release-cards button {background:white;border:1px solid var(--line);border-radius:10px;text-align:left;padding:14px;color:var(--ink);cursor:pointer}
+.release-cards button:hover {border-color:var(--green)}
+.release-cards strong {display:block;font-size:1.6rem;margin-top:6px;font-variant-numeric:tabular-nums}
+.release-cards [data-group="已完成"] strong {color:var(--green)}
+.release-cards [data-group="升级失败"] strong {color:var(--red)}
+dialog.release-details {width:min(1000px,94vw);max-width:94vw}
+.release-details .table-scroll {max-height:65vh;overflow:auto}
+.release-details td {white-space:pre-line;overflow-wrap:anywhere}
