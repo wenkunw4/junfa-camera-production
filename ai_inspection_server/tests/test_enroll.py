@@ -21,6 +21,7 @@ def _tracking(fs):
 def test_code_is_exchanged_once_and_imports_first(client, conn, synced, now):
     _tracking(synced)
     code = enroll.create(conn, "gyh-01", PLOT_A)
+    assert client.post(URL + "/site", json={"code": code}).json() == {"plot": PLOT_A, "sub_plot": ""}
     r = client.post(URL, json={"code": code.lower().replace("-", " "), "plot": PLOT_A, "version": "3.0.1"})
     assert r.status_code == 200, r.text
     body = r.json()

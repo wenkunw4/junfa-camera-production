@@ -97,6 +97,7 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
             ev = _create(conn, machine, site, body, event_id, seq, at, now)
             if ev is None:      # 同一个事件的两个请求同时到，另一个先建好了：让现场重发，重发会按重复处理
                 raise Rejected(503, "retry", "请稍后重试")
+            _record(conn, machine, body, event_id, seq, at, now)
             _dispatch(conn, ctx, site, ev, "create", seq)
             return public(ev)
         if seq <= ev["last_seq"]:
@@ -106,7 +107,8 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
             values = {"last_seq": seq, "updated_at": now}
             if action == "close" and ev["recovered_at"] is None:
                 values["recovered_at"] = at
-            db.update(conn, "ai_inspection_event", values, "event_id=%s", (event_id,))
+            if db.update(conn, "ai_inspection_event", values, "event_id=%s AND last_seq<%s", (event_id, seq)):
+                _record(conn, machine, body, event_id, seq, at, now)
             return public(get(conn, event_id))
         values = {"last_seq": seq, "updated_at": now}
         if action in ("create", "bump"):
@@ -128,10 +130,18 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
         if not db.update(conn, "ai_inspection_event", values, "event_id=%s AND last_seq<%s", (event_id, seq)):
             return public(get(conn, event_id), duplicate=True)
         ev = get(conn, event_id)
+        _record(conn, machine, body, event_id, seq, at, now)
         if action == "close":
             store.set_expiry(conn, ev)
         _dispatch(conn, ctx, site, ev, action, seq)
         return public(ev)
+
+
+def _record(conn, machine, body, event_id, seq, at, now):
+    db.insert(conn, "ai_inspection_event_record", {
+        "event_id": event_id, "seq": seq, "action": body["action"], "machine_id": machine["machine_id"],
+        "observed_at": at, "received_at": now, "ai_reason": body["ai_reason"],
+    }, ignore=True)
 
 
 CATEGORIES = ("保洁", "绿化", "秩序")
@@ -203,7 +213,8 @@ def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int
 def _dispatch(conn, ctx: Ctx, site: dict, ev: dict, action: str, seq: int) -> None:
     """按事件所在渠道排后续动作。渠道在建事件时定下，中途切渠道不影响已有事件。"""
     from .channels import tianwen
-    if ev["channel"] == "feishu" or (ev["channel"] == "tianwen" and site["mirror_feishu"]):
+    from .config_source import event_mirror_enabled
+    if event_mirror_enabled(site) and (ev["channel"] == "feishu" or (ev["channel"] == "tianwen" and site["mirror_feishu"])):
         outbox.enqueue(conn, "fs_sync", f"fs_sync:{ev['event_id']}:{seq}", {"seq": seq},
                        event_id=ev["event_id"])
     if ev["channel"] == "tianwen":

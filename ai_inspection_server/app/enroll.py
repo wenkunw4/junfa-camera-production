@@ -56,12 +56,12 @@ def create(conn, machine_id: str, plot: str, sub_plot: str = "", hours: int = 24
                 machine_id, m["plot"], m["sub_plot"]))
         if not m["is_enabled"] or m["revoked_at"] is not None:
             raise ValueError("机器 %s 已吊销，确定要重新启用就加 --force" % machine_id)
-    site = db.one(conn, "SELECT biz_app_token, biz_table_id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
+    site = db.one(conn, "SELECT biz_app_token, biz_table_id, hub_records_only FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
                   (plot, sub_plot))
     from .config_source import database_owned
     if site is None:
         raise ValueError("请先登记该地块与子地块")
-    if not database_owned("sites") and (not site["biz_app_token"] or not site["biz_table_id"]):
+    if not site["hub_records_only"] and not database_owned("sites") and (not site["biz_app_token"] or not site["biz_table_id"]):
         raise ValueError("这个地块还没有同步到业务表 token / id，先 sync-once，再检查模型配置表")
     now = clock.now()
     db.update(conn, "ai_inspection_enroll", {"expire_at": now},
@@ -95,6 +95,18 @@ def _reusable(conn, row: dict, now: dt.datetime) -> bool:
     return m is not None and (m["last_heartbeat_at"] is None or m["last_heartbeat_at"] < row["used_at"])
 
 
+def available_code(conn, code: str) -> dict:
+    now = clock.now()
+    row = _find(conn, code)
+    if row is None:
+        raise EnrollError(404, "bad_code", "接入码无效")
+    if row["expire_at"] <= now and row["used_at"] is None:
+        raise EnrollError(410, "expired", "接入码已过期，请运维重新生成")
+    if not _reusable(conn, row, now):
+        raise EnrollError(409, "used", "接入码已经用过，请运维重新生成")
+    return row
+
+
 def exchange(conn, code: str, plot: str, sub_plot: str, version: str,
              run_import: Callable[[str, str], dict], register: Callable[..., str]) -> dict:
     """换令牌。run_import(plot, sub_plot) 导入飞书跟踪中的记录；register 登记机器并返回令牌。
@@ -102,15 +114,9 @@ def exchange(conn, code: str, plot: str, sub_plot: str, version: str,
     同一个码重用（上一次现场没切过来）时会再导入一次：已导入的事件按飞书里的新次数和新图更新。
     """
     now = clock.now()
-    row = _find(conn, code)
-    if row is None:
-        raise EnrollError(404, "bad_code", "接入码无效")
+    row = available_code(conn, code)
     if row["plot"] != (plot or "").strip() or row["sub_plot"] != (sub_plot or "").strip():
         raise EnrollError(403, "wrong_site", "接入码不是发给这个地块的")
-    if row["expire_at"] <= now and row["used_at"] is None:
-        raise EnrollError(410, "expired", "接入码已过期，请运维重新生成")
-    if not _reusable(conn, row, now):
-        raise EnrollError(409, "used", "接入码已经用过，请运维重新生成")
     # 抢占：同一个码同时来两次时只让一个去导入
     stale = now - dt.timedelta(minutes=_CLAIM_MINUTES)
     if not db.update(conn, "ai_inspection_enroll", {"claimed_at": now},

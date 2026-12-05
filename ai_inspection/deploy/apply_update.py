@@ -12,7 +12,7 @@
 
 关键顺序（不能改）：
     铺新目录 → 拷配置 → check_config 静态闸门 → --self-check 动态闸门
-    → 停老服务 → 注册并启动新服务 → 验证 RUNNING + 持续调度心跳 → 移除老服务
+    → 注册手动启动的新服务 → 停老服务 → 启动新服务 → 验证 RUNNING + 持续调度心跳 → 移除老服务
 
 其中两道闸门都在**停老服务之前**跑完：这样绝大多数失败情形下，
 老服务根本没被碰过，连回滚都不需要。
@@ -705,6 +705,7 @@ def main() -> int:
         write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir, retry=retry)
         return 1
 
+    old_stop_attempted = False
     new_install_attempted = False
     new_start_attempted = False
 
@@ -718,7 +719,7 @@ def main() -> int:
 
     def disable_new_autostart() -> bool:
         """不管新服务最后停没停下来，都不能让它下次开机和旧服务一起起来重复巡检。"""
-        return best_effort([nssm, "set", new_svc, "Start", "SERVICE_DISABLED"], timeout=60)
+        return best_effort(["sc.exe", "config", new_svc, "start=", "disabled"], timeout=60)
 
     def wait_during_rollback(service: str, state: str, timeout: int) -> bool:
         try:
@@ -752,7 +753,7 @@ def main() -> int:
                 # 先关自启动再 remove：remove 失败时也不能留下一个开机会自己起来的服务
                 disabled = disable_new_autostart()
                 try:
-                    checked_run([nssm, "remove", new_svc, "confirm"], timeout=60)
+                    checked_run(["sc.exe", "delete", new_svc], timeout=60)
                 except Exception as e:
                     hint = ("已禁用自启动，不会开机拉起" if disabled
                             else "自启动也没关掉，开机会和旧服务一起起来，重启前务必手工处理")
@@ -780,7 +781,7 @@ def main() -> int:
         count = record_failure(old_dir, new_dir, version=version, reason=reason, sha256=sha256)
         write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir,
                      retry=retry_note(count, manual=manual))
-        if stopped and old_svc:
+        if stopped and old_svc and old_stop_attempted:
             try:
                 err = start_and_wait(nssm, old_svc, NEW_START_TIMEOUT_SEC)
                 if err and sc_state(old_svc) == "STOPPED":
@@ -799,9 +800,32 @@ def main() -> int:
                              retry=retry_note(count, manual=True))
         return 1
 
-    # 从第一次停服尝试起，到健康检查通过为止，统一捕获异常回滚。
+    # 注册和配置新服务时保留旧服务，切换失败时恢复旧版。
     try:
+        import winreg
+        wrapper = new_dir / "deploy" / "nssm.exe"
+        if not wrapper.is_file():
+            raise RuntimeError("新版目录缺少服务管理器")
+        log("旧服务仍在运行，开始注册手动启动的新服务")
+        checked_run(["sc.exe", "create", new_svc, "binPath=", str(wrapper),
+                     "start=", "demand"], timeout=60)
+        new_install_attempted = True
+        key_path = rf"SYSTEM\CurrentControlSet\Services\{new_svc}\Parameters"
+        with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_WRITE) as key:
+            winreg.SetValueEx(key, "Application", 0, winreg.REG_EXPAND_SZ, str(python_exe))
+            arguments = subprocess.list2cmdline([str(entry), "--as-service", *config_args])
+            winreg.SetValueEx(key, "AppParameters", 0, winreg.REG_EXPAND_SZ, arguments)
+        for setting in (
+            ["AppDirectory", new_dir],
+            ["AppStdout", new_dir / "logs" / "service.out.log"],
+            ["AppStderr", new_dir / "logs" / "service.err.log"],
+            ["AppExit", "Default", "Restart"],
+            ["AppRestartDelay", "5000"],
+            ["DisplayName", f"摄像头智能巡检 v{version}"],
+        ):
+            checked_run([nssm, "set", new_svc, *setting], timeout=60)
         if old_svc:
+            old_stop_attempted = True
             wait_parent_pid_released()
             log(f"[5/7] 停老服务 {old_svc}…")
             # 老服务本来就停着时 nssm stop 会返回非零，以最终状态为准；超时仍会抛出进回滚
@@ -811,19 +835,7 @@ def main() -> int:
             if not wait_state(old_svc, "STOPPED", STOP_TIMEOUT_SEC):
                 raise RuntimeError("老服务停不下来")
 
-        log(f"[6/7] 注册并启动新服务 {new_svc}…")
-        new_install_attempted = True
-        checked_run([nssm, "install", new_svc, python_exe, entry, "--as-service", *config_args], timeout=60)
-        for setting in (
-            ["AppDirectory", new_dir],
-            ["Start", "SERVICE_AUTO_START"],
-            ["AppStdout", new_dir / "logs" / "service.out.log"],
-            ["AppStderr", new_dir / "logs" / "service.err.log"],
-            ["AppExit", "Default", "Restart"],
-            ["AppRestartDelay", "5000"],
-            ["DisplayName", f"摄像头智能巡检 v{version}"],
-        ):
-            checked_run([nssm, "set", new_svc, *setting], timeout=60)
+        log(f"[6/7] 启动新服务 {new_svc}…")
         health_path = new_dir / "logs" / "service_health.json"
         health_path.unlink(missing_ok=True)
         not_before = time.time()
@@ -833,6 +845,7 @@ def main() -> int:
             raise RuntimeError(f"新服务起不来: {err}")
         if not wait_service_healthy(health_path, version, new_svc, not_before):
             raise RuntimeError(f"新服务 {HEALTH_WAIT_SEC}s 内未通过持续调度心跳检查")
+        checked_run(["sc.exe", "config", new_svc, "start=", "auto"], timeout=60)
     except Exception as e:
         return rollback(f"升级切换失败: {e}")
 

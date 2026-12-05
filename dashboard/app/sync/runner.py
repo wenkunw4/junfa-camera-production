@@ -12,6 +12,7 @@ import argparse
 import datetime as dt
 import json
 import logging
+import os
 import sys
 
 from .. import db
@@ -65,6 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(args.verbose)
 
     cfg = load()
+    points_only = os.getenv("AI_INSPECTION_CONFIG_SOURCE") == "feishu_points_only"
     if args.mode == "cutover":
         if not args.plot:
             log.error("cutover 需要 --plot")
@@ -74,9 +76,18 @@ def main(argv: list[str] | None = None) -> int:
             stats = mark_cutover(conn, args.plot, args.sub_plot, args.channel)
         log.info("地块 %s/%s 已切到中台（%s）：%s", args.plot, args.sub_plot or "无子地块", args.channel, stats)
         return 0
-    if args.mode == "hub":
+    if args.mode == "hub" or (points_only and args.mode in ("incr", "full", "reconcile")):
         from ..hub_records import refresh
         with db.session(cfg.db, autocommit=True) as conn:
+            if points_only:
+                db.execute(conn, """
+                    INSERT INTO dash_hub_cutover (plot, sub_plot, site_id, channel, cutover_at, created_at)
+                    SELECT s.plot, s.sub_plot, MIN(d.id), IF(s.channel='tianwen','tianwen','feishu'), NOW(), NOW()
+                      FROM ai_inspection_site s LEFT JOIN dash_site d
+                        ON d.std_site=s.plot AND COALESCE(d.sub_site,'')=s.sub_plot
+                     GROUP BY s.plot, s.sub_plot, s.channel
+                    ON DUPLICATE KEY UPDATE site_id=COALESCE(VALUES(site_id),site_id), channel=VALUES(channel)
+                """)
             stats = refresh(conn)
         log.info("中台投影：%s", stats)
         return 0 if not stats.get("error") else 1
@@ -92,7 +103,13 @@ def main(argv: list[str] | None = None) -> int:
         job_id = start_job(conn, args.mode)
         stats: dict = {}
         try:
-            if args.mode == "registry":
+            if args.mode == "registry" and points_only:
+                with db.transaction(conn):
+                    stats["detail"] = {
+                        "points": registry.sync_points(conn, fs, cfg),
+                        "admin_group": registry.sync_admin_group(conn, fs, cfg),
+                    }
+            elif args.mode == "registry":
                 with db.transaction(conn):
                     stats["detail"] = {
                         "sites": registry.sync_sites_and_sources(conn, fs, cfg),

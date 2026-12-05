@@ -76,6 +76,9 @@ class HubClient:
         parsed = json.loads(body.decode("utf-8"))
         return parsed if isinstance(parsed, dict) else {"data": parsed}
 
+    def enrollment_site(self, code: str) -> dict:
+        return self._request("POST", "/enroll/site", payload={"code": code})
+
     def enroll(self, code: str, plot: str, sub_plot: str, version: str,
                recent_records: list | None = None, timeout: float = 600) -> dict:
         """用接入码换机器令牌。中台要先导入该地块飞书里跟踪中的记录，可能要一两分钟。"""

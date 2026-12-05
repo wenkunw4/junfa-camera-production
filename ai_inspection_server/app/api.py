@@ -6,7 +6,7 @@
 """
 from __future__ import annotations
 
-from .config_source import LOCAL_POINT_PREFIX, database_owned
+from .config_source import LOCAL_POINT_PREFIX, database_owned, event_mirror_enabled
 from . import dispatch_settings, runtime_settings
 
 import datetime as dt
@@ -92,6 +92,7 @@ class SitePatch(BaseModel):
     sub_plot: str = ""
     channel: Optional[str] = None
     mirror_feishu: Optional[bool] = None
+    hub_records_only: Optional[bool] = None
     is_enabled: Optional[bool] = None
     tw_owner_id: Optional[str] = None
     tw_room_id: Optional[str] = None
@@ -121,8 +122,11 @@ def _dump(model: BaseModel, **kw) -> dict:
     return model.model_dump(**kw) if hasattr(model, "model_dump") else model.dict(**kw)
 
 
-class EnrollIn(BaseModel):
+class EnrollmentCode(BaseModel):
     code: str
+
+
+class EnrollIn(EnrollmentCode):
     plot: str
     sub_plot: str = ""
     version: str = ""
@@ -180,7 +184,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     feishu_holder: dict = {}
 
     def _import(plot: str, sub_plot: str, conn, extra_ids: list) -> dict:
-        if database_owned("sites"):
+        if database_owned("sites") or not event_mirror_enabled(configpkg.site_row(conn, plot, sub_plot)):
             return {"imported": 0}
         from .import_tracking import run_for_site
         ictx = ctx
@@ -190,6 +194,15 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                 feishu_holder["ctx"] = runtime.build(cfg, with_feishu=True)
             ictx = feishu_holder["ctx"]
         return run_for_site(conn, ictx, store, plot, sub_plot, extra_ids=extra_ids)
+
+    @site.post("/enroll/site")
+    def enrollment_site(body: EnrollmentCode, conn=Depends(get_conn)):
+        from . import enroll
+        try:
+            row = enroll.available_code(conn, body.code)
+        except enroll.EnrollError as e:
+            return JSONResponse({"code": e.code, "message": str(e)}, status_code=e.status)
+        return {"plot": row["plot"], "sub_plot": row["sub_plot"]}
 
     @site.post("/enroll")
     def enroll_machine(body: EnrollIn, conn=Depends(get_conn)):
@@ -305,7 +318,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             except images.BadImage as e:
                 raise events.Rejected(422, "bad_image", str(e))
             site_row = configpkg.site_row(conn, ev["plot"], ev["sub_plot"]) or {}
-            if not row["duplicate"] and (ev["channel"] == "feishu" or site_row.get("mirror_feishu")):
+            if event_mirror_enabled(site_row) and not row["duplicate"] and (ev["channel"] == "feishu" or site_row.get("mirror_feishu")):
                 outbox.enqueue(conn, "fs_sync", "fs_sync:%s:img:%s:%s" % (ev["event_id"], kind, row["sha256"][:12]),
                                {"seq": 0, "force": True}, event_id=ev["event_id"], delay_sec=5)
             return {"ok": True, "duplicate": row["duplicate"], "size": row["size_bytes"],

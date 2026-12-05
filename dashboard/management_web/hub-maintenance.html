@@ -14,6 +14,10 @@
   <p id="message" role="status">正在读取中台配置…</p>
   <section class="panel" id="records" hidden>
     <div class="filters"><input id="search" type="search" placeholder="搜索当前栏目" aria-label="搜索当前栏目"></div>
+    <div class="filters" id="installer-tools" hidden>
+      <label>本地安装模板（可选） <input type="file" id="installer-template" accept=".exe"></label>
+      <button type="button" class="primary" id="build-installer">生成所选终端安装包</button>
+    </div>
     <div class="table-scroll"><table><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table></div>
   </section>
   <form class="panel detail-body" id="parameters" hidden>

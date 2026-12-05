@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import uuid
+import pytest
 
 from app import clock, db, outbox, worker
 from app.channels import feishu_biz
@@ -52,6 +53,24 @@ def test_create_fills_point_info_from_mirror(client, conn, machine):
     assert (ev["plot"], ev["point_name"], ev["point_key"]) == (PLOT_A, "1 栋垃圾房", "P0001")
     assert (ev["rule_code"], ev["rule_name"], ev["scene"]) == ("20260624001", "垃圾满溢", "环境类")
     assert (ev["status"], ev["alarm_count"], ev["channel"]) == ("open", 1, "feishu")
+
+
+@pytest.mark.parametrize("scope", ["all", "site"])
+def test_points_only_keeps_journal_without_business_table(client, conn, machine, ctx, store, monkeypatch, scope):
+    if scope == "all":
+        monkeypatch.setenv("AI_INSPECTION_CONFIG_SOURCE", "feishu_points_only")
+    else:
+        db.execute(conn, "UPDATE ai_inspection_site SET hub_records_only=1 WHERE plot=%s", (PLOT_A,))
+    eid = new_event(client, machine)
+    assert put_image(client, machine, eid).status_code == 200
+    assert send(client, machine, eid, 2, "bump").status_code == 200
+    assert send(client, machine, eid, 2, "bump").json()["duplicate"]
+    assert send(client, machine, eid, 3, "close").status_code == 200
+    records = db.query(conn, "SELECT seq, action FROM ai_inspection_event_record WHERE event_id=%s ORDER BY seq", (eid,))
+    assert [(r["seq"], r["action"]) for r in records] == [(1, "create"), (2, "bump"), (3, "close")]
+    assert db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_outbox WHERE kind='fs_sync'") == 0
+    feishu_biz.sync_event(conn, ctx, store, {"event_id": eid, "payload_json": "{}"})
+    assert feishu_biz.readback(conn, ctx, store) == {"sites": 0, "closed": 0}
 
 
 def test_resending_same_request_changes_nothing(client, conn, machine):

@@ -1501,6 +1501,10 @@ def main() -> int:
         print(f"配置加载失败: {e}", file=sys.stderr)
         return 1
 
+    if not cfg.hub.enabled:
+        print("此版本需要接入巡检中台。请先使用后台签发的接入码完成接入。", file=sys.stderr)
+        return NOT_READY_EXIT if args.self_check else 1
+
     # 2) CLI 覆盖（v2 新增）
     if args.capture_source is not None:
         cfg.screenshot.source = args.capture_source

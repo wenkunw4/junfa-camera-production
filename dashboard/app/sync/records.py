@@ -419,6 +419,9 @@ def reconcile(conn, fs: Feishu, cfg) -> dict:
     """每日总数对账：page_size=1 取 total，1 次调用/表。差异触发下轮全量。"""
     sources = db.query(conn, "SELECT * FROM dash_source WHERE is_active=1 "
                              "AND table_kind IN ('record','order')")
+    from ..hub_records import HUB_TOKEN, skipped_source_ids
+    skipped = skipped_source_ids(conn)
+    sources = [s for s in sources if s["app_token"] != HUB_TOKEN and s["id"] not in skipped]
     stats = {"src_total": len(sources), "src_ok": 0, "src_failed": 0, "mismatch": 0}
     detail = {}
     for s in sources:

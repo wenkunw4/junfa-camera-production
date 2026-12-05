@@ -7,7 +7,7 @@ from .channels import tianwen
 
 def list_sites(conn):
     return db.query(
-            conn, "SELECT plot, sub_plot, channel, mirror_feishu, is_enabled, biz_app_token, biz_table_id, "
+            conn, "SELECT plot, sub_plot, channel, mirror_feishu, hub_records_only, is_enabled, biz_app_token, biz_table_id, "
                   "tw_owner_id, tw_room_id, tw_cust_id, config_gen FROM ai_inspection_site ORDER BY plot, sub_plot")
 
 
@@ -23,7 +23,7 @@ def update_site(conn, plot, sub_plot, values):
         raise HTTPException(404, "没有这个地块")
     if "channel" in values and values["channel"] not in ("feishu", "tianwen", "none"):
         raise HTTPException(422, "channel 只能是 feishu / tianwen / none")
-    for k in ("mirror_feishu", "is_enabled"):
+    for k in ("mirror_feishu", "hub_records_only", "is_enabled"):
         if k in values:
             values[k] = 1 if values[k] else 0
     if values:

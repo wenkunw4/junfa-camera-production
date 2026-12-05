@@ -10,6 +10,7 @@ import json
 import logging
 
 from .. import cells, clock, configpkg, db, events, outbox
+from ..config_source import event_mirror_enabled
 from ..runtime import Ctx
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,8 @@ def _ensure_token(conn, ctx: Ctx, store, site: dict, img: dict) -> str:
 
 def sync_event(conn, ctx: Ctx, store, job: dict) -> None:
     """把事件当前的样子写到飞书业务表。重做无害：建记录带 client_token，更新是覆盖写。"""
+    if not event_mirror_enabled():
+        return
     seq = int(outbox.payload(job).get("seq") or 0)
     ev = events.get(conn, job["event_id"])
     if ev is None:
@@ -72,6 +75,8 @@ def sync_event(conn, ctx: Ctx, store, job: dict) -> None:
     if ev["fs_synced_seq"] >= seq and not force:
         return
     site = configpkg.site_row(conn, ev["plot"], ev["sub_plot"]) or {}
+    if not event_mirror_enabled(site):
+        return
     recovered = ev["status"] == "closed" and ev["close_reason"] == events.REASON_AI_RECOVERED
     if not ev["fs_record_id"] and ev["status"] == "closed" and not recovered:
         return      # 记录还没建事件就被中台关了（运维关闭等）：不建，免得飞书里多一条没人管的「AI跟踪中」
@@ -149,8 +154,12 @@ def sync_event(conn, ctx: Ctx, store, job: dict) -> None:
 
 def readback(conn, ctx: Ctx, store) -> dict:
     """读回「复核员判定结果」。每个有未关闭事件的地块 1 次 search，只取这一列。"""
+    if not event_mirror_enabled():
+        return {"sites": 0, "closed": 0}
     guard = clock.now() - dt.timedelta(minutes=3)     # 刚建的事件先不查，省一次调用
     rows = db.query(conn, "SELECT * FROM ai_inspection_event WHERE status='open' AND fs_record_id<>'' "
+                          "AND NOT EXISTS (SELECT 1 FROM ai_inspection_site s WHERE s.plot=ai_inspection_event.plot "
+                          "AND s.sub_plot=ai_inspection_event.sub_plot AND s.hub_records_only=1) "
                           "AND created_at<%s ORDER BY plot, sub_plot", (guard,))
     by_site: dict = {}
     for ev in rows:

@@ -16,6 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "deploy"))
 import apply_update as au  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def isolated_service_registry(monkeypatch):
+    monkeypatch.setitem(sys.modules, "winreg", MagicMock())
+
+
 # ─── 服务命名 ──────────────────────────────────────────────
 
 @pytest.mark.parametrize(("ver", "want"), [
@@ -527,7 +532,7 @@ def test_install_failure_reports_nssm_output_and_skips_cleanup(tmp_path: Path) -
     def fake_run(cmd, timeout=120, *, cwd=None):
         text = " ".join(str(c) for c in cmd)
         issued.append(text)
-        if " install AiInspection_2_7_1" in text:
+        if " create AiInspection_2_7_1" in text:
             return MagicMock(returncode=5, stdout="", stderr="E\x00r\x00r\x00o\x00r\x00 creating service! 拒绝访问。")
         return MagicMock(returncode=0, stdout="", stderr="")
 
@@ -543,4 +548,4 @@ def test_install_failure_reports_nssm_output_and_skips_cleanup(tmp_path: Path) -
     assert "Error creating service! 拒绝访问。" in result["reason"]
     assert "自启动未能关闭" not in result["reason"]
     assert not any(" remove AiInspection_2_7_1" in t or "SERVICE_DISABLED" in t for t in issued)
-    assert any(" start AiInspection" in t and "2_7_1" not in t for t in issued)     # 老服务起回来了
+    assert not any(" stop AiInspection" in t for t in issued)  # 注册失败发生在停旧服务前
