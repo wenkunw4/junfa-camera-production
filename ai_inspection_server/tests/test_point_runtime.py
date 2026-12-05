@@ -57,3 +57,26 @@ def test_last_analysis_and_offline_reason_are_independent():
     sample.update(run_status='offline', error_code='stream_path')
     assert runtime_labels('healthy', sample, hosts)[:2] == ('offline', '取流路径不存在')
     assert runtime_labels('unlaunched', None, [])[:2] == ('unlaunched', '')
+
+
+def test_runtime_tags_filter_same_points_as_summary(client, machine, now, conn, ctx):
+    fields = {"摄像头品牌": "测试", "link": "rtsp://demo:demo@192.0.2.1/a"}
+    db.execute(conn, "UPDATE ai_inspection_point SET sub_plot='甲', status='有效',fields_enc=%s WHERE record_id='recP1'",
+               (ctx.vault.seal(fields),))
+    db.execute(conn, "UPDATE ai_inspection_machine SET sub_plot='甲' WHERE machine_id='gyh-01'")
+    for phase, code, parent, label in [
+        ('online', '', 'healthy', '分析成功'),
+        ('error', 'ai_rate_limit', 'healthy', '分析失败'),
+        ('offline', 'stream_auth', 'offline', '账号或密码校验失败'),
+        ('offline', 'stream_unreachable', 'offline', '取流连接失败'),
+        ('offline', 'stream_timeout', 'offline', '取流超时'),
+    ]:
+        now.tick(minutes=1)
+        at = clock.to_ms(now.now())
+        sample = dict(record_id='recP1', at=at, run_status=phase, error_code=code)
+        if phase == 'online':
+            sample['last_ai_at'] = at
+        assert client.post(API+'/points/runtime', headers=machine, json={'items':[sample]}).json()['accepted'] == 1
+        result = client.get(API+'/admin/cameras', headers=ADMIN, params={'status':label,'sub_plot':'甲'}).json()
+        assert result['summary']['runtime_details'][parent][label] == result['total'] == 1
+        assert [row['id'] for row in result['rows']] == ['recP1']

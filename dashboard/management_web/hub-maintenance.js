@@ -37,40 +37,37 @@
   }
   const endpoint = "/api/manage/hub/" + (config.columns ? section : "settings/" + section);
   let rows = [], previous = {}, selected;
-  const installMachines = new Set();
+
   if (section === "machines") {
     $("installer-tools").hidden = false;
-    $("build-installer").onclick = async () => {
-      let file = $("installer-template").files[0];
-      if (!installMachines.size) {
-        $("message").textContent = "请先勾选待接入终端。";
-        return;
-      }
-      const button = $("build-installer");
+    const plot = $("machine-plot"), sub = $("machine-sub");
+    let sites = [];
+    plot.onchange = () => {
+      sub.replaceChildren(...sites.filter(s => s.plot === plot.value).map(s => new Option(s.sub_plot || "无子地块",s.sub_plot)));
+    };
+    $("add-machine").onclick = async () => {
+      const button = $("add-machine");
       button.disabled = true;
       try {
-        if (!file) {
-          $("message").textContent = "正在准备完整安装包…";
-          const template = await fetch("/api/manage/hub/installer-template");
-          if (!template.ok) throw new Error("无法加载服务器安装模板。请选择本地完整安装模板后重试。");
-          file = await template.blob();
-        }
-        if (await file.slice(-12).text() !== "JUNFA3.0.10!") throw new Error("请选择原始 3.0.10 安装模板。");
-        if (!confirm("为所选终端生成有效期 24 小时的安装包？对应子地块尚未使用的旧码将失效。")) return;
-        const {tickets} = await api("/api/manage/hub/installation-tickets","POST",{machines:[...installMachines]});
-        const data = new TextEncoder().encode(JSON.stringify(tickets));
-        const size = new ArrayBuffer(4);
-        new DataView(size).setUint32(0,data.byteLength,true);
-        const url = URL.createObjectURL(new Blob([file,data,size,"JUNFAS01"],{type:"application/octet-stream"}));
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = "俊巡_地块安装包_3.0.10.exe";
-        link.click();
-        setTimeout(()=>URL.revokeObjectURL(url),60000);
-        $("message").textContent = "已生成安装包，现场打开后选择标准地块和子地块即可安装。";
-      } catch (error) { $("message").textContent = error.message; }
+        sites = (await api("/api/manage/hub/sites")).filter(s => Number(s.is_enabled) === 1);
+        if (!sites.length) throw new Error("请先在基础数据中登记并启用地块与子地块。");
+        plot.replaceChildren(...[...new Set(sites.map(s=>s.plot))].map(p => new Option(p,p)));
+        plot.onchange();
+        $("machine-id").value = "";
+        $("machine-message").textContent = "";
+        $("machine-dialog").showModal();
+      } catch (e) { $("message").textContent = e.message; }
       finally { button.disabled = false; }
     };
+    $("machine-close").onclick = () => $("machine-dialog").close();
+    submit($("machine-form"),$("machine-message"),async () => {
+      const result = await api(endpoint,"POST",{plot:plot.value,sub_plot:sub.value,machine_id:$("machine-id").value.trim()});
+      $("machine-dialog").close();
+      $("search").value = result.machine_id;
+      await loadRecords();
+      $("message").textContent = "已登记待安装终端。现场打开通用安装包，选择对应地块即可。";
+    });
+
   }
 
   async function api(url, method="GET", body) {
@@ -136,13 +133,6 @@
       } else if (section==="machines") {
         const cell = tr.insertCell();
         if (row.can_issue_code) {
-          const label = document.createElement("label");
-          const check = document.createElement("input");
-          check.type = "checkbox";
-          check.checked = installMachines.has(row.machine_id);
-          check.onchange = () => check.checked ? installMachines.add(row.machine_id) : installMachines.delete(row.machine_id);
-          label.append(check, "加入安装包");
-          cell.append(label);
           const button = document.createElement("button");
           button.className = "secondary";
           button.textContent = "生成接入码";

@@ -206,6 +206,12 @@ if (typeof document !== 'undefined') (() => {
     $('health-scope-summary').textContent = `共 ${count(s.total)} 台设备 · 覆盖 ${count(s.sites)} 个标准地块`;
     renderDistribution('health-donut', 'health-rate', 'status-legend', s.total,
       Object.keys(labels).map(key => ({label:labels[key], count:s[key] ?? 0, color:colors[key], cameraStatus:key})));
+    renderRuntimeFilters($('runtime-tags'), $('status-filter'), s.runtime_details, $('status-filter').value, value => {
+      for (const id of ['brand','scene','search']) $(id).value = '';
+      $('status-filter').value = value;
+      page = 1;
+      load().then(() => $('inventory-panel').scrollIntoView({block:'start'}));
+    });
     const offlineTerminals = s.machines_offline ?? s.machines-s.machines_online;
     renderDistribution('terminal-donut', 'terminal-rate', 'terminal-legend', s.machines_online+offlineTerminals, [
       {label:'在线', count:s.machines_online, color:colors.healthy, terminalStatus:overviewOnly?null:'online'},

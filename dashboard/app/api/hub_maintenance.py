@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
+from pymysql.err import IntegrityError
 from pydantic import BaseModel, Field, StrictInt
 
 from .. import db
@@ -89,7 +90,7 @@ def set_settings(group: str, body: ParameterUpdate, request: Request,
 def sites(request: Request):
     from ai_inspection_server.app import digital_scope
     from ai_inspection_server.app.dispatch_settings import list_sites
-    columns = ("plot", "sub_plot", "channel", "mirror_feishu", "hub_records_only", "tw_owner_id", "tw_room_id", "tw_cust_id")
+    columns = ("plot", "sub_plot", "is_enabled", "channel", "mirror_feishu", "hub_records_only", "tw_owner_id", "tw_room_id", "tw_cust_id")
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
         rows = digital_scope.filter_plots(list_sites(conn), digital_scope.plots(conn))
         return [{name: row[name] for name in columns} for row in rows]
@@ -133,6 +134,37 @@ def edit_rule(rule_code: str, body: RuleDispatch, request: Request,
         result = update_rule(conn, rule_code, body.model_dump(exclude_none=True))
     log.info("hub_rule_dispatch_update user_id=%s", actor.id)
     return result
+
+
+class PendingMachine(BaseModel):
+    plot: str = Field(min_length=1, max_length=64)
+    sub_plot: str = Field(max_length=64)
+    machine_id: str = Field(min_length=1, max_length=64, pattern=r"^[^/\\\x00-\x1f]+$")
+
+
+@router.post("/machines", status_code=201)
+def add_pending_machine(body: PendingMachine, request: Request, actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app import clock, crypto, digital_scope
+    require_write(request)
+    plot, sub, machine = body.plot.strip(), body.sub_plot.strip(), body.machine_id.strip()
+    if not machine or machine in (".", ".."):
+        raise HTTPException(422, "请填写有效的终端标识")
+    with db.session(request.app.state.cfg.db) as conn:
+        scope = digital_scope.plots(conn)
+        if (scope is not None and plot not in scope) or not db.one(
+            conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s AND is_enabled=1 FOR UPDATE",
+            (plot, sub)
+        ):
+            raise HTTPException(422, "请先在基础数据中登记并启用对应的标准地块和子地块")
+        try:
+            db.execute(conn, "INSERT INTO ai_inspection_machine (machine_id,plot,sub_plot,token_hash,created_at) "
+                             "VALUES (%s,%s,%s,%s,%s)", (machine, plot, sub, crypto.token_hash(crypto.new_token()), clock.now()))
+        except IntegrityError as exc:
+            if exc.args[0] == 1062:
+                raise HTTPException(409, "该终端标识已登记，请查看已有终端或更换标识") from None
+            raise
+    log.info("hub_pending_machine_added user_id=%s machine_id=%s", actor.id, machine)
+    return {"machine_id": machine}
 
 
 @router.get("/machines")

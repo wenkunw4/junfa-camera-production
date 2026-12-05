@@ -53,13 +53,16 @@ def clients(request: Request):
         if not release or (release["plot"], release["sub_plot"]) != (row["plot"], row["sub_plot"]):
             continue
         target, current = version_tuple(release["target_version"]), version_tuple(row["cur_version"])
-        if current == target:
-            status = "版本已确认"
+        failed = bool(release["error_log"] or "失败" in (release["result"] or ""))
+        if current == target and failed:
+            status = "版本与失败回执冲突"
+        elif current == target:
+            status = "版本已确认" if "成功" in (release["result"] or "") else "目标版本已上报，待升级回执"
         elif current > target:
             status = "已超过目标版本"
         elif release["cancelled_at"]:
             status = "已取消"
-        elif release["error_log"] or "失败" in release["result"]:
+        elif failed:
             status = "升级失败"
         elif release["reported_at"]:
             status = "已回报，待确认版本"

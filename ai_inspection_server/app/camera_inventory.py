@@ -130,6 +130,21 @@ def runtime_labels(state, sample, hosts):
     return state, reason, analysis, runtime_error
 
 
+# 二级筛选沿用 runtime_labels 的判定，保持卡片、分页明细和点位维护一致。
+RUNTIME_DETAILS = {
+    "healthy": ("分析成功", "分析失败", "等待分析结果", "等待截图结果", "截图失败，本轮未分析", "待上报"),
+    "offline": ("取流连接失败", "账号或密码校验失败", "客户端离线", "取流超时", "取流路径不存在", "截图处理失败", "原因待上报"),
+}
+
+
+def runtime_detail(state, reason, analysis):
+    if state == "healthy":
+        return analysis
+    if state == "offline":
+        return reason
+    return ""
+
+
 def safe_error(message, credentials):
     text = str(message or '')
     # Historical errors can contain full URLs or explicit camera credentials.
@@ -224,6 +239,7 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             "heartbeat_at": stamp(max((t for t in (p["last_ok_at"], p["last_fail_at"], sample["heartbeat_at"] if sample else None) if t), default=None)),
             "last_ai_at": stamp(sample['last_ai_at']) if sample else None,
             "runtime_at": stamp(sample['checked_at']) if sample else None,
+            "runtime_detail": runtime_detail(state, reason, analysis),
             "runtime_error": runtime_error, "offline_reason": reason, "analysis_status": analysis,
             "validity": p['status'] or p['fs_status'] or '未设置',
             "synced_at": stamp(p["synced_at"]), "machines": hosts,
@@ -233,7 +249,7 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
     rows = [r for r in all_rows if (not plot or r["plot"] == plot)
             and (sub_plot is None or r["sub_plot"] == sub_plot)
             and (not brand or r["brand"] == brand) and (not scene or r["scene"] == scene)
-            and (not status or r["status"] == status)
+            and (not status or r["status"] == status or r["runtime_detail"] == status)
             and (not incomplete or r["status"] == "incomplete")
             and (not needle or needle in " ".join(str(r[k]) for k in ("name", "code", "id", "ip", "plot", "sub_plot", "brand")).casefold())]
     page_rows = rows[(page - 1) * size:page * size]
@@ -272,6 +288,9 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
         unlaunched_plots = sorted(rollout_sites - reported_sites)
         offline_count = sum(bool(m["heartbeat"]) and not m["online"] for m in terminals)
         selected = {k: counts.get(k, 0) for k in LABELS}
+        detail_counts = Counter(r["runtime_detail"] for r in scope_rows)
+        selected["runtime_details"] = {parent: {label: detail_counts[label] for label in labels}
+                                       for parent, labels in RUNTIME_DETAILS.items()}
         selected.update(total=len(scope_rows), sites=len(rollout_sites) if digital_plots is not None else sum(bool(g['plot']) for g in sites),
                         eligible=counts['healthy']+counts['offline'],
                         runtime_reported=sum(bool(r['runtime_at']) for r in scope_rows),

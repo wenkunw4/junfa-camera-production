@@ -158,8 +158,8 @@ if (kind==="releases") {
   let group="", requestId=0;
   function groupOf(row) {
     if (["版本已确认","已超过目标版本"].includes(row.status)) return "已完成";
-    if (row.status==="升级失败") return "升级失败";
-    if (["待客户端领取","配置已下发","待接入中台","已回报，待确认版本"].includes(row.status)) return "进行中";
+    if (["升级失败","版本与失败回执冲突"].includes(row.status)) return "升级失败";
+    if (["待客户端领取","配置已下发","待接入中台","已回报，待确认版本","目标版本已上报，待升级回执"].includes(row.status)) return "进行中";
     return "";
   }
   function drawProgress() {

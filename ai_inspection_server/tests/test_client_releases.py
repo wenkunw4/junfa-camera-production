@@ -145,3 +145,18 @@ def test_admin_issues_code_for_registered_client_without_heartbeat(client, conn,
     token = {"Authorization": "Bearer " + result.json()["token"]}
     assert client.post(API+"/heartbeat", headers=token, json={"version":"3.0.5"}).status_code == 200
     assert dashboard.post(path, headers=headers).status_code == 409
+
+
+def test_universal_installer_claims_only_once(client, synced, conn, monkeypatch):
+    import hashlib
+    monkeypatch.setenv("AI_INSPECTION_INSTALLER_SHA256", hashlib.sha256(b"fixture").hexdigest())
+    monkeypatch.setenv("AI_INSPECTION_CONFIG_SOURCE", "feishu_points_only")
+    url = API + "/installer"
+    headers = {"Authorization": "Bearer fixture"}
+    assert client.get(url + "/sites").status_code == 403
+    sites = client.get(url + "/sites", headers=headers).json()
+    site = next(s for s in sites if s["plot"] == PLOT_A)
+    result = client.post(url + "/claim", headers=headers, json=site)
+    assert result.status_code == 200, result.text
+    assert enroll.available_code(conn, result.json()["code"])["plot"] == PLOT_A
+    assert client.post(url + "/claim", headers=headers, json=site).status_code == 409

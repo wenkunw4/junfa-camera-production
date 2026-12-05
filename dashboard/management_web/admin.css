@@ -226,3 +226,5 @@
 .startup-card .secondary{margin-top:16px}
 
 .badge.terminal-offline { color: #a4372d; background: #fbe9e6; }
+
+.runtime-tags{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0;color:var(--ink);font-size:12px}.runtime-tags b{margin-right:4px}.runtime-tags button{border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink);padding:4px 8px;font-size:12px}.runtime-tags button:hover,.runtime-tags button[aria-pressed=true]{border-color:var(--green);background:var(--mint)}

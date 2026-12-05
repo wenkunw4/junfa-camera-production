@@ -66,7 +66,7 @@
  <div id="analysis-scope" class="analysis-scope"></div>
  <section id="metrics" class="metrics" aria-label="设备统计"></section>
  <section id="overview-panels" class="overview-panels">
- <article class="panel health-panel"><div class="panel-title"><h2>设备状态分布</h2><span class="muted">仅按标准地块 / 子地块统计</span></div><div class="health-content"><div id="health-donut" class="donut"><div><strong id="health-rate">—</strong><span>摄像头在线占比</span></div></div><div id="status-legend" class="status-legend"></div></div><div class="panel-foot"><span class="small-dot"></span><span id="health-scope-summary"></span></div></article>
+ <article class="panel health-panel"><div class="panel-title"><h2>设备状态分布</h2><span class="muted">仅按标准地块 / 子地块统计</span></div><div class="health-content"><div id="health-donut" class="donut"><div><strong id="health-rate">—</strong><span>摄像头在线占比</span></div></div><div id="status-legend" class="status-legend"></div></div><div class="panel-foot"><span class="small-dot"></span><span id="health-scope-summary"></span><div id="runtime-tags"></div></div></article>
  <article class="panel health-panel"><div class="panel-title"><h2>终端状态分布</h2><span class="muted">按终端心跳</span></div><div class="health-content"><div id="terminal-donut" class="donut"><div><strong id="terminal-rate">—</strong><span>终端在线占比</span></div></div><div id="terminal-legend" class="status-legend"></div></div><div class="terminal-rollout"><button type="button" id="unlaunched-link" class="text-button" aria-haspopup="dialog">未上线地块</button><strong id="unlaunched-count">—</strong></div><div class="panel-foot">在线率按已启用、未撤销且有心跳记录的终端计算。未上线地块尚无终端上报心跳。</div></article>
  <article class="panel brand-panel"><div class="panel-title"><h2>设备品牌分布</h2><span class="mini-label">ASSETS</span></div><div id="brands" class="bars"></div><div class="panel-foot">未登记品牌不会根据 RTSP 路径推测</div></article>
  <article class="panel focus-panel"><span class="eyebrow">FOCUS TODAY</span><h2>先关注这些设备</h2><p>集中处理异常与资料缺失，<br>少一些来回查找。</p><div id="focus-items"></div><div class="focus-bottom"><svg><use href="#i-shield"/></svg>账号与密码按需查看</div></article>
@@ -104,7 +104,7 @@
  <header><div><h2 id="terminal-title"></h2><p id="terminal-scope" class="muted"></p></div><button id="close-terminals" class="close-button" aria-label="关闭终端明细">×</button></header>
  <div class="table-scroll"><table><thead><tr><th>终端编号</th><th>标准地块</th><th>子地块</th><th>客户端版本</th><th>最近心跳</th></tr></thead><tbody id="terminal-rows"></tbody></table></div>
 </dialog>
-<script src="./admin.js" defer></script><dialog id="password-dialog">
+<script src="./runtime-filters.js" defer></script><script src="./admin.js" defer></script><dialog id="password-dialog">
  <form id="password-form" class="detail-body">
   <h2>修改管理员密码</h2>
   <p><label>当前密码 <input name="current_password" type="password" required maxlength="256" autocomplete="current-password"></label></p>

@@ -242,9 +242,9 @@
     const state = $('point-state').value;
     const query = $('point-search').value.trim().toLowerCase();
     const rules = new Map(data.rules.map(rule => [rule.rule_code, rule.name]));
-    const inScope = data.rows.filter(row => !sub || row.sub_plot===sub);
-    const rows = inScope.filter(row => (!state || row.display_status===state) &&
+    const inScope = data.rows.filter(row => (!sub || row.sub_plot===sub) &&
       [row.name,row.auto_no,row.ip,row.rule_code,rules.get(row.rule_code)].some(value => String(value || '').toLowerCase().includes(query)));
+    const rows = inScope.filter(row => !state || row.display_status===state || row.runtime_detail===state);
     filteredRows=rows;
     $('point-export').disabled=!rows.length;
     $('point-metrics').innerHTML = ['全部点位','在线','离线','未上线','信息缺失'].map((label,i) => {
@@ -253,6 +253,18 @@
       const tone = i===1 ? 'highlight' : i===2 ? 'alert' : '';
       return `<button type="button" class="metric point-status-card ${tone}" data-point-status="${value}" aria-pressed="${state===value}" aria-controls="point-rows"><span class="metric-top">${label}</span><strong>${total}</strong></button>`;
     }).join('');
+    const details = {};
+    for (const [parent, labels] of Object.entries(data.runtime_details || {})) {
+      details[parent] = Object.fromEntries(labels.map(label => [label, 0]));
+    }
+    for (const row of inScope) {
+      const group = details[row.display_status === '在线' ? 'healthy' : 'offline'];
+      if (group && Object.hasOwn(group, row.runtime_detail)) group[row.runtime_detail]++;
+    }
+    renderRuntimeFilters($('point-runtime-tags'), $('point-state'), details, state, value => {
+      $('point-state').value = value;
+      $('point-state').dispatchEvent(new Event('input'));
+    });
     const pages = Math.max(1,Math.ceil(rows.length/pageSize));
     page = Math.min(pages,page);
     $('point-count').textContent = `当前筛选 ${rows.length} 台`;

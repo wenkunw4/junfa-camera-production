@@ -22,38 +22,51 @@ internal static class HubSetup
         public string code { get; set; }
     }
 
+    private static string Request(string method, string json)
+    {
+        System.Net.ServicePointManager.SecurityProtocol = System.Net.SecurityProtocolType.Tls12;
+        var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("https://chat.wy-jf.com:13121/ai_inspection/v1/installer/" + method);
+        req.AllowAutoRedirect = false;
+        req.Timeout = 20000;
+        using (var key = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("install.key")))
+            req.Headers["Authorization"] = "Bearer " + key.ReadToEnd().Trim();
+        if (json != null)
+        {
+            req.Method = "POST";
+            req.ContentType = "application/json";
+            var bytes = Encoding.UTF8.GetBytes(json);
+            using (var stream = req.GetRequestStream()) stream.Write(bytes, 0, bytes.Length);
+        }
+        try {
+            using (var response = req.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream())) return reader.ReadToEnd();
+        } catch (System.Net.WebException e) {
+            if (e.Response == null) throw;
+            using (var response = e.Response)
+            using (var reader = new StreamReader(response.GetResponseStream()))
+                throw new IOException("中台安装接口：" + reader.ReadToEnd());
+        }
+    }
+
     private static Ticket SelectSite()
     {
-        Ticket[] tickets;
-        using (var reader = new BinaryReader(File.OpenRead(Assembly.GetExecutingAssembly().Location)))
-        {
-            reader.BaseStream.Seek(-12, SeekOrigin.End);
-            int length = reader.ReadInt32();
-            if (Encoding.ASCII.GetString(reader.ReadBytes(8)) != "JUNFAS01" || length <= 0 || length > 1048576)
-                throw new IOException("请先在管理后台「终端接入状态」使用此模板生成地块安装包。");
-            reader.BaseStream.Seek(-12L - length, SeekOrigin.End);
-            tickets = new JavaScriptSerializer().Deserialize<Ticket[]>(Encoding.UTF8.GetString(reader.ReadBytes(length)));
-        }
+        var serializer = new JavaScriptSerializer();
+        var tickets = serializer.Deserialize<Ticket[]>(Request("sites", null));
+        if (tickets.Length == 0) throw new IOException("中台没有已启用的地块");
         using (var form = new Form { Text = "俊巡 · 新客户端安装", Width = 480, Height = 250,
                                      StartPosition = FormStartPosition.CenterScreen })
         {
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(18), ColumnCount = 2 };
             form.Controls.Add(layout);
             var boxes = new List<ComboBox>();
-            foreach (var label in new[] { "标准地块", "子地块", "终端" })
+            foreach (var label in new[] { "标准地块", "子地块" })
             {
                 layout.Controls.Add(new Label { Text = label, AutoSize = true });
                 var box = new ComboBox { Width = 290, DropDownStyle = ComboBoxStyle.DropDownList };
                 layout.Controls.Add(box);
                 boxes.Add(box);
             }
-            var plot = boxes[0]; var sub = boxes[1]; var machine = boxes[2];
-            sub.SelectedIndexChanged += delegate {
-                machine.Items.Clear();
-                foreach (var t in tickets.Where(t => t.plot == (string)plot.SelectedItem && t.sub_plot == (string)sub.SelectedItem))
-                    machine.Items.Add(t.machine_id);
-                if (machine.Items.Count > 0) machine.SelectedIndex = 0;
-            };
+            var plot = boxes[0]; var sub = boxes[1];
             plot.SelectedIndexChanged += delegate {
                 sub.Items.Clear();
                 sub.Items.AddRange(tickets.Where(t => t.plot == (string)plot.SelectedItem)
@@ -65,8 +78,9 @@ internal static class HubSetup
             var install = new Button { Text = "开始安装", AutoSize = true, DialogResult = DialogResult.OK };
             layout.Controls.Add(install, 1, 3);
             if (form.ShowDialog() != DialogResult.OK) return null;
-            return tickets.Single(t => t.machine_id == (string)machine.SelectedItem && t.plot == (string)plot.SelectedItem
-                                      && t.sub_plot == (string)sub.SelectedItem);
+            var selected = tickets.Single(t => t.plot == (string)plot.SelectedItem && t.sub_plot == (string)sub.SelectedItem);
+            selected.code = serializer.Deserialize<Ticket>(Request("claim", serializer.Serialize(selected))).code;
+            return selected;
         }
     }
     private static void Install()

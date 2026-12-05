@@ -15,11 +15,22 @@
   <section class="panel" id="records" hidden>
     <div class="filters"><input id="search" type="search" placeholder="搜索当前栏目" aria-label="搜索当前栏目"></div>
     <div class="filters" id="installer-tools" hidden>
-      <label>本地安装模板（可选） <input type="file" id="installer-template" accept=".exe"></label>
-      <button type="button" class="primary" id="build-installer">生成所选终端安装包</button>
+      <button type="button" class="secondary" id="add-machine">登记待安装终端</button>
     </div>
     <div class="table-scroll"><table><thead><tr id="columns"></tr></thead><tbody id="rows"></tbody></table></div>
   </section>
+  <dialog class="detail-dialog" id="machine-dialog" aria-labelledby="machine-title">
+    <header><h2 id="machine-title">登记待安装终端</h2><button type="button" class="close-button" id="machine-close" aria-label="关闭">×</button></header>
+    <form class="detail-body" id="machine-form">
+      <div class="point-form-grid">
+        <label>标准地块<select id="machine-plot" required></select></label>
+        <label>子地块<select id="machine-sub"></select></label>
+        <label>终端标识<input id="machine-id" required maxlength="64" placeholder="例如：逸天峰4地块-01"></label>
+      </div>
+      <p id="machine-message" role="status"></p>
+      <button type="submit" class="primary">保存登记</button>
+    </form>
+  </dialog>
   <form class="panel detail-body" id="parameters" hidden>
     <div class="point-form-grid" id="parameter-fields"></div>
     <div class="point-actions"><button class="primary">保存参数</button></div>

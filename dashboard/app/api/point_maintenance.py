@@ -216,9 +216,9 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
             base = {"在线":"healthy", "离线":"offline", "未上线":"unlaunched", "信息缺失":"incomplete"}[row["display_status"]]
             state, reason, analysis, error = camera_inventory.runtime_labels(base, sample, group)
             row.update(display_status=camera_inventory.LABELS[state], offline_reason=reason, analysis_status=analysis,
-                       runtime_error=error, runtime_at=sample["checked_at"] if sample else None, last_ai_at=sample["last_ai_at"] if sample else None)
+                       runtime_detail=camera_inventory.runtime_detail(state, reason, analysis), runtime_error=error, runtime_at=sample["checked_at"] if sample else None, last_ai_at=sample["last_ai_at"] if sample else None)
         return dict(plot=plot, plots=plots, sites=sites, rules=rules, scenes=scenes, templates=templates, rows=rows,
-                    defaults=POINT_DEFAULTS,
+                    runtime_details=camera_inventory.RUNTIME_DETAILS, defaults=POINT_DEFAULTS,
                     writable=enabled(request) and not getattr(request.app.state, "point_preview", False),
                     live_test=getattr(request.app.state, "point_live_test", False))
 

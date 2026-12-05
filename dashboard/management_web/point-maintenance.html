@@ -6,7 +6,7 @@
  <title>摄像头点位维护 · 俊巡</title>
  <link rel="stylesheet" href="./admin.css">
  <link rel="stylesheet" href="./point-maintenance.css">
- <script src="./point-maintenance.js" defer></script>
+ <script src="./runtime-filters.js" defer></script><script src="./point-maintenance.js" defer></script>
 </head>
 <body class="point-workspace">
 <main class="point-main">
@@ -14,7 +14,7 @@
  <div><a id="point-login" class="secondary" href="./" hidden>前往登录页</a><button class="secondary" id="point-logout" hidden>退出登录</button></div></header>
  <p id="point-message" role="status" hidden></p>
  <section id="point-content" hidden>
-  <div id="point-metrics" class="metric-grid" aria-label="点位统计"></div>
+  <div id="point-metrics" class="metric-grid" aria-label="点位统计"></div><div id="point-runtime-tags"></div>
   <article class="panel point-directory">
    <div class="panel-title point-directory-title"><div><h2>点位台账</h2><p id="point-count" class="muted"></p><p id="point-table-status" class="muted" role="status" hidden></p></div><div class="point-directory-actions"><button type="button" class="secondary" id="point-export">下载点位明细</button><button type="button" class="secondary" id="point-import-open">批量导入</button><button type="button" class="secondary" id="batch-open" disabled>批量维护</button><button type="button" id="point-add" class="primary">新增点位</button></div></div>
    <div class="point-filters">

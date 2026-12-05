@@ -195,6 +195,51 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             ictx = feishu_holder["ctx"]
         return run_for_site(conn, ictx, store, plot, sub_plot, extra_ids=extra_ids)
 
+    def installer(authorization: str = Header(default="")):
+        import hashlib
+        import os
+        from pathlib import Path
+        verifier = os.environ.get("AI_INSPECTION_INSTALLER_SHA256")
+        if verifier is None:
+            verifier = Path(__file__).with_name("installer_key.sha256").read_text("ascii").strip()
+        token = authorization.removeprefix("Bearer ")
+        if token == authorization or not crypto.same(hashlib.sha256(token.encode()).hexdigest(), verifier):
+            raise HTTPException(403, "安装包授权无效")
+
+    @site.get("/installer/sites", dependencies=[Depends(installer)])
+    def installer_sites(conn=Depends(get_conn)):
+        from . import digital_scope
+        rows = db.query(conn, "SELECT plot,sub_plot FROM ai_inspection_site WHERE is_enabled=1 ORDER BY plot,sub_plot")
+        return digital_scope.filter_plots(rows, digital_scope.plots(conn))
+
+    @site.post("/installer/claim", dependencies=[Depends(installer)])
+    def installer_claim(body: SitePatch, conn=Depends(get_conn)):
+        from . import digital_scope, enroll
+        pair = (body.plot, body.sub_plot)
+        with db.transaction(conn):
+            site_row = db.one(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s "
+                                    "AND is_enabled=1 FOR UPDATE", pair)
+            scope = digital_scope.plots(conn)
+            if not site_row or (scope is not None and body.plot not in scope):
+                raise HTTPException(404, "地块未启用")
+            machines = db.query(conn, "SELECT machine_id,last_heartbeat_at,last_seen_at,is_enabled,revoked_at "
+                                      "FROM ai_inspection_machine WHERE plot=%s AND sub_plot=%s FOR UPDATE", pair)
+            if len(machines) > 1 or any(m["last_seen_at"] or m["last_heartbeat_at"] or m["revoked_at"]
+                                       or not m["is_enabled"] for m in machines):
+                raise HTTPException(409, "此地块已有终端记录，请核对终端接入状态")
+            if db.one(conn, "SELECT id FROM ai_inspection_enroll WHERE plot=%s AND sub_plot=%s AND "
+                            "(used_at IS NOT NULL OR expire_at>%s) LIMIT 1", (*pair, clock.now())):
+                raise HTTPException(409, "此地块已有接入申请，请核对终端接入状态")
+            if not db.one(conn, "SELECT id FROM ai_inspection_point WHERE plot=%s AND sub_plot=%s "
+                                "AND is_deleted=0 AND record_type IN ('','截图') LIMIT 1", pair):
+                raise HTTPException(409, "请先在后台为此子地块配置截图点位")
+            machine = machines[0]["machine_id"] if machines else (body.sub_plot or body.plot) + "-01"
+            try:
+                code = enroll.create(conn, machine, *pair)
+            except ValueError as e:
+                raise HTTPException(409, str(e)) from None
+        return JSONResponse({"code": code}, headers={"Cache-Control": "no-store"})
+
     @site.post("/enroll/site")
     def enrollment_site(body: EnrollmentCode, conn=Depends(get_conn)):
         from . import enroll
@@ -367,7 +412,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                          scene: str = "", status: str = "", incomplete: bool = False, include_stats: bool = True, q: str = Query("", max_length=200),
                          page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100), conn=Depends(get_conn)):
         from . import camera_inventory as inventory
-        if status and status not in inventory.LABELS:
+        if status and status not in inventory.LABELS and not any(status in labels for labels in inventory.RUNTIME_DETAILS.values()):
             raise HTTPException(422, "状态筛选无效")
         data = inventory.snapshot(conn, ctx, plot=plot, sub_plot=sub_plot, brand=brand,
                                   scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats)
