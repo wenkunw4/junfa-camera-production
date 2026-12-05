@@ -179,13 +179,14 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
         from ai_inspection_server.app import camera_inventory, cells, digital_scope
         from ai_inspection_server.app import clock, runtime_settings
         from datetime import timedelta
-        cutoff = clock.now() - timedelta(minutes=runtime_settings.offline_minutes(conn, 15))
+        now = clock.now()
+        cutoff = now - timedelta(minutes=runtime_settings.offline_minutes(conn, 15))
         hosts = {}
         for machine in db.query(conn, "SELECT sub_plot,machine_id,last_heartbeat_at FROM ai_inspection_machine "
                                       "WHERE plot=%s AND is_enabled=1 AND revoked_at IS NULL", (plot,)):
             heartbeat = machine["last_heartbeat_at"]
             hosts.setdefault(machine["sub_plot"], []).append(dict(id=machine["machine_id"], heartbeat=heartbeat,
-                                                                  online=bool(heartbeat and heartbeat >= cutoff)))
+                                                                  online=bool(heartbeat and cutoff <= heartbeat <= now)))
         samples = {r["record_id"]: r for r in db.query(conn, "SELECT r.* FROM ai_inspection_point_runtime r "
                    "JOIN ai_inspection_point p ON p.record_id=r.record_id WHERE p.plot=%s AND p.is_deleted=0", (plot,))}
         vault = _vault()
@@ -215,6 +216,8 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
                 sample = None
             base = {"在线":"healthy", "离线":"offline", "未上线":"unlaunched", "信息缺失":"incomplete"}[row["display_status"]]
             state, reason, analysis, error = camera_inventory.runtime_labels(base, sample, group)
+            if reason == "客户端离线":
+                row["offline_hosts"] = [{"id": h["id"], "heartbeat": h["heartbeat"]} for h in group if h["heartbeat"]]
             row.update(display_status=camera_inventory.LABELS[state], offline_reason=reason, analysis_status=analysis,
                        runtime_detail=camera_inventory.runtime_detail(state, reason, analysis), runtime_error=error, runtime_at=sample["checked_at"] if sample else None, last_ai_at=sample["last_ai_at"] if sample else None)
         return dict(plot=plot, plots=plots, sites=sites, rules=rules, scenes=scenes, templates=templates, rows=rows,
