@@ -93,7 +93,9 @@ def sites(request: Request):
     columns = ("plot", "sub_plot", "is_enabled", "channel", "mirror_feishu", "hub_records_only", "tw_owner_id", "tw_room_id", "tw_cust_id")
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
         rows = digital_scope.filter_plots(list_sites(conn), digital_scope.plots(conn))
-        return [{name: row[name] for name in columns} for row in rows]
+        from ai_inspection_server.app.plot_projects import mapping
+        projects = mapping(conn)
+        return [dict({name: row[name] for name in columns}, project=projects.get(row["plot"], "")) for row in rows]
 
 
 @router.patch("/sites")
@@ -177,8 +179,11 @@ def machines(request: Request):
                               "THEN 1 ELSE 0 END AS can_issue_code "
                               "FROM ai_inspection_machine ORDER BY plot,sub_plot,machine_id")
         rows = digital_scope.filter_plots(rows, digital_scope.plots(conn))
+        from ai_inspection_server.app.plot_projects import mapping
+        projects = mapping(conn)
         now = clock.now()
         for row in rows:
+            row["project"] = projects.get(row["plot"], "")
             heartbeat = row["last_heartbeat_at"]
             deadline = heartbeat + timedelta(minutes=minutes) if heartbeat else None
             enabled = row["is_enabled"] and not row["revoked_at"]

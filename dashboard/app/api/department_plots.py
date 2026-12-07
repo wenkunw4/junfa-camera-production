@@ -2,7 +2,7 @@
 from threading import Lock
 from time import monotonic
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from pymysql.err import IntegrityError
 
@@ -67,7 +67,10 @@ def list_mappings(request: Request):
         selected = digital_scope.plots(conn)
         plots = [row["plot"] for row in digital_scope.filter_plots(db.query(conn, PLOTS + " ORDER BY plot"), selected)]
         rows = digital_scope.filter_plots(rows, selected)
-    return dict(rows=rows, plots=plots, departments=departments)
+        from ai_inspection_server.app.plot_projects import mapping
+        projects = mapping(conn)
+    return dict(rows=rows, plots=plots, departments=departments,
+                plot_projects={plot: projects[plot] for plot in plots if plot in projects})
 
 
 @router.post("")
@@ -105,12 +108,17 @@ class FunctionalGrant(BaseModel):
     role: str = Field(default="overview", pattern=r"^(overview|point_maintainer)$")
 
 
+def role_rows(conn):
+    return db.query(conn, "SELECT department_id,department_name,role FROM camera_management_department_role "
+                          "ORDER BY role,department_name")
+
+
 @router.get("/roles")
-def list_roles(request: Request):
+def list_roles(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
     departments = display_directory(request)
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
-        rows = db.query(conn, "SELECT department_id,department_name,role FROM camera_management_department_role "
-                              "ORDER BY role,department_name")
+        rows = role_rows(conn)
     return dict(rows=rows, departments=departments)
 
 
@@ -134,4 +142,5 @@ def update_functional_role(change: FunctionalGrant, request: Request):
         elif not db.execute(conn, "DELETE FROM camera_management_department_role "
                                   "WHERE department_id=%s AND role=%s", (key,change.role)):
             raise HTTPException(409, "该部门没有可移除的对应权限")
-    return {"ok": True}
+        rows = role_rows(conn)
+    return {"ok": True, "rows": rows}

@@ -12,7 +12,7 @@
   <button type="button" id="client-refresh" class="secondary">刷新客户端</button>
   <button type="button" id="client-publish-selected" class="primary" disabled>批量发布</button>
  </div></div>
- <div class="point-filters"><label>搜索客户端<input id="client-filter" type="search" placeholder="客户端、地块、版本或状态"></label></div>
+ <div class="point-filters"><label>项目<select id="client-project"></select></label><label>搜索客户端<input id="client-filter" type="search" placeholder="客户端、地块、版本或状态"></label></div>
  <p id="client-release-status" class="client-release-status" role="status">正在读取客户端…</p>
  <div class="table-scroll"><table><thead><tr>
   <th><input type="checkbox" id="client-select-all" aria-label="选择当前筛选客户端"></th><th>客户端</th><th>标准地块 / 子地块</th>
@@ -32,7 +32,7 @@
   <div class="point-actions"><button class="primary" id="client-package-save" type="submit">保存升级包</button></div>
  </form>
 </dialog>
-<div id="generic-config"><p role="status" id="message">正在读取配置…</p><section class="panel"><div class="filters"><input type="search" id="filter" placeholder="搜索当前栏目" aria-label="搜索配置"></div><div class="table-scroll"><table><thead><tr id="head"></tr></thead><tbody id="config-rows"></tbody></table></div></section></div>
+<div id="generic-config"><p role="status" id="message">正在读取配置…</p><section class="panel"><div class="filters"><label id="config-project-label" hidden>项目 <select id="config-project"></select></label><input type="search" id="filter" placeholder="搜索当前栏目" aria-label="搜索配置"></div><div class="table-scroll"><table><thead><tr id="head"></tr></thead><tbody id="config-rows"></tbody></table></div></section></div>
 <dialog id="client-release-dialog" class="detail-dialog" aria-labelledby="client-release-caption">
  <header><h2 id="client-release-caption">发布客户端更新</h2><button type="button" class="close-button" id="client-release-close" aria-label="关闭发布窗口">×</button></header>
  <form id="client-release-form" class="detail-body">

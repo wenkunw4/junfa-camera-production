@@ -1,17 +1,23 @@
 "use strict";
 const endpoint = "/api/manage/department-plots/roles";
-const select = document.querySelector("select");
+const select = document.querySelector("#department");
+const addButton = document.querySelector("form button");
+let departments = {};
 const message = document.querySelector("#message");
 let busy = false;
 const labels = {admin:"管理权限",overview:"职能权限 · 只读",point_maintainer:"智能化部门权限"};
 async function api(options) {
-  const res = await fetch(endpoint, options);
+  const res = await fetch(endpoint, {...options,cache:"no-store"});
   const data = await res.json();
   if (!res.ok) throw new Error(data.detail || "请求失败");
   return data;
 }
 async function load() {
-  const {departments,rows} = await api();
+  const result = await api();
+  departments = result.departments;
+  render(result.rows);
+}
+function render(rows) {
   const assigned = new Set(rows.map(row => row.department_id));
   select.replaceChildren(new Option("请选择部门",""));
   const names = Object.values(departments);
@@ -39,12 +45,19 @@ async function load() {
 async function change(id, grant, role) {
   if (busy) return;
   busy = true;
+  addButton.disabled = true;
+  addButton.textContent = "正在保存…";
+  message.textContent = "正在保存权限…";
   try {
-    await api({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({department_id:id,grant,role})});
-    message.textContent = "权限已更新";
-    await load();
+    const {rows} = await api({method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({department_id:id,grant,role})});
+    render(rows);
+    message.textContent = grant ? "已添加「"+departments[id]+"」的"+labels[role] : "权限已移除";
   } catch (e) { message.textContent = e.message; }
-  finally { busy = false; }
+  finally {
+    busy = false;
+    addButton.disabled = false;
+    addButton.textContent = "添加权限";
+  }
 }
 document.querySelector("form").onsubmit = event => { event.preventDefault(); change(select.value,true,document.querySelector("#role").value); };
 load().then(() => { document.querySelector("#message").textContent = ""; }).catch(e => { message.textContent=e.message; });

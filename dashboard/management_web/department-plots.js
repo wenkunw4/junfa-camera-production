@@ -13,6 +13,8 @@ async function api(options) {
 function edit(row) {
   previous = row;
   el("dept").value = row?.department_id || "";
+  el("project").value = data.plot_projects[row?.plot] || "";
+  loadPlots();
   el("plot").value = row?.plot || "";
   el("editor").hidden = false;
   el("dept").focus();
@@ -41,13 +43,21 @@ function render() {
   }
   if (!el("rows").children.length) el("rows").insertRow().insertCell().textContent = "没有匹配的映射";
 }
+function loadPlots() {
+  const project = el("project").value;
+  const plots = data.plots.filter(plot => !project || data.plot_projects[plot] === project);
+  el("plot").replaceChildren(new Option("请选择地块",""), ...plots.map(plot => new Option(plot,plot)));
+}
+el("project").onchange = loadPlots;
 async function load() {
   data = await api();
   const departments = Object.entries(data.departments).sort((a,b) => a[1].localeCompare(b[1],"zh"));
   const counts = new Map();
   for (const [,name] of departments) counts.set(name,(counts.get(name)||0)+1);
   el("dept").replaceChildren(new Option("请选择部门",""), ...departments.map(([id,name]) => new Option(counts.get(name)>1 ? name+" · "+id : name,id)));
-  el("plot").replaceChildren(new Option("请选择地块",""), ...data.plots.map(p => new Option(p,p)));
+  const projects = [...new Set(Object.values(data.plot_projects || {}))].sort((a,b)=>a.localeCompare(b,"zh"));
+  el("project").replaceChildren(new Option("所有项目",""), ...projects.map(project=>new Option(project,project)));
+  loadPlots();
   render();
   el("panel").hidden = false;
 }

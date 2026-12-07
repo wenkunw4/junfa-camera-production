@@ -408,13 +408,13 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     ops = APIRouter(prefix=API_PREFIX + "/admin", dependencies=[Depends(admin)])
 
     @ops.get("/cameras")
-    def camera_inventory(plot: str = "", sub_plot: Optional[str] = None, brand: str = "",
+    def camera_inventory(plot: str = "", project: str = "", sub_plot: Optional[str] = None, brand: str = "",
                          scene: str = "", status: str = "", incomplete: bool = False, include_stats: bool = True, q: str = Query("", max_length=200),
                          page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100), conn=Depends(get_conn)):
         from . import camera_inventory as inventory
         if status and status not in inventory.LABELS and not any(status in labels for labels in inventory.RUNTIME_DETAILS.values()):
             raise HTTPException(422, "状态筛选无效")
-        data = inventory.snapshot(conn, ctx, plot=plot, sub_plot=sub_plot, brand=brand,
+        data = inventory.snapshot(conn, ctx, plot=plot, project=project, sub_plot=sub_plot, brand=brand,
                                   scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats)
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 

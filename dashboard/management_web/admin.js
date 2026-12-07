@@ -36,7 +36,7 @@ if (typeof document !== 'undefined') (() => {
   }
   function params(size=25,p=page) {
     const q=new URLSearchParams({page:p,size,incomplete:view==='quality',include_stats:false});
-    for(const [id,key] of [['search','q'],['plot','plot'],['brand','brand'],['scene','scene'],['status-filter','status']]) if($(id).value) q.set(key,$(id).value);
+    for(const [id,key] of [['search','q'],['project','project'],['plot','plot'],['brand','brand'],['scene','scene'],['status-filter','status']]) if($(id).value) q.set(key,$(id).value);
     if($('sub-plot').value) q.set('sub_plot',$('sub-plot').value==='__none__'?'':$('sub-plot').value);
     return q;
   }
@@ -50,6 +50,7 @@ if (typeof document !== 'undefined') (() => {
     message(''); $('loading').hidden=false; $('content').hidden=true; $('refresh').disabled=true; $('export').disabled=true;
     try {
       const scope=new URLSearchParams();
+      if($('project').value) scope.set('project',$('project').value);
       if($('plot').value) scope.set('plot',$('plot').value);
       if($('sub-plot').value) scope.set('sub_plot',$('sub-plot').value==='__none__'?'':$('sub-plot').value);
       const key=scope.toString();
@@ -227,6 +228,7 @@ if (typeof document !== 'undefined') (() => {
     $('pagination-info').textContent=`共 ${data.total} 台 · 本页 ${data.rows.length} 台`;
     $('page-number').textContent=`${page} / ${Math.max(1,Math.ceil(data.total/25))}`;
     $('prev').disabled=page<=1; $('next').disabled=page*25>=data.total;
+    options('project',data.options.projects || [],'所有项目');
     options('plot',data.options.plots,'全部标准地块'); options('sub-plot',data.options.sub_plots,'全部子地块'); options('brand',data.options.brands,'全部品牌'); options('scene',data.options.scenes,'全部场景');
     $('sync-time').textContent=data.sync?`飞书最近同步成功 ${time(data.sync.last_ok)}${data.sync.errors?' · 连续同步失败 '+data.sync.errors+' 次':''}`:'暂无同步记录';
     if(data.sync?.errors) message('飞书同步近期失败，当前展示上次成功同步的数据，请检查中台同步任务。');
@@ -298,7 +300,7 @@ if (typeof document !== 'undefined') (() => {
       finally { if(detailId===target) $('reveal').disabled=false; }
     };
   }
-  function reset() { for(const id of ['search','plot','sub-plot','brand','scene','status-filter']) $(id).value=''; page=1; load(); }
+  function reset() { for(const id of ['search','project','plot','sub-plot','brand','scene','status-filter']) $(id).value=''; page=1; load(); }
   function selectAdminLogin(isAdmin) {
     $('admin-sign-in').hidden=!isAdmin;
     $('point-sign-in').hidden=isAdmin;
@@ -346,7 +348,7 @@ if (typeof document !== 'undefined') (() => {
     if(b.dataset.site!==undefined) { const s=data.sites[Number(b.dataset.site)]; $('plot').value=s.plot; $('sub-plot').value=''; switchView('cameras'); }
     if(b.dataset.detail) showDetail(b.dataset.detail);
   });
-  for(const id of ['plot','sub-plot','brand','scene','status-filter']) $(id).onchange=()=>{ if(id==='plot') $('sub-plot').value=''; page=1; load(); };
+  for(const id of ['project','plot','sub-plot','brand','scene','status-filter']) $(id).onchange=()=>{ if(id==='project') $('plot').value=''; if(id==='plot' || id==='project') $('sub-plot').value=''; page=1; load(); };
   $('search').maxLength=200; $('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;load();},300);};
   $('misjudge-panel').addEventListener('click', event => {
     const plot = event.target.closest('[data-analysis-plot]')?.dataset.analysisPlot;

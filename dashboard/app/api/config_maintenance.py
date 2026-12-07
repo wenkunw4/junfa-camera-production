@@ -24,11 +24,11 @@ COLUMNS = {
     "templates": {"摄像头厂家":"brand", "路径前缀":"path_prefix", "码流后缀":"stream_suffix"},
 }
 FIELDS = {
-    "sites": list(COLUMNS["sites"]), "templates": list(COLUMNS["templates"]),
+    "sites": ["项目", *COLUMNS["sites"]], "templates": list(COLUMNS["templates"]),
     "rules": ["规则编码","场景","摄像头位置分类","Prompts","工作开始时间","工作时长","记录方式","状态","职能负责人","复核人员"],
     "models": [PLOT,SUB,PUSH_GROUP,"厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限","todesk远程信息","ip/电脑密码/摄像头账号/密码","状态","信息人员","智能化责任人"],
     "releases": [PLOT,SUB,"目标版本","安装包URL","SHA256","是否升级","中台接入码","备注"],
-    "roster": [PLOT,"项目","项目总姓名","地块主任姓名","地块环境主管姓名","地块秩序主管姓名"],
+    "roster": [PLOT,"项目总姓名","地块主任姓名","地块环境主管姓名","地块秩序主管姓名"],
 }
 SECRET = {"API KEY","todesk远程信息","ip/电脑密码/摄像头账号/密码","中台接入码"}
 STRUCTURED = {"推送群","信息人员","智能化责任人","复核人员","职能负责人"}
@@ -66,7 +66,7 @@ def fields_for(kind, row, vault):
 
 def labels(kind, fields):
     if kind == "roster":
-        return list(dict.fromkeys(FIELDS[kind]+sorted(set(fields)-{"序号","SourceID"})))
+        return list(dict.fromkeys(FIELDS[kind]+sorted(set(fields)-{"序号","SourceID","项目"})))
     return FIELDS[kind]
 
 
@@ -113,6 +113,11 @@ def records(kind: str, request: Request):
                            upgrade_result=field(fields, "升级结果"))
         else:
             rows = db.query(conn,f"SELECT {ident} AS item_key,{cols} FROM {table} WHERE {condition} ORDER BY {cols}",args)
+        if kind in PLOT_CONFIG:
+            from ai_inspection_server.app.plot_projects import mapping
+            projects = mapping(conn)
+            for item in rows:
+                item["project"] = projects.get(item["plot"], "")
         return digital_scope.filter_plots(rows, digital_scope.plots(conn)) if kind in PLOT_CONFIG else rows
 
 
@@ -131,6 +136,9 @@ def form(kind: str, request: Request, key: str = ""):
         if kind == "models" and row:
             site = model_site(conn, row["plot"], row["sub_plot"])
             fields[PUSH_GROUP] = push_group_ids(site["push_group_json"]) if site else []
+        if kind == "sites" and row:
+            project = db.one(conn, "SELECT project FROM ai_inspection_plot_project WHERE plot=%s", (row["plot"],))
+            fields["项目"] = project["project"] if project else ""
         available = labels(kind,fields)
         if not key and kind == "roster":
             sample = db.one(conn,f"SELECT fields_enc FROM {table} WHERE {condition} ORDER BY id LIMIT 1",args)
@@ -157,6 +165,10 @@ def form(kind: str, request: Request, key: str = ""):
             if kind == "models":
                 for site in sites:
                     site["push_groups"] = "\n".join(push_group_ids(site.pop("push_group_json")))
+            from ai_inspection_server.app.plot_projects import mapping
+            projects = mapping(conn)
+            for site in sites:
+                site["project"] = projects.get(site["plot"], "")
     return dict(fields=items,version=vault.digest(fields),impact=impact,sites=digital_scope.filter_plots(sites, allowed))
 
 
@@ -185,6 +197,9 @@ def save(kind: str, body: Edit, request: Request):
             if not current_site or (row["plot"], row["sub_plot"]) != (current_site["plot"], current_site["sub_plot"]):
                 raise HTTPException(409,"配置已有变更，请重新打开")
             fields[PUSH_GROUP] = push_group_ids(site["push_group_json"]) if site else []
+        if kind == "sites" and row:
+            project = db.one(conn, "SELECT project FROM ai_inspection_plot_project WHERE plot=%s FOR UPDATE", (row["plot"],))
+            fields["项目"] = project["project"] if project else ""
         if (body.key and not row) or body.version != vault.digest(fields):
             raise HTTPException(409,"配置已有变更，请重新打开")
         permitted = set(labels(kind,fields))
@@ -283,6 +298,11 @@ def save(kind: str, body: Edit, request: Request):
             if exc.args[0]==1062:
                 raise HTTPException(409,"该配置已存在") from None
             raise
+        if kind == "sites" and "项目" in body.changes:
+            project_name = text(fields["项目"])
+            if not project_name or len(project_name) > 128:
+                raise HTTPException(422, "项目名称须为 1 至 128 个字符")
+            hub.upsert(conn, "ai_inspection_plot_project", [dict(plot=plot, project=project_name)], update_cols=["project"])
         if kind=="sites" and not row and allowed is not None:
             digital_scope.include_plot(conn, plot)
         if kind!="templates":

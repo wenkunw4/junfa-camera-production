@@ -177,12 +177,18 @@ def dispatched_categories(conn, order_scope, args):
     return counts
 
 
-def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status="", q="", page=1, size=25, incomplete=False, include_stats=True):
+def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="", status="", q="", page=1, size=25, incomplete=False, include_stats=True):
     now = clock.now()
     digital_plots = digital_scope.plots(conn)
+    track_rollout = digital_plots is not None
     machines = db.query(conn, "SELECT machine_id, plot, sub_plot, cur_version, last_heartbeat_at, is_enabled, revoked_at "
                              "FROM ai_inspection_machine")
     registered_sites = db.query(conn, "SELECT plot,sub_plot FROM ai_inspection_site WHERE plot<>''")
+    from .plot_projects import mapping
+    projects = mapping(conn)
+    project_plots = {name for name, value in projects.items() if value == project} if project else None
+    if project_plots is not None:
+        digital_plots = project_plots if digital_plots is None else digital_plots & project_plots
     machines = digital_scope.filter_plots(machines, digital_plots)
     registered_sites = digital_scope.filter_plots(registered_sites, digital_plots)
     reported_pairs = {(m["plot"],m["sub_plot"]) for m in machines if m["last_heartbeat_at"]}
@@ -224,7 +230,7 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             missing.append('configured_status')
         p['missing'] = missing
         eligible = not missing
-        state = ('unlaunched' if digital_plots is not None and (p['plot'],p['sub_plot']) not in reported_pairs
+        state = ('unlaunched' if track_rollout and (p['plot'],p['sub_plot']) not in reported_pairs
                  else classify(p))
         state, reason, analysis, runtime_error = runtime_labels(state, sample, hosts)
         # 不返回原始字段、完整 RTSP 或错误原文（旧日志可能含明文密码）。
@@ -291,7 +297,7 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
         detail_counts = Counter(r["runtime_detail"] for r in scope_rows)
         selected["runtime_details"] = {parent: {label: detail_counts[label] for label in labels}
                                        for parent, labels in RUNTIME_DETAILS.items()}
-        selected.update(total=len(scope_rows), sites=len(rollout_sites) if digital_plots is not None else sum(bool(g['plot']) for g in sites),
+        selected.update(total=len(scope_rows), sites=len(rollout_sites) if track_rollout else sum(bool(g['plot']) for g in sites),
                         eligible=counts['healthy']+counts['offline'],
                         runtime_reported=sum(bool(r['runtime_at']) for r in scope_rows),
                         missing_plot=sum(not r["plot"] for r in scope_rows), machines=len(distinct_hosts), machines_online=sum(m["online"] for m in distinct_hosts.values()),
@@ -376,7 +382,7 @@ def snapshot(conn, ctx, *, plot="", sub_plot=None, brand="", scene="", status=""
             "brands": [{"name": name, "count": count} for name, count in (Counter(r["brand"] for r in scope_rows).most_common() if include_stats else [])],
             "scenes": [{"name": name, "count": count} for name, count in (Counter(r["scene"] for r in scope_rows).most_common() if include_stats else [])],
             "sites": sites, "order_sites": order_sites, "terminals": terminals, "unlaunched_plots": unlaunched_plots, "rows": page_rows, "total": len(rows), "page": page, "size": size,
-            "options": {"plots": sorted({site_plot for site_plot,_ in site_pairs}),
+            "options": {"projects": sorted(set(projects.values())), "plots": sorted({site_plot for site_plot,_ in site_pairs}),
                         "sub_plots": sorted({site_sub for site_plot,site_sub in site_pairs if not plot or site_plot == plot}),
                         "brands": sorted({r["brand"] for r in all_rows}), "scenes": sorted({r["scene"] for r in all_rows})}}
 

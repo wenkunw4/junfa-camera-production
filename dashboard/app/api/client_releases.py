@@ -40,6 +40,10 @@ def clients(request: Request):
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
         rows = db.query(conn, CLIENTS + " ORDER BY m.plot,m.sub_plot,m.machine_id")
         rows = digital_scope.filter_plots(rows, digital_scope.plots(conn))
+        from ai_inspection_server.app.plot_projects import mapping
+        projects = mapping(conn)
+        for row in rows:
+            row["project"] = projects.get(row["plot"], "")
         try:
             releases = {row["machine_pk"]: row for row in db.query(
                 conn, "SELECT machine_pk,plot,sub_plot,dispatch_id,target_version,published_at,sent_at,"

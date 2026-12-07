@@ -293,3 +293,14 @@ def test_digital_scope_limits_sites_and_marks_all_unlaunched_cameras(client, con
         created_at=now, last_heartbeat_at=now))
     result = client.get(API, headers=ADMIN, params={"plot":plot,"sub_plot":sub}).json()
     assert result["summary"]["unlaunched"] == 0
+
+
+def test_project_selection_limits_inventory_and_counts(client, synced, conn):
+    from app import db
+    from conftest import PLOT_A
+
+    db.insert(conn, "ai_inspection_plot_project", dict(plot=PLOT_A, project="联动测试项目"))
+    result = client.get(API, headers=ADMIN, params={"project": "联动测试项目"}).json()
+    assert result["options"]["plots"] == [PLOT_A]
+    assert result["total"] == result["summary"]["total"] == 2
+    assert {row["plot"] for row in result["rows"]} == {PLOT_A}

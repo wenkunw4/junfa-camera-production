@@ -6,7 +6,7 @@
   const sections = {
     sites: {
       title:"地块派单渠道", description:"维护地块派单渠道、天问项目映射及飞书镜像。",
-      columns:{plot:"标准地块",sub_plot:"子地块",channel:"派单渠道",tw_owner_id:"天问项目 ID"},
+      columns:{project:"项目",plot:"标准地块",sub_plot:"子地块",channel:"派单渠道",tw_owner_id:"天问项目 ID"},
       fields:[
         ["channel","派单渠道",Object.entries(dispatch)], ["mirror_feishu","同步写入飞书","checkbox"],
         ["hub_records_only","巡检记录仅存中台（关闭本地块飞书业务表读写）","checkbox"],
@@ -24,7 +24,7 @@
     },
     machines: {
       title:"终端接入状态", description:"离线起算时间为最后心跳加上终端离线阈值。可搜索“离线”查看需要排查的终端。",
-      columns:{machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"版本",access_status:"接入状态",online_status:"在线状态",last_heartbeat_at:"最后心跳",offline_since:"离线起算时间",offline_reason:"离线依据"}
+      columns:{project:"项目",machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"版本",access_status:"接入状态",online_status:"在线状态",last_heartbeat_at:"最后心跳",offline_since:"离线起算时间",offline_reason:"离线依据"}
     },
     alerts:{title:"终端告警参数", description:"设置离线和巡检停滞阈值。后台任务约每 30 秒读取一次。"},
     sync:{title:"飞书同步参数", description:"设置中台检查和全量复查间隔，从下一轮同步开始生效。"},
@@ -40,10 +40,15 @@
 
   if (section === "machines") {
     $("installer-tools").hidden = false;
-    const plot = $("machine-plot"), sub = $("machine-sub");
+    const project = $("machine-project"), plot = $("machine-plot"), sub = $("machine-sub");
     let sites = [];
     plot.onchange = () => {
       sub.replaceChildren(...sites.filter(s => s.plot === plot.value).map(s => new Option(s.sub_plot || "无子地块",s.sub_plot)));
+    };
+    project.onchange = () => {
+      const plots = [...new Set(sites.filter(site=>!project.value || site.project===project.value).map(site=>site.plot))];
+      plot.replaceChildren(...plots.map(name=>new Option(name,name)));
+      plot.onchange();
     };
     $("add-machine").onclick = async () => {
       const button = $("add-machine");
@@ -51,8 +56,9 @@
       try {
         sites = (await api("/api/manage/hub/sites")).filter(s => Number(s.is_enabled) === 1);
         if (!sites.length) throw new Error("请先在基础数据中登记并启用地块与子地块。");
-        plot.replaceChildren(...[...new Set(sites.map(s=>s.plot))].map(p => new Option(p,p)));
-        plot.onchange();
+        const names = [...new Set(sites.map(site=>site.project).filter(Boolean))];
+        project.replaceChildren(new Option("所有项目",""), ...names.map(name=>new Option(name,name)));
+        project.onchange();
         $("machine-id").value = "";
         $("machine-message").textContent = "";
         $("machine-dialog").showModal();
@@ -111,7 +117,16 @@
   function renderRecords() {
     const query = $("search").value.toLowerCase().trim();
     const columns = Object.keys(config.columns);
-    const matches = rows.filter(row=>columns.some(k=>String(display(k,row[k])).toLowerCase().includes(query)));
+    const project = $("hub-project");
+    if (columns.includes("project")) {
+      $("hub-project-label").hidden = false;
+      const active = project.value;
+      const names = [...new Set(rows.map(row=>row.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
+      project.replaceChildren(new Option("所有项目",""), ...names.map(name=>new Option(name,name)));
+      project.value = names.includes(active) ? active : "";
+    }
+    const matches = rows.filter(row=>(!project.value || row.project===project.value) &&
+      columns.some(k=>String(display(k,row[k])).toLowerCase().includes(query)));
     $("rows").replaceChildren();
     for (const row of matches) {
       const tr = $("rows").insertRow();
@@ -194,6 +209,7 @@
   $("close").onclick = () => { if (!$("edit").querySelector("button").disabled) $("editor").close(); };
   $("editor").oncancel = event => { if ($("edit").querySelector("button").disabled) event.preventDefault(); };
   $("search").oninput = renderRecords;
+  $("hub-project").onchange = renderRecords;
   $("enroll-close").onclick = () => $("enroll-dialog").close();
   $("enroll-dialog").onclose = () => { $("enroll-code").value = ""; };
   if (config.columns) {

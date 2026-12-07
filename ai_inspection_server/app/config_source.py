@@ -18,6 +18,8 @@ def database_owned(table: str) -> bool:
         raise RuntimeError("Invalid AI_INSPECTION_CONFIG_SOURCE")
     if mode == "database" or (mode == "database_points" and table == "points"):
         return True
+    if table == "roster" and os.environ.get("AI_INSPECTION_ROSTER_SOURCE") == "database":
+        return True
     if table == "releases":
         releases = os.environ.get("AI_INSPECTION_RELEASE_SOURCE", "database")
         if releases not in ("feishu", "database"):

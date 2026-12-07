@@ -302,14 +302,20 @@
     $('point-content').hidden=true;
     message('正在读取点位…');
     try {
-      const result = await api(plot ? '?plot='+encodeURIComponent(plot) : '', {signal:pointLoadController.signal});
+      const project = $('point-project').value;
+      const query = new URLSearchParams({plot,project});
+      const result = await api('?'+query, {signal:pointLoadController.signal});
       if (id!==requestId) return;
       selected.clear();
       data = result;
       $('point-login').hidden=true;
       $('point-logout').hidden=!data.writable;
       if (!data.plots.length) {message('当前账号没有可维护的标准地块。'); return;}
-      options($('point-plot'), data.plots.map(item => [item,item]), data.all_plots ? '所有地块' : undefined);
+      const projects = [...new Set(Object.values(data.plot_projects || {}))].sort((a,b)=>a.localeCompare(b,'zh'));
+      options($('point-project'), projects.map(name=>[name,name]), '所有项目');
+      $('point-project').value=project;
+      const plots = data.plots.filter(name=>!project || data.plot_projects[name]===project);
+      options($('point-plot'), plots.map(item => [item,item]), data.all_plots ? '所有地块' : undefined);
       $('point-plot').value=data.plot;
       options($('point-sub'), [...new Set(data.sites.map(site=>site.sub_plot).filter(Boolean))].map(sub => [sub,sub]),'全部子地块');
       $('point-add').disabled=data.writable && (!data.plot || !data.sites.some(site=>site.sub_plot) || !data.rules.length);
@@ -586,6 +592,7 @@
     $('point-state').dispatchEvent(new Event('input'));
     $('point-metrics').querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
   });
+  $('point-project').onchange=()=>load('');
   $('point-plot').onchange=event=>load(event.target.value);
   for(const id of ['point-sub','point-state','point-search']) $(id).oninput=()=>{page=1;selected.clear();render();};
   $('point-prev').onclick=()=>{page--;render();};

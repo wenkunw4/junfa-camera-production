@@ -62,6 +62,14 @@ from app import db, migrate
 
 config = migrate.load()
 migrate.run(config)
+if (Path("migrations") / "017_plot_project.sql").is_file():
+    import json
+    from app.crypto import Vault
+    from app.plot_projects import roster_seed
+
+    with db.session(config.db) as conn:
+        report = roster_seed(conn, Vault(config.api.data_key))
+    print("项目映射导入 " + json.dumps(report, ensure_ascii=False))
 with db.session(config.db, autocommit=True) as conn:
     required = ("012_point_photos.sql", "013_client_releases.sql")
     inventory_migration = "014_camera_inventory_projection.sql"

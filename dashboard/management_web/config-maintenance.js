@@ -10,6 +10,12 @@ const sections = {
 };
 const kind = new URLSearchParams(location.search).get("kind");
 const [title, headings, columns] = sections[kind];
+const hasProjects = columns.includes("plot");
+if (hasProjects) {
+  headings.unshift("项目");
+  columns.unshift("project");
+  $("config-project-label").hidden = false;
+}
 const url = "/api/manage/config/"+kind;
 const configForm = $("editor").querySelector("form");
 let rows=[], currentKey="", version="", generation=0, saving=false;
@@ -25,7 +31,15 @@ function render() {
   const body=$("config-rows");
   body.replaceChildren();
   const query=$("filter").value.trim().toLowerCase();
-  const matches=rows.filter(row=>columns.some(k=>String(row[k]??"").toLowerCase().includes(query)));
+  const projectSelect = $("config-project");
+  const project = projectSelect.value;
+  if (hasProjects) {
+    const names = [...new Set(rows.map(row=>row.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
+    projectSelect.replaceChildren(new Option("所有项目",""),...names.map(name=>new Option(name,name)));
+    projectSelect.value = names.includes(project) ? project : "";
+  }
+  const matches=rows.filter(row=>(!projectSelect.value || row.project===projectSelect.value) &&
+    columns.some(k=>String(row[k]??"").toLowerCase().includes(query)));
   for(const row of matches) {
     const tr=body.insertRow();
     for(const k of columns) tr.insertCell().textContent=row[k] || "—";
@@ -94,6 +108,18 @@ async function openEditor(key) {
         sub.disabled = !options.length;
         updateGroups();
       };
+      const projectLabel = document.createElement("label");
+      projectLabel.textContent = "项目";
+      const project = document.createElement("select");
+      const names = [...new Set(data.sites.map(site=>site.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
+      project.replaceChildren(new Option("所有项目",""),...names.map(name=>new Option(name,name)));
+      projectLabel.append(project);
+      plot.closest("label").before(projectLabel);
+      project.onchange = () => {
+        const names = [...new Set(data.sites.filter(site=>!project.value || site.project===project.value).map(site=>site.plot))];
+        plot.replaceChildren(...names.map(name=>new Option(name,name)));
+        updateSubplots();
+      };
       plot.required=true;
       plot.onchange=updateSubplots;
       if (sub) sub.onchange=updateGroups;
@@ -115,6 +141,7 @@ $("close").onclick=()=>{if(!saving)$("editor").close();};
 $("editor").oncancel=e=>{if(saving)e.preventDefault();};
 $("editor").onclose=()=>{generation++;$("fields").replaceChildren();};
 $("filter").oninput=render;
+$("config-project").onchange=render;
 configForm.onsubmit=async e=>{
   e.preventDefault(); if(saving)return;
   const changes={};
@@ -252,7 +279,13 @@ if (kind==="releases") {
 
   function renderClients() {
     const q = $("client-filter").value.trim().toLowerCase();
-    visible = clients.filter(row=>[row.machine_id,row.plot,row.sub_plot,row.cur_version,row.target_version,row.status]
+    const project = $("client-project");
+    const active = project.value;
+    const names = [...new Set(clients.map(row=>row.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
+    project.replaceChildren(new Option("所有项目",""),...names.map(name=>new Option(name,name)));
+    project.value = names.includes(active) ? active : "";
+    visible = clients.filter(row=>(!project.value || row.project===project.value) &&
+      [row.project,row.machine_id,row.plot,row.sub_plot,row.cur_version,row.target_version,row.status]
       .some(value=>String(value || "").toLowerCase().includes(q)));
     table.replaceChildren();
     for (const row of visible) {
@@ -349,6 +382,7 @@ if (kind==="releases") {
     }
   }
   $("client-refresh").onclick=()=>refreshClients();
+  $("client-project").onchange=()=>{ selected.clear(); renderClients(); };
   $("client-filter").oninput=()=>{ selected.clear(); renderClients(); };
   selectAll.onchange=()=>{
     for (const row of visible) {

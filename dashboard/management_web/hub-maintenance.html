@@ -13,7 +13,7 @@
   <header class="point-header"><div><h1 id="title">中台维护</h1><p id="description"></p></div></header>
   <p id="message" role="status">正在读取中台配置…</p>
   <section class="panel" id="records" hidden>
-    <div class="filters"><input id="search" type="search" placeholder="搜索当前栏目" aria-label="搜索当前栏目"></div>
+    <div class="filters"><label id="hub-project-label" hidden>项目 <select id="hub-project"></select></label><input id="search" type="search" placeholder="搜索当前栏目" aria-label="搜索当前栏目"></div>
     <div class="filters" id="installer-tools" hidden>
       <button type="button" class="secondary" id="add-machine">登记待安装终端</button>
     </div>
@@ -23,7 +23,7 @@
     <header><h2 id="machine-title">登记待安装终端</h2><button type="button" class="close-button" id="machine-close" aria-label="关闭">×</button></header>
     <form class="detail-body" id="machine-form">
       <div class="point-form-grid">
-        <label>标准地块<select id="machine-plot" required></select></label>
+        <label>项目<select id="machine-project"></select></label><label>标准地块<select id="machine-plot" required></select></label>
         <label>子地块<select id="machine-sub"></select></label>
         <label>终端标识<input id="machine-id" required maxlength="64" placeholder="例如：逸天峰4地块-01"></label>
       </div>
