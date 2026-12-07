@@ -39,8 +39,10 @@
   function renderCards(data) {
     const s = data.summary || {};
     const items = [
-      ["总审核量", String(s.total ?? 0), ""],
-      ["已拦截误判", `${s.blocked ?? 0}${s.dedup_blocked ? `（冷却${s.dedup_blocked}）` : ""}`, "accent-block"],
+      ["已完成模型审核", String(s.audit_completed ?? 0), "", "completed"],
+      ["审核通过 · 已推送天问", String(s.audit_passed_and_sent ?? 0), "accent-ok", "sent"],
+      ["审核通过 · 未确认派单", String((s.passed_confirm ?? 0) - (s.audit_passed_and_sent ?? 0)), "accent-warn"],
+      ["审核未通过 · 已拦截", String(s.blocked ?? 0), "accent-block", "blocked"],
       ["拦截/误判率", s.total ? ((s.reject_rate || 0) * 100).toFixed(1) + "%" : "—", "accent-block"],
       ["存疑放行", String(s.passed_uncertain ?? 0), "accent-warn"],
       ["降级放行 / 捞回", `${s.fallback_passed ?? 0} / ${s.rescued ?? 0}`, "accent-warn"],
@@ -48,8 +50,18 @@
     ];
     const box = $("cards");
     box.replaceChildren();
-    for (const [label, value, cls] of items) {
-      const card = document.createElement("div");
+    for (const [label, value, cls, filter] of items) {
+      const card = document.createElement(filter ? "button" : "div");
+      if (filter) {
+        card.type = "button";
+        card.onclick = () => {
+          $("audit-state").value = filter === "blocked" ? "blocked" : "";
+          $("audit-outcome").value = filter === "blocked" ? "" : filter;
+          $("verdict").value = "";
+          $("search").value = "";
+          load().catch(e => { $("message").textContent = e.message; });
+        };
+      }
       card.className = "audit-card" + (cls ? " " + cls : "");
       const sp = document.createElement("span");
       sp.textContent = label;
@@ -221,6 +233,7 @@
   async function load() {
     $("message").textContent = "正在读取二审记录…";
     const qs = new URLSearchParams({ days: $("days").value, limit: "200" });
+    if ($("audit-outcome").value) qs.set("outcome", $("audit-outcome").value);
     if ($("audit-state").value) qs.set("audit_state", $("audit-state").value);
     if ($("verdict").value) qs.set("verdict", $("verdict").value);
     if ($("plot").value) qs.set("plot", $("plot").value);
@@ -238,7 +251,7 @@
 
   $("detail-close").onclick = () => $("detail").close();
   $("refresh").onclick = () => load().catch(e => { $("message").textContent = e.message; });
-  for (const id of ["days", "audit-state", "verdict", "plot", "rule"]) {
+  for (const id of ["days", "audit-outcome", "audit-state", "verdict", "plot", "rule"]) {
     $(id).onchange = () => load().catch(e => { $("message").textContent = e.message; });
   }
   $("search").oninput = renderTable;

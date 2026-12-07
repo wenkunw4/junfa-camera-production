@@ -54,6 +54,14 @@ class ZhipuRateLimitError(ZhipuError):
     """智谱限流（429）"""
 
 
+class LocalModelLimitError(ZhipuRateLimitError):
+    """The local client could not acquire its rate or concurrency slot."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
 class ZhipuTimeoutError(ZhipuError):
     """智谱请求超时"""
 

@@ -38,6 +38,7 @@ from src.utils import (
     ZhipuAuthError,
     ZhipuError,
     ZhipuRateLimitError,
+    LocalModelLimitError,
     ZhipuServerError,
     ZhipuTimeoutError,
     compute_backoff,
@@ -301,9 +302,9 @@ class BaseAIProvider(AIProvider):
         bucket = self._rate_limiters[key]
         semaphore = self._concurrency_semaphores[key]
         if not bucket.acquire(blocking=True, timeout=timeout):
-            raise ZhipuRateLimitError(f"KEY {key[:8]} 令牌桶超时")
+            raise LocalModelLimitError("ai_local_qpm", "客户端每分钟请求配额等待超时")
         if not semaphore.acquire(blocking=True, timeout=timeout):
-            raise ZhipuRateLimitError(f"KEY {key[:8]} 并发信号量超时")
+            raise LocalModelLimitError("ai_local_concurrency", "客户端并发槽位等待超时")
         try:
             if single_attempt:
                 started = time.monotonic()

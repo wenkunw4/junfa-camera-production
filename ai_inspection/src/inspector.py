@@ -16,7 +16,7 @@ from datetime import time as dtime
 from pathlib import Path
 from typing import Any
 
-from src.utils import ZhipuRateLimitError, ZhipuTimeoutError
+from src.utils import LocalModelLimitError, ZhipuRateLimitError, ZhipuTimeoutError
 from src.ai_provider import AIProvider, AIResult, AIJSONError
 from src.config import AppConfig
 from src.event_tracker import Kind
@@ -471,7 +471,8 @@ class Inspector:
                     continue
                 except Exception as e:  # noqa: BLE001
                     self._ai_fail_streak += 1
-                    code = ('ai_rate_limit' if isinstance(e, ZhipuRateLimitError) else
+                    code = (e.code if isinstance(e, LocalModelLimitError) else
+                            'ai_provider_rate_limit' if isinstance(e, ZhipuRateLimitError) else
                             'ai_timeout' if isinstance(e, ZhipuTimeoutError) else 'ai_error')
                     _report_runtime(point_id, 'online', code)
                     level = log.error if self._ai_fail_streak >= AI_FAIL_ALERT_STREAK else log.warning

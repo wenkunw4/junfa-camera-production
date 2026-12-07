@@ -937,8 +937,26 @@ def _event_category(row: dict) -> str:
     return "保洁" if "环境" in str(row.get("scene") or "") else "秩序"
 
 
+ORDER_CONFIRMED = "o.state='created' AND COALESCE(o.tw_order_id,'')<>'' AND o.sent_at IS NOT NULL"
+AUDIT_PASSED_AND_SENT = f"e.audit_state='passed' AND {ORDER_CONFIRMED}"
+
+
+def audit_scope(allowed_plots, plot="", rule_code=""):
+    conditions, args = [], []
+    if allowed_plots is not None:
+        names = sorted(allowed_plots)
+        conditions.append("e.plot IN (" + ",".join(["%s"] * len(names)) + ")" if names else "1=0")
+        args.extend(names)
+    for column, value in (("plot", plot), ("rule_code", rule_code)):
+        if value:
+            conditions.append(f"e.{column}=%s")
+            args.append(value)
+    return "".join(" AND " + condition for condition in conditions), args
+
+
 def list_audits(conn, *, verdict: str = "", status: str = "", audit_state: str = "",
-                plot: str = "", rule_code: str = "", days: int = 7, limit: int = 200) -> list:
+                plot: str = "", rule_code: str = "", days: int = 7, limit: int = 200,
+                allowed_plots=None, outcome: str = "") -> list:
     cutoff = clock.now() - dt.timedelta(days=max(1, min(int(days), 365)))
     sql = (
         "SELECT a.id, a.event_id, a.mode, a.status, a.provider, a.model, a.verdict, "
@@ -968,30 +986,33 @@ def list_audits(conn, *, verdict: str = "", status: str = "", audit_state: str =
     if audit_state:
         sql += " AND e.audit_state=%s"
         args.append(audit_state)
-    if plot:
-        sql += " AND e.plot=%s"
-        args.append(plot)
-    if rule_code:
-        sql += " AND e.rule_code=%s"
-        args.append(rule_code)
+    scope, scope_args = audit_scope(allowed_plots, plot, rule_code)
+    sql += scope
+    args.extend(scope_args)
+    if outcome == "sent":
+        sql += " AND " + AUDIT_PASSED_AND_SENT
+    elif outcome == "completed":
+        sql += " AND a.status='done'"
     sql += " ORDER BY a.id DESC LIMIT %s"
     args.append(max(1, min(int(limit), 1000)))
     return db.query(conn, sql, args)
 
 
-def summary(conn, *, days: int = 7) -> dict:
+def summary(conn, *, days: int = 7, allowed_plots=None, plot="", rule_code="") -> dict:
     """汇总近 N 天二审效果（同时覆盖影子对账与拦截统计）。"""
     days = max(1, min(int(days), 365))
     cutoff = clock.now() - dt.timedelta(days=days)
+    scope, args = audit_scope(allowed_plots, plot, rule_code)
     rows = db.query(
         conn,
         "SELECT a.mode, a.status, a.verdict, a.cost_ms, a.prompt_tokens, a.eval_tokens, "
-        "a.manual_override, e.category, e.scene, e.is_misjudge, e.audit_state, o.handling_status "
+        "a.manual_override, e.category, e.scene, e.is_misjudge, e.audit_state, o.handling_status, "
+        f"CASE WHEN {AUDIT_PASSED_AND_SENT} THEN 1 ELSE 0 END AS audit_sent "
         "FROM ai_inspection_audit a "
         "LEFT JOIN ai_inspection_event e ON e.event_id=a.event_id "
         "LEFT JOIN ai_inspection_order o ON o.event_id=a.event_id "
-        "WHERE a.created_at>=%s",
-        (cutoff,),
+        "WHERE a.created_at>=%s" + scope,
+        (cutoff, *args),
     )
     status_counts: Dict[str, int] = {}
     verdict_counts: Dict[str, int] = {}
@@ -1059,6 +1080,8 @@ def summary(conn, *, days: int = 7) -> dict:
         "days": days,
         "since": runtime.kv_get(conn, SINCE_KV) or "",
         "total": len(rows),
+        "audit_completed": done_n,
+        "audit_passed_and_sent": sum(row["audit_sent"] for row in rows),
         "by_status": status_counts,
         "by_verdict": verdict_counts,
         "reject_rate": round(verdict_counts.get("误判", 0) / decided_n, 4) if decided_n else 0.0,

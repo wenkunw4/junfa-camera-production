@@ -52,6 +52,27 @@ function render() {
 async function refresh() {
   rows=await api(); render(); $("add").disabled=false;
 }
+const modelFields = new Set(["厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限"]);
+const modelTabs = $("model-tabs");
+function selectModelTab(tab) {
+  for (const button of modelTabs.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.modelTab===tab));
+  }
+  for (const field of $("fields").querySelectorAll("[data-model-panel]")) {
+    field.hidden = field.dataset.modelPanel!==tab;
+  }
+}
+modelTabs.addEventListener("click", event => {
+  const tab = event.target.closest("[data-model-tab]");
+  if (tab) selectModelTab(tab.dataset.modelTab);
+});
+configForm.addEventListener("invalid", event => {
+  if (kind==="models") {
+    const panel = event.target.closest("[data-model-panel]");
+    selectModelTab(panel?.dataset.modelPanel || "site");
+  }
+}, true);
+
 async function openEditor(key) {
   const seq=++generation;
   $("caption").textContent=(key?"编辑":"新增")+title;
@@ -66,6 +87,7 @@ async function openEditor(key) {
     const plots = [...new Set(data.sites.map(site=>site.plot))];
     for(const f of data.fields) {
       const label=document.createElement("label"); label.textContent=f.label;
+      if (kind==="models") label.dataset.modelPanel=modelFields.has(f.label)?"model":"site";
       const large=f.structured || f.group_input || f.label==="Prompts" || f.prompt_shared || f.collapsible;
       let choices={"是否启用":[["1","启用"],["0","停用"]],"是否升级":[["","未设置"],["否","否"],["是","是"]]}[f.label];
       if (useSiteList && f.label==="标准地块") {
@@ -149,6 +171,10 @@ async function openEditor(key) {
         return;
       }
     }
+    if (kind==="models") {
+      modelTabs.hidden = false;
+      selectModelTab("site");
+    }
     $("save").disabled=false;
   } catch(error) { $("error").textContent=error.message; }
 }
@@ -160,7 +186,7 @@ for(const text of [...headings,"操作"]){const th=document.createElement("th");
 $("add").onclick=()=>openEditor("");
 $("close").onclick=()=>{if(!saving)$("editor").close();};
 $("editor").oncancel=e=>{if(saving)e.preventDefault();};
-$("editor").onclose=()=>{generation++;$("fields").replaceChildren();};
+$("editor").onclose=()=>{generation++;modelTabs.hidden=true;$("fields").replaceChildren();};
 $("filter").oninput=render;
 $("config-project").onchange=render;
 configForm.onsubmit=async e=>{

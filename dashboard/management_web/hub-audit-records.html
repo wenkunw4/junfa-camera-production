@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>AI 二审记录与拦截</title>
+  <title>AI 审核与工单统计</title>
   <link rel="stylesheet" href="./admin.css">
   <link rel="stylesheet" href="./point-maintenance.css">
   <script src="./hub-audit-records.js" defer></script>
@@ -12,8 +12,8 @@
 <main class="point-main">
   <header class="point-header">
     <div>
-      <h1>AI 二审记录与拦截</h1>
-      <p>查看中台视觉大模型二审的拦截、存疑放行、降级放行与人工捞回记录，支持看全景红框图与局部放大原图并一键人工捞回派单。</p>
+      <h1>AI 审核与工单统计</h1>
+      <p>查看 AI 审核结果和天问派单状态。审核通过且天问建单成功的事件计入已推送，存疑、降级和人工捞回单独展示。</p>
     </div>
     <button type="button" class="secondary" id="refresh">刷新</button>
   </header>
@@ -26,6 +26,11 @@
         <option value="1">近 24 小时</option>
         <option value="7" selected>近 7 天</option>
         <option value="30">近 30 天</option>
+      </select>
+      <select id="audit-outcome" aria-label="审核与派单结果">
+        <option value="">全部审核与派单结果</option>
+        <option value="completed">已完成模型审核</option>
+        <option value="sent">审核通过 · 已推送天问</option>
       </select>
       <select id="audit-state" aria-label="处置状态">
         <option value="">全部处置状态</option>

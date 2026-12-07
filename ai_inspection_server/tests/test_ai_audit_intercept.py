@@ -202,6 +202,10 @@ def test_block_mode_confirm_and_uncertain_release_to_dispatch(client, machine, c
     assert tw.get_order(conn, e_confirm)["state"] == "created"
     assert tw.get_order(conn, e_uncertain)["state"] == "created"
     assert len(ctx.tianwen.created) == 2
+    stats = ai_audit.summary(conn)
+    assert stats["audit_completed"] == 2
+    assert stats["audit_passed_and_sent"] == 1
+    assert [row["event_id"] for row in ai_audit.list_audits(conn, outcome="sent")] == [e_confirm]
 
 
 def test_block_mode_fail_open_on_error_parse_fail_and_circuit_open(client, machine, conn, ctx, store, now):

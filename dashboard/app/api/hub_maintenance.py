@@ -356,7 +356,7 @@ def put_audit_settings(body: AuditSettingsUpdate, request: Request,
 
 @router.get("/audit/records")
 def list_audit_records(request: Request, days: int = 7, verdict: str = "", status: str = "",
-                       audit_state: str = "", plot: str = "", rule_code: str = "", limit: int = 200):
+                       audit_state: str = "", plot: str = "", rule_code: str = "", limit: int = 200, outcome: str = ""):
     from ai_inspection_server.app import ai_audit, config as hub_config, digital_scope
     base = hub_config.load().audit
     days = max(1, min(int(days), 90))
@@ -368,10 +368,9 @@ def list_audit_records(request: Request, days: int = 7, verdict: str = "", statu
             raise HTTPException(404, "该地块不在当前管理范围")
         rows = ai_audit.list_audits(
             conn, verdict=verdict, status=status, audit_state=audit_state,
-            plot=plot, rule_code=rule_code, days=days, limit=limit,
+            plot=plot, rule_code=rule_code, days=days, limit=limit, allowed_plots=allowed, outcome=outcome,
         )
-        rows = digital_scope.filter_plots(rows, allowed)
-        stats = ai_audit.summary(conn, days=days)
+        stats = ai_audit.summary(conn, days=days, allowed_plots=allowed, plot=plot, rule_code=rule_code)
         plots = sorted({r["plot"] for r in db.query(conn, "SELECT DISTINCT plot FROM ai_inspection_site ORDER BY plot")
                         if r.get("plot") and (allowed is None or r["plot"] in allowed)})
         rules = db.query(conn, "SELECT rule_code, scene FROM ai_inspection_rule WHERE is_deleted=0 ORDER BY rule_code")
