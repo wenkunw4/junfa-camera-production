@@ -25,4 +25,9 @@ def database_owned(table: str) -> bool:
         if releases not in ("feishu", "database"):
             raise RuntimeError("Invalid AI_INSPECTION_RELEASE_SOURCE")
         return releases == "database"
+    if table == "rules":
+        rules = os.environ.get("AI_INSPECTION_RULE_SOURCE", "feishu")
+        if rules not in ("feishu", "database"):
+            raise RuntimeError("Invalid AI_INSPECTION_RULE_SOURCE")
+        return rules == "database"
     return False

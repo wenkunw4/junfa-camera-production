@@ -62,3 +62,26 @@
 dialog.release-details {width:min(1000px,94vw);max-width:94vw}
 .release-details .table-scroll {max-height:65vh;overflow:auto}
 .release-details td {white-space:pre-line;overflow-wrap:anywhere}
+.rule-shell-box {border:1px dashed #cbd9d7;border-radius:10px;padding:10px 14px;background:#f8fbfa}
+.rule-shell-box summary {cursor:pointer;font-size:13px;font-weight:600;color:var(--muted);margin-bottom:8px}
+.audit-status-bar {display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:16px}
+.audit-pill {display:inline-flex;align-items:center;gap:6px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:#fff;font-size:13px}
+.audit-pill.ok {border-color:#9ed3be;background:#edf9f3;color:#116448}
+.audit-pill.warn {border-color:#e8c78c;background:#fff8eb;color:#8a5300}
+.audit-pill.danger {border-color:#e5b2b0;background:#fff1f0;color:#a23734}
+.audit-cards {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:16px}
+@media(max-width:1024px){.audit-cards{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:600px){.audit-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.audit-card {background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px}
+.audit-card span {display:block;font-size:12px;color:var(--muted)}
+.audit-card strong {display:block;font-size:1.5rem;margin-top:6px;font-variant-numeric:tabular-nums}
+.audit-card.accent-block strong {color:#a23734}
+.audit-card.accent-ok strong {color:var(--green)}
+.audit-card.accent-warn strong {color:#9a6100}
+.audit-gallery {display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin:12px 0}
+.audit-gallery figure {margin:0;border:1px solid var(--line);border-radius:8px;padding:8px;background:#f8fbfa}
+.audit-gallery figcaption {font-size:12px;color:var(--muted);margin-bottom:6px}
+.audit-gallery img {display:block;width:100%;max-height:360px;object-fit:contain;border-radius:6px;background:#eef3f2}
+.audit-rescue-box {margin-top:16px;padding:14px;border:1px solid #e5b2b0;border-radius:10px;background:#fff7f6}
+.audit-rescue-row {display:flex;gap:10px;flex-wrap:wrap;margin-top:8px}
+.audit-rescue-row input {flex:1;min-width:220px;padding:9px;border:1px solid #cbd9d7;border-radius:8px;background:#fff}

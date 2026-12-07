@@ -1,59 +1,223 @@
-"""中台视觉大模型二次审核（现阶段为影子模式：仅异步审核落库，不阻塞/不拦截建单与通知）。
+"""中台视觉大模型二次审核（支持关闭 off / 影子模式 shadow / 全量拦截模式 block）。
 
 设计要点：
-- 仅在后台 worker 空闲（所有到期发件箱任务已处理完）时每次最多审核 1 条新事件，避免影响天问建单与飞书通知。
-- 默认只审核「启用审核之后」产生且在 max_age_hours 内、首图已就绪的新事件，防止上线瞬间回扫历史千余张图挤爆本机 A10。
-- 送审图片采用「全景带红框图 + 框内局部放大原图（最多 max_crops 张）」组合，默认关闭思考（think=False），
-  兼顾小目标召回率与单槽（-np 1）共享 GPU 的低耗时（约 5s/单）。
-- 连续失败达到阈值自动熔断冷却，绝不拖死后台进程。
-- 每日上午（默认 09:00）自动生成昨日误判识别与影子审核日报卡片，推送到运维群（AI_INSPECTION_OPS_CHAT_ID）。
+- 运行模式、全局审核模板、超时与冷却参数均可通过管理后台写入 ai_inspection_kv（runtime-config:audit），
+  各进程 5~10 秒内热生效，无需重启；从 block 切回 shadow/off 时自动放行所有 pending 事件，实现秒级回退。
+- 提示词单一真源：审核每条事件时按 rule_code 实时读取 ai_inspection_rule 的「业务判定标准」（方案 A），
+  自动注入全局二审模板，同时去除客户端坐标/长篇示例，确保总上下文远低于 8192。
+- 拦截模式由独立进程 ai-inspection-auditor 消费，与主 worker（天问建单/飞书通知）物理隔离；
+  单次超时、解析失败、连续失败熔断、或审核进程心跳失联均自动降级放行（fail-open），绝不卡单漏报。
+- 同点位 + 同规则 + 邻近框在冷却窗（默认 30 分钟）内已被判误判的，直接复用冷却拦截，防止静态误报循环刷 GPU。
+- 已拦截事件支持管理后台查看图文详情与「人工捞回并派单」。
 """
 from __future__ import annotations
 
 import base64
+import copy
 import datetime as dt
 import io
 import json
 import logging
 import re
+import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 from PIL import Image
 
-from . import cells, clock, db, outbox, runtime
+from . import cells, clock, configpkg, db, events, outbox, rule_prompts, runtime
 from .config import AuditConfig
 
 log = logging.getLogger(__name__)
 
 SINCE_KV = "ai_audit:since"
+SETTINGS_KV = "runtime-config:audit"
+HEARTBEAT_KV = "ai_audit:heartbeat"
+
+VALID_MODES = ("off", "shadow", "block")
 VALID_VERDICTS = ("确认", "误判", "存疑")
 VERDICT_PARSE_ERROR = "解析失败"
 MAX_RAW_RESPONSE = 2000
+MAX_TEMPLATE_LEN = 4000
 
-PROMPT_TMPL = """你是物业公区视频巡检的终审审核员。前序小模型刚报了一条疑似违规，但它容易把地面反光、阴影、污渍、车轮印、地锁/锥桶/固定设施、停在车位内的正常车辆、或保洁/装卸/清运等正常作业误判为违规。
-请你独立仔细看图（{image_hint}），只保留画面证据充分、确需派单处置的真实违规。
+INT_SETTING_BOUNDS = {
+    "timeout_sec": ("单次推理超时（秒）", 10, 180),
+    "max_block_wait_sec": ("最长拦截等待（秒）", 30, 600),
+    "auditor_stale_sec": ("审核进程失联兜底（秒）", 20, 600),
+    "dedup_cooldown_min": ("同位置误判冷却（分钟）", 0, 1440),
+    "breaker_threshold": ("连续失败熔断次数", 1, 20),
+    "breaker_pause_sec": ("熔断冷却时长（秒）", 30, 3600),
+}
 
-【点位信息】{site} · {point_name}
-【前序分类】{category}
-【巡检规则】{rule_name}
-【前序标注】{labels}
-【前序报警】{ai_reason}
-
-【审核标准】
-1. 乱扔垃圾/散落废弃物：地面/草坪上有清晰可辨的无主散落废弃物（塑料袋、包装纸、纸箱、果皮、饮料瓶、餐盒、散落垃圾袋）。以下不算违规：垃圾桶内、整齐堆放的物品、地面反光/光斑/阴影/污渍/车轮印、地锁/锥桶/工具车/固定设施、现场有保洁/快递/装卸作业、远景看不清的噪点。
+FALLBACK_GENERIC_CRITERIA = """1. 乱扔垃圾/散落废弃物：地面/草坪上有清晰可辨的无主散落废弃物（塑料袋、包装纸、纸箱、果皮、饮料瓶、餐盒、散落垃圾袋）。以下不算违规：垃圾桶内、整齐堆放的物品、地面反光/光斑/阴影/污渍/车轮印、地锁/锥桶/工具车/固定设施、现场有保洁/快递/装卸作业、远景看不清的噪点。
 2. 垃圾桶满溢：清晰可见垃圾桶且垃圾明显超出桶口外溢或桶旁地面成堆散落。桶盖盖着、未超出桶口、正在清运或看不清均不算。
 3. 违停车：仅四轮汽车，车身主体明显停在行车道/过道/消防通道并阻挡通行，且车门全关、车灯全灭、车旁无人。停在车位线内（含靠墙/靠柱车位）、看不清车位线无法确认占道、有人/开门/亮灯的均不算。
 4. 淹水/积水：可见明显的真实液态积水层（清晰水洼边界、水面波纹或扭曲倒影，且成片面积>0.5㎡）。环氧地坪反光、灯光光斑、打磨亮痕、陈旧深色污渍、潮湿印记或保洁洗地均不算。
-5. 火灾/浓烟：清晰可见明火或真实浓烟；光斑、灰尘、水汽不算。
+5. 火灾/浓烟：清晰可见明火或真实浓烟；光斑、灰尘、水汽不算。"""
+
+DEFAULT_PROMPT_TMPL = """你是物业公区视频巡检的终审审核员。前序小模型刚报了一条疑似违规，但它容易把地面反光、阴影、污渍、车轮印、地锁/锥桶/固定设施、停在车位内的正常车辆、或保洁/装卸/清运等正常作业误判为违规。
+请你独立仔细看图（{image_hint}），不要盲信前序结论，严格对照下方巡检规则与豁免条件，只保留画面证据充分、确需派单处置的真实违规。
+
+【点位信息】{site} · {point_name}
+【前序分类】{category}
+【巡检规则】{rule_name}（{rule_code}）
+【前序标注】{labels}
+【前序报警】{ai_reason}
+
+【本规则业务判定标准】
+{rule_criteria}
+
+【通用裁决原则】
+1. 必须先核对本规则中的豁免项与正常情形，命中任一豁免即判「误判」。
+2. 画面模糊、目标过小、遮挡严重或正反证据均不充分时，判「存疑」（不要强行判误判，也不要编造画面中看不清的细节）。
+3. 只有画面证据清晰确凿、不属于任何豁免情形、确需派单处置时，才判「确认」。
 
 【输出要求】
 严格输出单个 JSON，不要输出多余文字：
 {{"verdict": "确认|误判|存疑", "what_seen": "实际看到的物体或画面情况（20字内）", "reason": "判定理由（50字内）"}}
 """
 
+# 兼容旧引用名
+PROMPT_TMPL = DEFAULT_PROMPT_TMPL
+
+_REQUIRED_PLACEHOLDERS = ("{image_hint}", "{rule_criteria}")
+_DUMMY_FMT = {
+    "image_hint": "测试", "site": "测试地块", "point_name": "测试点位",
+    "category": "保洁", "rule_name": "测试规则", "rule_code": "000",
+    "labels": "垃圾", "ai_reason": "测试报警", "rule_criteria": "测试标准",
+}
+
+_settings_cache_lock = threading.Lock()
+_settings_cache: Dict[int, Tuple[float, dict]] = {}
+_SETTINGS_CACHE_TTL_SEC = 5.0
+
+
+# ── 动态配置与心跳 ──
+
+def clear_settings_cache() -> None:
+    with _settings_cache_lock:
+        _settings_cache.clear()
+
+
+def validate_settings(values: Any) -> dict:
+    """校验管理后台提交的 AI 二审动态配置，返回规范化字典。"""
+    if not isinstance(values, dict):
+        raise ValueError("审核配置必须为 JSON 对象")
+    allowed = {"mode", "prompt_template", *INT_SETTING_BOUNDS.keys()}
+    unknown = set(values.keys()) - allowed
+    if unknown:
+        raise ValueError("含有未开放维护的审核配置项：" + "、".join(sorted(unknown)))
+    cleaned: dict = {}
+    if "mode" in values and values["mode"] is not None:
+        mode = str(values["mode"]).strip().lower()
+        if mode not in VALID_MODES:
+            raise ValueError("审核模式仅支持 off / shadow / block")
+        cleaned["mode"] = mode
+    if "prompt_template" in values and values["prompt_template"] is not None:
+        tmpl = str(values["prompt_template"]).strip()
+        if tmpl:
+            if len(tmpl) > MAX_TEMPLATE_LEN:
+                raise ValueError(f"全局审核模板长度不能超过 {MAX_TEMPLATE_LEN} 字")
+            missing = [p for p in _REQUIRED_PLACEHOLDERS if p not in tmpl]
+            if missing:
+                raise ValueError("全局审核模板必须包含占位符：" + "、".join(missing))
+            try:
+                tmpl.format(**_DUMMY_FMT)
+            except Exception as exc:  # noqa: BLE001
+                raise ValueError(f"全局审核模板占位符格式无效：{exc}") from None
+            cleaned["prompt_template"] = tmpl
+    for name, (label, lower, upper) in INT_SETTING_BOUNDS.items():
+        if name in values and values[name] is not None:
+            val = values[name]
+            if type(val) is not int or not (lower <= val <= upper):
+                raise ValueError(f"{label}须在 {lower} 至 {upper} 之间")
+            cleaned[name] = val
+    return cleaned
+
+
+def read_settings(conn, *, use_cache: bool = False) -> dict:
+    cid = id(conn)
+    now_mono = time.monotonic()
+    if use_cache:
+        with _settings_cache_lock:
+            hit = _settings_cache.get(cid)
+            if hit and now_mono - hit[0] < _SETTINGS_CACHE_TTL_SEC:
+                return dict(hit[1])
+    raw = runtime.kv_get(conn, SETTINGS_KV)
+    data = {}
+    if raw:
+        try:
+            data = validate_settings(json.loads(raw))
+        except (ValueError, TypeError):
+            log.error("AI 二审动态配置格式无效，沿用启动配置")
+            data = {}
+    if use_cache:
+        with _settings_cache_lock:
+            if len(_settings_cache) > 64:
+                _settings_cache.clear()
+            _settings_cache[cid] = (now_mono, dict(data))
+    return data
+
+
+def save_settings(conn, values: dict) -> dict:
+    cleaned = validate_settings(values)
+    runtime.kv_set(conn, SETTINGS_KV, json.dumps(cleaned, ensure_ascii=False))
+    clear_settings_cache()
+    return cleaned
+
+
+def effective_config(conn, base: AuditConfig, *, use_cache: bool = False) -> AuditConfig:
+    """合并进程启动配置与数据库热配置，返回当前生效的 AuditConfig 副本。"""
+    eff = copy.copy(base)
+    ov = read_settings(conn, use_cache=use_cache)
+    if "mode" in ov:
+        eff.mode = ov["mode"]
+        eff.enabled = ov["mode"] in ("shadow", "block")
+    else:
+        eff.mode = (eff.mode or "shadow").strip().lower()
+        if eff.mode == "off":
+            eff.enabled = False
+    if "prompt_template" in ov:
+        eff.prompt_template = ov["prompt_template"]
+    for name in INT_SETTING_BOUNDS:
+        if name in ov:
+            setattr(eff, name, ov[name])
+    return eff
+
+
+def should_hold_new_event(conn, base: AuditConfig) -> bool:
+    """新事件入库时是否应先挂起等待二审拦截（仅当生效模式为 block 时返回 True）。"""
+    eff = effective_config(conn, base, use_cache=True)
+    return bool(eff.enabled and eff.mode == "block")
+
+
+def touch_heartbeat(conn) -> dt.datetime:
+    now = clock.now()
+    runtime.kv_set(conn, HEARTBEAT_KV, now.isoformat(" "))
+    return now
+
+
+def heartbeat_at(conn) -> Optional[dt.datetime]:
+    raw = runtime.kv_get(conn, HEARTBEAT_KV)
+    if not raw:
+        return None
+    try:
+        return dt.datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def auditor_alive(conn, stale_sec: int = 60) -> bool:
+    hb = heartbeat_at(conn)
+    if hb is None:
+        return False
+    return (clock.now() - hb).total_seconds() <= max(5, int(stale_sec))
+
+
+# ── 客户端调用与熔断器 ──
 
 @dataclass
 class AuditResponse:
@@ -75,15 +239,16 @@ class AuditClient:
         if self._on_call:
             self._on_call("ai_audit", self.cfg.model or self.cfg.provider, ms, code, err[:200])
 
-    def ask(self, prompt: str, images_bytes: List[bytes]) -> AuditResponse:
+    def ask(self, prompt: str, images_bytes: List[bytes], *, timeout_sec: Optional[int] = None) -> AuditResponse:
         provider = (self.cfg.provider or "ollama").strip().lower()
+        timeout = int(timeout_sec or self.cfg.timeout_sec)
         if provider == "ollama":
-            return self._ask_ollama(prompt, images_bytes)
+            return self._ask_ollama(prompt, images_bytes, timeout)
         if provider == "openai":
-            return self._ask_openai(prompt, images_bytes)
+            return self._ask_openai(prompt, images_bytes, timeout)
         raise ValueError("不支持的审核模型 provider：%s" % provider)
 
-    def _ask_ollama(self, prompt: str, images_bytes: List[bytes]) -> AuditResponse:
+    def _ask_ollama(self, prompt: str, images_bytes: List[bytes], timeout_sec: int) -> AuditResponse:
         url = self.cfg.base_url.rstrip("/") + "/api/chat"
         b64_imgs = [base64.b64encode(raw).decode("ascii") for raw in images_bytes]
         payload = {
@@ -98,7 +263,7 @@ class AuditClient:
             headers["Authorization"] = "Bearer " + self.cfg.api_key
         t0 = time.monotonic()
         try:
-            r = self._sess.post(url, json=payload, headers=headers, timeout=(5, self.cfg.timeout_sec))
+            r = self._sess.post(url, json=payload, headers=headers, timeout=(5, timeout_sec))
             r.raise_for_status()
             data = r.json()
             ms = int((time.monotonic() - t0) * 1000)
@@ -116,7 +281,7 @@ class AuditClient:
             self._log(ms, type(e).__name__, str(e))
             raise
 
-    def _ask_openai(self, prompt: str, images_bytes: List[bytes]) -> AuditResponse:
+    def _ask_openai(self, prompt: str, images_bytes: List[bytes], timeout_sec: int) -> AuditResponse:
         base = self.cfg.base_url.rstrip("/")
         url = base if base.endswith("/chat/completions") else base + "/chat/completions"
         parts: List[dict] = [{"type": "text", "text": prompt}]
@@ -134,7 +299,7 @@ class AuditClient:
             headers["Authorization"] = "Bearer " + self.cfg.api_key
         t0 = time.monotonic()
         try:
-            r = self._sess.post(url, json=payload, headers=headers, timeout=(5, self.cfg.timeout_sec))
+            r = self._sess.post(url, json=payload, headers=headers, timeout=(5, timeout_sec))
             r.raise_for_status()
             data = r.json()
             ms = int((time.monotonic() - t0) * 1000)
@@ -158,13 +323,17 @@ class AuditClient:
 
 
 class CircuitBreaker:
-    """连续失败自动冷却，避免 Ollama 异常时持续拖慢 worker 轮询。"""
+    """连续失败自动冷却，避免 Ollama 异常时持续拖慢审核或卡死队列。"""
 
-    def __init__(self, fail_threshold: int = 3, pause_sec: int = 300):
+    def __init__(self, fail_threshold: int = 3, pause_sec: int = 180):
         self.fail_threshold = fail_threshold
         self.pause_sec = pause_sec
         self.consecutive_failures = 0
         self.paused_until = 0.0
+
+    def configure(self, fail_threshold: int, pause_sec: int) -> None:
+        self.fail_threshold = max(1, int(fail_threshold))
+        self.pause_sec = max(10, int(pause_sec))
 
     def allow(self, now_mono: Optional[float] = None) -> bool:
         t = time.monotonic() if now_mono is None else now_mono
@@ -184,6 +353,8 @@ class CircuitBreaker:
         return False
 
 
+# ── 图片裁切与坐标邻近判定 ──
+
 def _parse_boxes(raw_json: Optional[str]) -> List[dict]:
     if not raw_json:
         return []
@@ -192,6 +363,73 @@ def _parse_boxes(raw_json: Optional[str]) -> List[dict]:
     except ValueError:
         return []
     return [b for b in items if isinstance(b, dict)] if isinstance(items, list) else []
+
+
+def _norm_box(b: dict) -> Optional[Tuple[float, float, float, float]]:
+    coords = b.get("box_2d")
+    if not isinstance(coords, (list, tuple)) or len(coords) != 4:
+        return None
+    try:
+        x1, y1, x2, y2 = [float(v) for v in coords]
+    except (TypeError, ValueError):
+        return None
+    x1, x2 = sorted((x1, x2))
+    y1, y2 = sorted((y1, y2))
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return x1, y1, x2, y2
+
+
+def _box_is_near(cur: Tuple[float, float, float, float], prev: Tuple[float, float, float, float]) -> bool:
+    """与客户端 event_tracker.Box.is_near 一致：本框中心落入上次框外扩一倍宽/高内视为同位置。"""
+    cx = (cur[0] + cur[2]) / 2.0
+    cy = (cur[1] + cur[3]) / 2.0
+    pw = prev[2] - prev[0]
+    ph = prev[3] - prev[1]
+    return (prev[0] - pw <= cx <= prev[2] + pw) and (prev[1] - ph <= cy <= prev[3] + ph)
+
+
+def _all_boxes_covered(cur_boxes: List[dict], prev_boxes: List[dict]) -> bool:
+    cur_norm = [n for b in cur_boxes if (n := _norm_box(b)) is not None]
+    prev_norm = [n for b in prev_boxes if (n := _norm_box(b)) is not None]
+    if not cur_norm or not prev_norm:
+        return False
+    return all(any(_box_is_near(c, p) for p in prev_norm) for c in cur_norm)
+
+
+def find_recent_misjudge_dup(conn, ev: dict, boxes: List[dict], cooldown_min: int) -> Optional[dict]:
+    """查找冷却窗内「同点位 + 同规则 + 所有框均落入历史误判框附近」的审核记录。
+
+    无框事件（如安保脱岗）不做位置冷却，确保不漏真问题；人工已捞回的记录不参与冷却匹配。
+    """
+    if cooldown_min <= 0 or not boxes:
+        return None
+    rule_code = str(ev.get("rule_code") or "").strip()
+    point_rid = str(ev.get("point_record_id") or "").strip()
+    point_key = str(ev.get("point_key") or "").strip()
+    if not rule_code or (not point_rid and not point_key):
+        return None
+    cutoff = clock.now() - dt.timedelta(minutes=int(cooldown_min))
+    if point_rid:
+        point_sql, point_arg = "e.point_record_id=%s", point_rid
+    else:
+        point_sql, point_arg = "e.point_key=%s", point_key
+    rows = db.query(
+        conn,
+        f"SELECT a.event_id, a.what_seen, a.reason, a.boxes_json, e.boxes_json AS ev_boxes_json "
+        f"FROM ai_inspection_audit a "
+        f"JOIN ai_inspection_event e ON e.event_id=a.event_id "
+        f"WHERE e.plot=%s AND e.sub_plot=%s AND {point_sql} AND e.rule_code=%s "
+        f"AND a.event_id<>%s AND a.created_at>=%s "
+        f"AND a.status='done' AND a.verdict='误判' AND COALESCE(a.manual_override,'')='' "
+        f"ORDER BY a.id DESC LIMIT 20",
+        (ev["plot"], ev.get("sub_plot") or "", point_arg, rule_code, ev["event_id"], cutoff),
+    )
+    for r in rows:
+        prev_boxes = _parse_boxes(r.get("boxes_json")) or _parse_boxes(r.get("ev_boxes_json"))
+        if _all_boxes_covered(boxes, prev_boxes):
+            return r
+    return None
 
 
 def crop_boxes(raw_original: bytes, boxes: List[dict], max_crops: int = 2) -> List[bytes]:
@@ -248,7 +486,27 @@ def build_images(store, first_img: dict, boxes: List[dict], max_crops: int = 2) 
     return [full_marked] + crop_boxes(raw_original, boxes, max_crops=max_crops)
 
 
-def build_prompt(ev: dict, boxes: List[dict], image_count: int) -> str:
+def _rule_criteria_for_event(conn, ev: dict) -> str:
+    code = str(ev.get("rule_code") or "").strip()
+    if conn is not None and code:
+        row = db.one(
+            conn,
+            "SELECT fields_json FROM ai_inspection_rule WHERE rule_code=%s AND is_deleted=0 ORDER BY id LIMIT 1",
+            (code,),
+        )
+        if row and row.get("fields_json"):
+            try:
+                fields = json.loads(row["fields_json"])
+            except ValueError:
+                fields = {}
+            criteria = rule_prompts.audit_criteria_for_rule(fields)
+            if criteria:
+                return criteria
+    return FALLBACK_GENERIC_CRITERIA
+
+
+def build_prompt(ev: dict, boxes: List[dict], image_count: int, *,
+                 conn=None, prompt_template: str = "") -> str:
     site = cells.site_label(ev["plot"], ev.get("sub_plot") or "")
     labels = "、".join(dict.fromkeys(str(b.get("label") or "").strip() for b in boxes if str(b.get("label") or "").strip()))
     if image_count > 1:
@@ -257,15 +515,24 @@ def build_prompt(ev: dict, boxes: List[dict], image_count: int) -> str:
         image_hint = "图中的红色方框为前序模型标出的疑似位置"
     else:
         image_hint = "未画框，请审视整张监控画面"
-    return PROMPT_TMPL.format(
+    rule_criteria = _rule_criteria_for_event(conn, ev)
+    params = dict(
         image_hint=image_hint,
         site=site,
         point_name=ev.get("point_name") or ev.get("point_key") or "-",
         category=ev.get("category") or ev.get("scene") or "-",
         rule_name=ev.get("rule_name") or ev.get("rule_code") or "-",
+        rule_code=ev.get("rule_code") or "-",
         labels=labels or "无坐标标注",
         ai_reason=(ev.get("ai_reason") or "").strip()[:400] or "无文字描述",
+        rule_criteria=rule_criteria,
     )
+    tmpl = (prompt_template or "").strip() or DEFAULT_PROMPT_TMPL
+    try:
+        return tmpl.format(**params)
+    except Exception:  # noqa: BLE001
+        log.warning("自定义二审模板格式化失败，回退内置默认模板")
+        return DEFAULT_PROMPT_TMPL.format(**params)
 
 
 def _normalize_verdict(val: Any) -> str:
@@ -303,7 +570,7 @@ def parse_verdict(text: str) -> Tuple[str, str, str]:
 
 
 def ensure_since(conn) -> dt.datetime:
-    """首次启用影子审核时记下当前时间水位，避免上线后把历史旧事件全量回扫挤爆本机 GPU。"""
+    """首次启用审核时记下当前时间水位，避免上线后把历史旧事件全量回扫挤爆本机 GPU。"""
     raw = runtime.kv_get(conn, SINCE_KV)
     if raw:
         try:
@@ -315,8 +582,10 @@ def ensure_since(conn) -> dt.datetime:
     return now
 
 
+# ── 任务拾取与单事件审核 ──
+
 def pick_next(conn, cfg: AuditConfig) -> Optional[str]:
-    """挑出一条待审核事件（首图已就绪，且在水位与 max_age_hours 内），没有返回 None。"""
+    """影子模式：挑出一条待审核事件（首图已就绪，且在水位与 max_age_hours 内）。"""
     now = clock.now()
     since = ensure_since(conn)
     floor = max(since, now - dt.timedelta(hours=max(1, int(cfg.max_age_hours))))
@@ -334,6 +603,28 @@ def pick_next(conn, cfg: AuditConfig) -> Optional[str]:
     return row["event_id"] if row else None
 
 
+def pick_next_block(conn) -> Optional[str]:
+    """拦截模式：挑出最早一条挂起待审且首图已就绪的未关闭事件。"""
+    now = clock.now()
+    # 挂起期间已被客户端报恢复/关闭的事件直接标记跳过，不再浪费 GPU 也不建单
+    db.update(
+        conn,
+        "ai_inspection_event",
+        {"audit_state": events.AUDIT_SKIPPED_CLOSED, "updated_at": now},
+        "audit_state=%s AND status<>'open'",
+        (events.AUDIT_PENDING,),
+    )
+    row = db.one(
+        conn,
+        "SELECT e.event_id FROM ai_inspection_event e "
+        "JOIN ai_inspection_event_image i ON i.event_id=e.event_id AND i.kind='first' AND i.state='ready' "
+        "WHERE e.audit_state=%s AND e.status='open' "
+        "ORDER BY e.id ASC LIMIT 1",
+        (events.AUDIT_PENDING,),
+    )
+    return row["event_id"] if row else None
+
+
 def _upsert_audit(conn, event_id: str, values: dict, now: dt.datetime) -> dict:
     existing = db.one(conn, "SELECT id, attempts FROM ai_inspection_audit WHERE event_id=%s", (event_id,))
     if existing:
@@ -345,47 +636,62 @@ def _upsert_audit(conn, event_id: str, values: dict, now: dt.datetime) -> dict:
     return db.one(conn, "SELECT * FROM ai_inspection_audit WHERE event_id=%s", (event_id,))
 
 
-def audit_event(conn, ctx: runtime.Ctx, store, event_id: str, *, force: bool = False) -> Optional[dict]:
-    """对单条事件执行审核并落库（影子模式不改动事件/工单状态）。"""
-    cfg = ctx.cfg.audit
+def _ask_auditor(auditor, prompt: str, imgs: List[bytes], timeout_sec: int) -> AuditResponse:
+    try:
+        return auditor.ask(prompt, imgs, timeout_sec=timeout_sec)
+    except TypeError:
+        # 兼容单测中的 FakeAuditClient.ask(prompt, images_bytes)
+        return auditor.ask(prompt, imgs)
+
+
+def audit_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
+                force: bool = False, cfg_override: Optional[AuditConfig] = None,
+                mode_override: Optional[str] = None, single_attempt: bool = False) -> Optional[dict]:
+    """对单条事件执行视觉二审并落库（不直接改变事件派单状态，由调用方按模式处置）。"""
+    cfg = cfg_override or effective_config(conn, ctx.cfg.audit)
     ev = db.one(conn, "SELECT * FROM ai_inspection_event WHERE event_id=%s", (event_id,))
     if ev is None:
         return None
     existing = db.one(conn, "SELECT * FROM ai_inspection_audit WHERE event_id=%s", (event_id,))
-    if existing and not force and existing["status"] in ("done", "skipped", "error"):
+    if existing and not force and existing["status"] in ("done", "skipped", "error", "dedup_blocked"):
         return existing
     now = clock.now()
     attempts = (int(existing["attempts"]) + 1) if existing else 1
     first_img = store.get_row(conn, event_id, "first")
-    mode = (cfg.mode or "shadow").strip().lower()
+    mode = (mode_override or cfg.mode or "shadow").strip().lower()
+    rule_code = str(ev.get("rule_code") or "")[:64]
     if first_img is None:
         return _upsert_audit(conn, event_id, {
             "mode": mode, "status": "skipped", "provider": cfg.provider, "model": cfg.model,
+            "rule_code": rule_code, "boxes_json": ev.get("boxes_json"),
             "verdict": "", "what_seen": "", "reason": "缺少首图", "image_count": 0,
             "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
             "last_error": "缺少首图", "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
         }, now)
     boxes = _parse_boxes(first_img.get("boxes_json")) or _parse_boxes(ev.get("boxes_json"))
+    boxes_raw = json.dumps(boxes, ensure_ascii=False) if boxes else None
     try:
         imgs = build_images(store, first_img, boxes, max_crops=cfg.max_crops)
     except FileNotFoundError:
         return _upsert_audit(conn, event_id, {
             "mode": mode, "status": "skipped", "provider": cfg.provider, "model": cfg.model,
+            "rule_code": rule_code, "boxes_json": boxes_raw,
             "verdict": "", "what_seen": "", "reason": "首图文件不存在", "image_count": 0,
             "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
             "last_error": "首图文件不存在", "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
         }, now)
-    prompt = build_prompt(ev, boxes, len(imgs))
+    prompt = build_prompt(ev, boxes, len(imgs), conn=conn, prompt_template=cfg.prompt_template)
     auditor = ctx.auditor or AuditClient(cfg, on_call=ctx.log_call)
     try:
-        res = auditor.ask(prompt, imgs)
+        res = _ask_auditor(auditor, prompt, imgs, cfg.timeout_sec)
     except Exception as e:  # noqa: BLE001
-        status = "retry" if attempts < max(1, int(cfg.max_attempts)) else "error"
+        status = "error" if (single_attempt or attempts >= max(1, int(cfg.max_attempts))) else "retry"
         err = ("%s: %s" % (type(e).__name__, e))[:512]
-        log.warning("影子审核失败 event=%s attempt=%d/%d status=%s: %s",
-                    event_id, attempts, cfg.max_attempts, status, err)
+        log.warning("二审失败 mode=%s event=%s attempt=%d/%d status=%s: %s",
+                    mode, event_id, attempts, cfg.max_attempts, status, err)
         return _upsert_audit(conn, event_id, {
             "mode": mode, "status": status, "provider": cfg.provider, "model": cfg.model,
+            "rule_code": rule_code, "boxes_json": boxes_raw,
             "verdict": "", "what_seen": "", "reason": "", "image_count": len(imgs),
             "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
             "last_error": err, "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
@@ -393,27 +699,38 @@ def audit_event(conn, ctx: runtime.Ctx, store, event_id: str, *, force: bool = F
     verdict, what_seen, reason = parse_verdict(res.content)
     row = _upsert_audit(conn, event_id, {
         "mode": mode, "status": "done", "provider": cfg.provider, "model": cfg.model,
+        "rule_code": rule_code, "boxes_json": boxes_raw,
         "verdict": verdict, "what_seen": what_seen, "reason": reason, "image_count": len(imgs),
         "prompt_tokens": res.prompt_tokens, "eval_tokens": res.eval_tokens, "cost_ms": res.cost_ms,
         "attempts": attempts, "last_error": "", "event_ai_reason": ev.get("ai_reason") or "",
         "raw_response": (res.content or "")[:MAX_RAW_RESPONSE],
     }, now)
-    log.info("影子审核完成 event=%s plot=%s point=%s imgs=%d verdict=%s cost=%dms seen=%s",
-             event_id[:8], ev["plot"], ev["point_name"], len(imgs), verdict, res.cost_ms, what_seen[:30])
+    log.info("二审完成 mode=%s event=%s plot=%s point=%s rule=%s imgs=%d verdict=%s cost=%dms seen=%s",
+             mode, event_id[:8], ev["plot"], ev["point_name"], rule_code, len(imgs),
+             verdict, res.cost_ms, what_seen[:30])
     return row
 
 
+def _sync_breaker(conn, breaker: Optional[CircuitBreaker], cfg: AuditConfig) -> None:
+    if breaker is None:
+        return
+    ov = read_settings(conn)
+    if "breaker_threshold" in ov or "breaker_pause_sec" in ov:
+        breaker.configure(cfg.breaker_threshold, cfg.breaker_pause_sec)
+
+
 def run_shadow_step(conn, ctx: runtime.Ctx, store, breaker: Optional[CircuitBreaker] = None) -> Optional[str]:
-    """后台 worker 每次空闲轮调用：最多审 1 条事件。返回简短日志或 None。"""
-    cfg = ctx.cfg.audit
-    if not cfg.enabled:
+    """影子模式单步：最多审 1 条事件，只落库不拦截派单。"""
+    cfg = effective_config(conn, ctx.cfg.audit)
+    if not cfg.enabled or cfg.mode != "shadow":
         return None
+    _sync_breaker(conn, breaker, cfg)
     if breaker and not breaker.allow():
         return None
     event_id = pick_next(conn, cfg)
     if not event_id:
         return None
-    row = audit_event(conn, ctx, store, event_id)
+    row = audit_event(conn, ctx, store, event_id, cfg_override=cfg, mode_override="shadow")
     if row is None:
         return None
     if row["status"] in ("retry", "error"):
@@ -424,6 +741,180 @@ def run_shadow_step(conn, ctx: runtime.Ctx, store, breaker: Optional[CircuitBrea
     if breaker:
         breaker.record_ok()
     return f"{event_id[:8]} {row['verdict']} ({row['cost_ms']}ms)"
+
+
+def run_block_step(conn, ctx: runtime.Ctx, store, breaker: Optional[CircuitBreaker] = None) -> Optional[str]:
+    """拦截模式单步：取最早一条 pending 且首图就绪的事件审核并执行放行/拦截/降级放行。"""
+    cfg = effective_config(conn, ctx.cfg.audit)
+    if not (cfg.enabled and cfg.mode == "block"):
+        released = release_all_pending(conn, ctx, reason="非拦截模式自动放行")
+        return f"released_pending={released}" if released else None
+    _sync_breaker(conn, breaker, cfg)
+    event_id = pick_next_block(conn)
+    if not event_id:
+        return None
+    ev = events.get(conn, event_id)
+    if ev is None or ev["status"] != "open":
+        return None
+    now = clock.now()
+    first_img = store.get_row(conn, event_id, "first")
+    boxes = _parse_boxes((first_img or {}).get("boxes_json")) or _parse_boxes(ev.get("boxes_json"))
+    boxes_raw = json.dumps(boxes, ensure_ascii=False) if boxes else None
+    rule_code = str(ev.get("rule_code") or "")[:64]
+
+    # 1. 熔断冷却期间直接 fail-open 放行，绝不阻塞派单
+    if breaker and not breaker.allow():
+        _upsert_audit(conn, event_id, {
+            "mode": "block", "status": "circuit_open", "provider": cfg.provider, "model": cfg.model,
+            "rule_code": rule_code, "boxes_json": boxes_raw,
+            "verdict": "", "what_seen": "", "reason": "审核模型熔断冷却中，自动降级放行",
+            "image_count": 0, "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0,
+            "attempts": 0, "last_error": "circuit_open",
+            "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
+        }, now)
+        events.release_after_audit(conn, ctx, event_id, events.AUDIT_FALLBACK_PASSED)
+        return f"{event_id[:8]} circuit_open->fallback"
+
+    # 2. 同点位 + 同规则 + 邻近框误判冷却去重（零 GPU 消耗）
+    dup = find_recent_misjudge_dup(conn, ev, boxes, cfg.dedup_cooldown_min)
+    if dup is not None:
+        _upsert_audit(conn, event_id, {
+            "mode": "block", "status": "dedup_blocked", "provider": cfg.provider, "model": cfg.model,
+            "rule_code": rule_code, "boxes_json": boxes_raw,
+            "verdict": "误判",
+            "what_seen": str(dup.get("what_seen") or "")[:255],
+            "reason": ("同位置误判冷却拦截（复用 %s 结论：%s）" % (
+                dup["event_id"][:8], str(dup.get("reason") or "")[:120]))[:512],
+            "image_count": 0, "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0,
+            "attempts": 0, "last_error": "",
+            "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
+        }, now)
+        events.block_after_audit(conn, store, event_id)
+        log.info("二审冷却拦截 event=%s dup=%s plot=%s point=%s rule=%s",
+                 event_id[:8], dup["event_id"][:8], ev["plot"], ev["point_name"], rule_code)
+        return f"{event_id[:8]} dedup_blocked"
+
+    # 3. 正式调用视觉大模型二审（拦截模式单次尝试，超时/失败立即降级放行）
+    row = audit_event(conn, ctx, store, event_id, cfg_override=cfg, mode_override="block", single_attempt=True)
+    if row is None:
+        return None
+    if row["status"] == "done" and row["verdict"] == "确认":
+        if breaker:
+            breaker.record_ok()
+        events.release_after_audit(conn, ctx, event_id, events.AUDIT_PASSED)
+        return f"{event_id[:8]} 确认->放行 ({row['cost_ms']}ms)"
+    if row["status"] == "done" and row["verdict"] == "存疑":
+        if breaker:
+            breaker.record_ok()
+        events.release_after_audit(conn, ctx, event_id, events.AUDIT_PASSED_UNCERTAIN)
+        return f"{event_id[:8]} 存疑->放行 ({row['cost_ms']}ms)"
+    if row["status"] == "done" and row["verdict"] == "误判":
+        if breaker:
+            breaker.record_ok()
+        events.block_after_audit(conn, store, event_id)
+        return f"{event_id[:8]} 误判->拦截 ({row['cost_ms']}ms)"
+
+    # 解析失败 / 模型异常 / 缺图 → 降级放行
+    if row["status"] == "error" and breaker and breaker.record_fail():
+        log.warning("拦截二审连续失败 %d 次，进入熔断冷却 %d 秒（期间自动降级放行）",
+                    breaker.consecutive_failures, breaker.pause_sec)
+        outbox.ops_alert(
+            conn,
+            f"audit-breaker:{now:%Y%m%d%H}",
+            f"AI 二审连续失败 {breaker.consecutive_failures} 次，已触发熔断冷却 {breaker.pause_sec} 秒，"
+            f"期间新告警自动降级放行派单，请检查本机 Ollama（{cfg.model}）。最近报错：{row.get('last_error', '')[:120]}",
+        )
+    events.release_after_audit(conn, ctx, event_id, events.AUDIT_FALLBACK_PASSED)
+    return f"{event_id[:8]} {row['status']}/{row['verdict']}->fallback"
+
+
+def release_all_pending(conn, ctx: Optional[runtime.Ctx] = None, *,
+                        reason: str = "切换模式自动放行", in_tx: bool = False) -> int:
+    """将当前所有 audit_state='pending' 的事件安全放行（切换模式回退时调用）。"""
+    now = clock.now()
+    rows = db.query(conn, "SELECT event_id, status, rule_code, boxes_json, ai_reason FROM ai_inspection_event "
+                          "WHERE audit_state=%s ORDER BY id ASC", (events.AUDIT_PENDING,))
+    released = 0
+    for ev in rows:
+        if ev["status"] != "open":
+            db.update(conn, "ai_inspection_event",
+                      {"audit_state": events.AUDIT_SKIPPED_CLOSED, "updated_at": now},
+                      "event_id=%s AND audit_state=%s", (ev["event_id"], events.AUDIT_PENDING))
+            continue
+        existing = db.one(conn, "SELECT id FROM ai_inspection_audit WHERE event_id=%s", (ev["event_id"],))
+        if not existing:
+            _upsert_audit(conn, ev["event_id"], {
+                "mode": "block", "status": "fallback", "provider": "", "model": "",
+                "rule_code": str(ev.get("rule_code") or "")[:64], "boxes_json": ev.get("boxes_json"),
+                "verdict": "", "what_seen": "", "reason": reason[:512],
+                "image_count": 0, "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0,
+                "attempts": 0, "last_error": reason[:512],
+                "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
+            }, now)
+        if events.release_after_audit(conn, ctx, ev["event_id"], events.AUDIT_FALLBACK_PASSED, in_tx=in_tx):
+            released += 1
+    return released
+
+
+def release_stale_pending(conn, ctx: runtime.Ctx, store) -> int:
+    """主 worker 防卡单兜底巡检：审核超时、审核进程失联或已切出拦截模式时强制放行 pending 事件。"""
+    rows = db.query(
+        conn,
+        "SELECT e.event_id, e.status, e.rule_code, e.boxes_json, e.ai_reason, e.created_at, "
+        "i.created_at AS img_at "
+        "FROM ai_inspection_event e "
+        "LEFT JOIN ai_inspection_event_image i ON i.event_id=e.event_id AND i.kind='first' AND i.state='ready' "
+        "WHERE e.audit_state=%s ORDER BY e.id ASC LIMIT 100",
+        (events.AUDIT_PENDING,),
+    )
+    if not rows:
+        return 0
+    cfg = effective_config(conn, ctx.cfg.audit)
+    now = clock.now()
+    if not (cfg.enabled and cfg.mode == "block"):
+        return release_all_pending(conn, ctx, reason="当前非拦截模式，自动放行")
+    alive = auditor_alive(conn, cfg.auditor_stale_sec)
+    released = 0
+    no_img_limit = max(cfg.max_block_wait_sec * 2, int(ctx.cfg.tianwen.first_image_wait_sec))
+    for r in rows:
+        eid = r["event_id"]
+        if r["status"] != "open":
+            db.update(conn, "ai_inspection_event",
+                      {"audit_state": events.AUDIT_SKIPPED_CLOSED, "updated_at": now},
+                      "event_id=%s AND audit_state=%s", (eid, events.AUDIT_PENDING))
+            continue
+        reason = ""
+        if r["img_at"] is not None:
+            wait_sec = (now - r["img_at"]).total_seconds()
+            if wait_sec >= cfg.max_block_wait_sec:
+                reason = f"二审等待超过 {cfg.max_block_wait_sec} 秒，自动降级放行"
+            elif not alive and wait_sec >= cfg.auditor_stale_sec:
+                reason = f"独立审核进程失联超过 {cfg.auditor_stale_sec} 秒，自动降级放行"
+        else:
+            age_sec = (now - r["created_at"]).total_seconds()
+            if age_sec >= no_img_limit:
+                reason = f"超过 {no_img_limit} 秒未收到首图，交由原派单链路兜底处理"
+        if not reason:
+            continue
+        _upsert_audit(conn, eid, {
+            "mode": "block", "status": "timeout", "provider": cfg.provider, "model": cfg.model,
+            "rule_code": str(r.get("rule_code") or "")[:64], "boxes_json": r.get("boxes_json"),
+            "verdict": "", "what_seen": "", "reason": reason[:512],
+            "image_count": 0, "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0,
+            "attempts": 0, "last_error": reason[:512],
+            "event_ai_reason": r.get("ai_reason") or "", "raw_response": "",
+        }, now)
+        if events.release_after_audit(conn, ctx, eid, events.AUDIT_FALLBACK_PASSED):
+            released += 1
+            log.warning("二审超时/失联兜底放行 event=%s reason=%s", eid[:8], reason)
+    if released:
+        outbox.ops_alert(
+            conn,
+            f"audit-stale:{now:%Y%m%d%H}",
+            f"AI 二审本小时触发 {released} 条超时/进程失联兜底放行（已照常派单，未丢告警）。"
+            f"请检查 ai-inspection-auditor 服务与本机 Ollama 状态。",
+        )
+    return released
 
 
 def purge_old(conn, keep_days: int = 180, batch: int = 5000, max_batches: int = 20) -> int:
@@ -446,16 +937,22 @@ def _event_category(row: dict) -> str:
     return "保洁" if "环境" in str(row.get("scene") or "") else "秩序"
 
 
-def list_audits(conn, *, verdict: str = "", status: str = "", plot: str = "",
-                days: int = 7, limit: int = 200) -> list:
+def list_audits(conn, *, verdict: str = "", status: str = "", audit_state: str = "",
+                plot: str = "", rule_code: str = "", days: int = 7, limit: int = 200) -> list:
     cutoff = clock.now() - dt.timedelta(days=max(1, min(int(days), 365)))
     sql = (
         "SELECT a.id, a.event_id, a.mode, a.status, a.provider, a.model, a.verdict, "
         "a.what_seen, a.reason, a.image_count, a.prompt_tokens, a.eval_tokens, "
-        "a.cost_ms, a.attempts, a.last_error, a.event_ai_reason, a.created_at, a.updated_at, "
+        "a.cost_ms, a.attempts, a.last_error, a.event_ai_reason, "
+        "a.rule_code AS audit_rule_code, a.boxes_json, "
+        "a.manual_override, a.override_by, a.override_at, a.override_note, "
+        "a.created_at, a.updated_at, "
         "e.plot, e.sub_plot, e.point_name, e.rule_code, e.rule_name, e.category, e.scene, "
-        "e.alarm_count, e.is_misjudge, e.first_alarm_at, "
-        "o.tw_order_id, o.state AS order_state, o.handling_status, o.ai_misjudge_note "
+        "e.alarm_count, e.is_misjudge, e.first_alarm_at, e.status AS event_status, "
+        "e.close_reason, e.audit_state, "
+        "o.tw_order_id, o.state AS order_state, o.handling_status, o.ai_misjudge_note, "
+        "EXISTS(SELECT 1 FROM ai_inspection_event_image i "
+        "       WHERE i.event_id=a.event_id AND i.kind='first' AND i.state='ready') AS has_image "
         "FROM ai_inspection_audit a "
         "LEFT JOIN ai_inspection_event e ON e.event_id=a.event_id "
         "LEFT JOIN ai_inspection_order o ON o.event_id=a.event_id "
@@ -468,22 +965,28 @@ def list_audits(conn, *, verdict: str = "", status: str = "", plot: str = "",
     if status:
         sql += " AND a.status=%s"
         args.append(status)
+    if audit_state:
+        sql += " AND e.audit_state=%s"
+        args.append(audit_state)
     if plot:
         sql += " AND e.plot=%s"
         args.append(plot)
+    if rule_code:
+        sql += " AND e.rule_code=%s"
+        args.append(rule_code)
     sql += " ORDER BY a.id DESC LIMIT %s"
     args.append(max(1, min(int(limit), 1000)))
     return db.query(conn, sql, args)
 
 
 def summary(conn, *, days: int = 7) -> dict:
-    """汇总近 N 天影子审核效果，并自动与天问工单反馈（handling_status / is_misjudge）交叉对账。"""
+    """汇总近 N 天二审效果（同时覆盖影子对账与拦截统计）。"""
     days = max(1, min(int(days), 365))
     cutoff = clock.now() - dt.timedelta(days=days)
     rows = db.query(
         conn,
-        "SELECT a.status, a.verdict, a.cost_ms, a.prompt_tokens, a.eval_tokens, "
-        "e.category, e.scene, e.is_misjudge, o.handling_status "
+        "SELECT a.mode, a.status, a.verdict, a.cost_ms, a.prompt_tokens, a.eval_tokens, "
+        "a.manual_override, e.category, e.scene, e.is_misjudge, e.audit_state, o.handling_status "
         "FROM ai_inspection_audit a "
         "LEFT JOIN ai_inspection_event e ON e.event_id=a.event_id "
         "LEFT JOIN ai_inspection_order o ON o.event_id=a.event_id "
@@ -496,6 +999,7 @@ def summary(conn, *, days: int = 7) -> dict:
     done_ms: List[int] = []
     done_in: List[int] = []
     done_out: List[int] = []
+    blocked = dedup_blocked = passed_confirm = passed_uncertain = fallback_passed = rescued = 0
     vs_feedback = {
         "confirmed_misjudge": {"total": 0, "reject": 0, "uncertain": 0, "confirm": 0, "other": 0},
         "completed_order": {"total": 0, "confirm": 0, "reject": 0, "uncertain": 0, "other": 0},
@@ -506,6 +1010,24 @@ def summary(conn, *, days: int = 7) -> dict:
     for r in rows:
         st = r["status"] or ""
         status_counts[st] = status_counts.get(st, 0) + 1
+        ast = r.get("audit_state") or ""
+        if ast == events.AUDIT_BLOCKED:
+            blocked += 1
+        elif ast == events.AUDIT_PASSED:
+            passed_confirm += 1
+        elif ast == events.AUDIT_PASSED_UNCERTAIN:
+            passed_uncertain += 1
+        elif ast == events.AUDIT_FALLBACK_PASSED:
+            fallback_passed += 1
+        elif ast == events.AUDIT_RESCUED or r.get("manual_override") == "rescued":
+            rescued += 1
+        if st == "dedup_blocked":
+            dedup_blocked += 1
+            verdict_counts["误判"] = verdict_counts.get("误判", 0) + 1
+            cat = _event_category(r)
+            bucket = by_category.setdefault(cat, {})
+            bucket["误判"] = bucket.get("误判", 0) + 1
+            continue
         if st != "done":
             continue
         v = r["verdict"] or VERDICT_PARSE_ERROR
@@ -529,33 +1051,46 @@ def summary(conn, *, days: int = 7) -> dict:
         group[verdict_key.get(v, "other")] += 1
 
     done_n = len(done_ms)
+    decided_n = done_n + dedup_blocked
+    pending_n = int(db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_event WHERE audit_state=%s AND status='open'",
+                              (events.AUDIT_PENDING,)) or 0)
+    hb = heartbeat_at(conn)
     return {
         "days": days,
         "since": runtime.kv_get(conn, SINCE_KV) or "",
         "total": len(rows),
         "by_status": status_counts,
         "by_verdict": verdict_counts,
-        "reject_rate": round(verdict_counts.get("误判", 0) / done_n, 4) if done_n else 0.0,
+        "reject_rate": round(verdict_counts.get("误判", 0) / decided_n, 4) if decided_n else 0.0,
         "avg_cost_ms": round(sum(done_ms) / done_n) if done_n else 0,
         "max_cost_ms": max(done_ms) if done_ms else 0,
         "avg_prompt_tokens": round(sum(done_in) / done_n) if done_n else 0,
         "avg_eval_tokens": round(sum(done_out) / done_n) if done_n else 0,
         "by_category": by_category,
         "vs_feedback": vs_feedback,
+        "blocked": blocked,
+        "dedup_blocked": dedup_blocked,
+        "passed_confirm": passed_confirm,
+        "passed_uncertain": passed_uncertain,
+        "fallback_passed": fallback_passed,
+        "rescued": rescued,
+        "pending": pending_n,
+        "auditor_heartbeat": hb.isoformat(" ") if hb else "",
+        "auditor_alive": auditor_alive(conn),
     }
 
 
 def daily_stats(conn, target_date: Optional[dt.date] = None) -> dict:
-    """按单个自然日（默认昨天，北京时间）统计巡检事件、影子审核与天问反馈对账明细。"""
+    """按单个自然日（默认昨天，北京时间）统计巡检事件、二审拦截/放行与天问反馈对账明细。"""
     day = target_date or (clock.now() - dt.timedelta(days=1)).date()
     start = dt.datetime.combine(day, dt.time.min)
     end = start + dt.timedelta(days=1)
     rows = db.query(
         conn,
-        "SELECT e.event_id, e.plot, e.sub_plot, e.point_name, e.category, e.scene, "
-        "e.ai_reason AS cur_ai_reason, e.is_misjudge, e.created_at, "
-        "a.status AS audit_status, a.verdict, a.what_seen, a.reason AS audit_reason, "
-        "a.cost_ms, a.event_ai_reason, "
+        "SELECT e.event_id, e.plot, e.sub_plot, e.point_name, e.rule_code, e.rule_name, "
+        "e.category, e.scene, e.ai_reason AS cur_ai_reason, e.is_misjudge, e.audit_state, e.created_at, "
+        "a.mode AS audit_mode, a.status AS audit_status, a.verdict, a.what_seen, a.reason AS audit_reason, "
+        "a.cost_ms, a.event_ai_reason, a.manual_override, "
         "o.state AS order_state, o.handling_status, o.ai_misjudge_note "
         "FROM ai_inspection_event e "
         "LEFT JOIN ai_inspection_audit a ON a.event_id=e.event_id "
@@ -567,7 +1102,9 @@ def daily_stats(conn, target_date: Optional[dt.date] = None) -> dict:
     verdicts: Dict[str, int] = {}
     by_category: Dict[str, Dict[str, int]] = {}
     done_ms: List[int] = []
-    done = failed = skipped = unaudited = 0
+    done = dedup_blocked = failed = skipped = unaudited = 0
+    blocked_n = fallback_n = rescued_n = 0
+    repeat_counter: Counter = Counter()
     vs_feedback = {
         "confirmed_misjudge": {"total": 0, "audited": 0, "reject": 0, "uncertain": 0, "confirm": 0, "other": 0},
         "completed_order": {"total": 0, "audited": 0, "confirm": 0, "reject": 0, "uncertain": 0, "other": 0},
@@ -592,8 +1129,17 @@ def daily_stats(conn, target_date: Optional[dt.date] = None) -> dict:
 
     for r in rows:
         st = r.get("audit_status") or ""
+        ast = r.get("audit_state") or ""
+        if ast == events.AUDIT_BLOCKED:
+            blocked_n += 1
+        elif ast == events.AUDIT_FALLBACK_PASSED:
+            fallback_n += 1
+        elif ast == events.AUDIT_RESCUED or r.get("manual_override") == "rescued":
+            rescued_n += 1
+
         hs = int(r.get("handling_status") or 0)
-        is_mj = bool(r.get("is_misjudge")) or hs == 2
+        # 拦截模式已关闭事件不计入天问一线误判反馈，避免把拦截误判和一线漏过混为一谈
+        is_mj = (bool(r.get("is_misjudge")) and ast != events.AUDIT_BLOCKED) or hs == 2
         if is_mj:
             vs_feedback["confirmed_misjudge"]["total"] += 1
         elif hs == 1:
@@ -606,6 +1152,15 @@ def daily_stats(conn, target_date: Optional[dt.date] = None) -> dict:
             continue
         if st == "skipped":
             skipped += 1
+            continue
+        if st == "dedup_blocked":
+            dedup_blocked += 1
+            verdicts["误判"] = verdicts.get("误判", 0) + 1
+            cat = _event_category(r)
+            cb = by_category.setdefault(cat, {"total": 0, "confirm": 0, "reject": 0, "uncertain": 0})
+            cb["total"] += 1
+            cb["reject"] += 1
+            repeat_counter[(cells.site_label(r["plot"], r.get("sub_plot") or ""), r.get("point_name") or "-")] += 1
             continue
         if st != "done":
             failed += 1
@@ -623,6 +1178,9 @@ def daily_stats(conn, target_date: Optional[dt.date] = None) -> dict:
         if vk in cb:
             cb[vk] += 1
 
+        if v == "误判":
+            repeat_counter[(cells.site_label(r["plot"], r.get("sub_plot") or ""), r.get("point_name") or "-")] += 1
+
         if is_mj:
             vs_feedback["confirmed_misjudge"]["audited"] += 1
             vs_feedback["confirmed_misjudge"][verdict_key.get(v, "other")] += 1
@@ -637,23 +1195,33 @@ def daily_stats(conn, target_date: Optional[dt.date] = None) -> dict:
         if v == "误判" and len(reject_samples) < 5:
             reject_samples.append(_sample(r))
 
+    decided = done + dedup_blocked
+    top_repeat_points = [
+        {"site": site, "point_name": pt, "count": cnt}
+        for (site, pt), cnt in repeat_counter.most_common(5) if cnt >= 2
+    ]
     return {
         "date": day.isoformat(),
         "events_total": len(rows),
         "audited_done": done,
+        "dedup_blocked": dedup_blocked,
+        "blocked": blocked_n,
+        "fallback_passed": fallback_n,
+        "rescued": rescued_n,
         "audited_failed": failed,
         "audited_skipped": skipped,
         "unaudited": unaudited,
         "by_verdict": verdicts,
-        "reject_rate": round(verdicts.get("误判", 0) / done, 4) if done else 0.0,
+        "reject_rate": round(verdicts.get("误判", 0) / decided, 4) if decided else 0.0,
         "avg_cost_ms": round(sum(done_ms) / done) if done else 0,
-        "max_cost_ms": max(done_ms) if done_ms else 0,
+        "max_cost_ms": max(done_ms) if done else 0,
         "by_category": by_category,
         "vs_feedback": vs_feedback,
         "rolling_7d": summary(conn, days=7)["vs_feedback"],
         "reject_samples": reject_samples,
         "potential_false_kills": potential_false_kills,
         "missed_misjudges": missed_misjudges,
+        "top_repeat_points": top_repeat_points,
     }
 
 
@@ -661,31 +1229,43 @@ def _pct(num: int, den: int) -> str:
     return ("%.1f%%" % (num / den * 100.0)) if den > 0 else "-"
 
 
-def format_daily_lines(stats: dict) -> List[str]:
+def format_daily_lines(stats: dict, *, block_mode: bool = False) -> List[str]:
     v = stats["by_verdict"]
     confirm_n = v.get("确认", 0)
     reject_n = v.get("误判", 0)
     uncertain_n = v.get("存疑", 0)
     parse_err = v.get(VERDICT_PARSE_ERROR, 0)
     done = stats["audited_done"]
+    dedup = int(stats.get("dedup_blocked") or 0)
+    decided = done + dedup
+    action_word = "拦截误判" if block_mode else "拟拦截误判"
     lines = [
         "**一、昨日审核概况**",
-        "• 新增事件 **%d** 条，完成审核 **%d** 条（未审 %d / 跳过 %d / 失败 %d），均耗时 **%.1fs**" % (
-            stats["events_total"], done, stats["unaudited"], stats["audited_skipped"],
-            stats["audited_failed"], stats["avg_cost_ms"] / 1000.0),
-        "• 审核结论：确认违规 **%d** ｜ 拟拦截误判 **%d（%s）** ｜ 存疑 **%d**%s" % (
-            confirm_n, reject_n, _pct(reject_n, done), uncertain_n,
+        "• 新增事件 **%d** 条，完成审核 **%d** 条%s（未审 %d / 跳过 %d / 失败 %d），均耗时 **%.1fs**" % (
+            stats["events_total"], done,
+            (" + 冷却拦截 **%d** 条" % dedup) if dedup else "",
+            stats["unaudited"], stats["audited_skipped"], stats["audited_failed"],
+            stats["avg_cost_ms"] / 1000.0),
+        "• 审核结论：确认违规 **%d** ｜ %s **%d（%s）** ｜ 存疑放行 **%d**%s" % (
+            confirm_n, action_word, reject_n, _pct(reject_n, decided), uncertain_n,
             (" ｜ 解析失败 %d" % parse_err) if parse_err else ""),
     ]
+    if block_mode or stats.get("blocked") or stats.get("fallback_passed") or stats.get("rescued"):
+        lines.append("• 拦截处置：实际拦截 **%d** ｜ 降级放行 **%d** ｜ 人工捞回 **%d**" % (
+            int(stats.get("blocked") or 0),
+            int(stats.get("fallback_passed") or 0),
+            int(stats.get("rescued") or 0),
+        ))
     if stats["by_category"]:
         parts = []
+        verb = "拦" if block_mode else "拟拦"
         for cat in ("保洁", "秩序", "绿化"):
             b = stats["by_category"].get(cat)
             if b:
-                parts.append("%s 拟拦 %d/%d" % (cat, b["reject"], b["total"]))
+                parts.append("%s %s %d/%d" % (cat, verb, b["reject"], b["total"]))
         for cat, b in stats["by_category"].items():
             if cat not in ("保洁", "秩序", "绿化"):
-                parts.append("%s 拟拦 %d/%d" % (cat, b["reject"], b["total"]))
+                parts.append("%s %s %d/%d" % (cat, verb, b["reject"], b["total"]))
         if parts:
             lines.append("• 分大类：" + " · ".join(parts))
 
@@ -706,6 +1286,11 @@ def format_daily_lines(stats: dict) -> List[str]:
             cp7["total"], cp7["confirm"], _pct(cp7["confirm"], cp7["total"]), cp7["reject"]),
     ])
 
+    if stats.get("top_repeat_points"):
+        lines.extend(["", "**⚠ 高频重复误判点位（建议优先优化点位/提示词）**"])
+        for p in stats["top_repeat_points"]:
+            lines.append("• %s·%s：昨日触发误判 **%d** 次" % (p["site"], p["point_name"], p["count"]))
+
     if stats["potential_false_kills"]:
         lines.extend(["", "**⚠ 昨日潜在误杀抽查（审核判误判但天问正常办结）**"])
         for s in stats["potential_false_kills"]:
@@ -720,7 +1305,8 @@ def format_daily_lines(stats: dict) -> List[str]:
                 s["event_id"][:8], s["site"], s["point_name"], s["category"], s["what_seen"] or "-", fb))
 
     if stats["reject_samples"]:
-        lines.extend(["", "**三、昨日拟拦截误判样本（抽查前 %d 条）**" % len(stats["reject_samples"])])
+        title_s = "三、昨日拦截误判样本" if block_mode else "三、昨日拟拦截误判样本"
+        lines.extend(["", "**%s（抽查前 %d 条）**" % (title_s, len(stats["reject_samples"]))])
         for s in stats["reject_samples"]:
             lines.append("• `%s` %s·%s [%s]：原报「%s」→ 见「%s」（%s）" % (
                 s["event_id"][:8], s["site"], s["point_name"], s["category"],
@@ -729,12 +1315,14 @@ def format_daily_lines(stats: dict) -> List[str]:
 
 
 def build_daily_card(stats: dict, cfg: AuditConfig) -> dict:
-    warn = bool(stats["audited_failed"] > 0 or stats["potential_false_kills"])
+    block_mode = (cfg.mode or "").strip().lower() == "block"
+    warn = bool(stats["audited_failed"] > 0 or stats["potential_false_kills"] or stats.get("fallback_passed", 0) > 0)
     color = "orange" if warn else "blue"
-    title = "昨日误判识别与影子审核日报（%s）" % stats["date"]
-    lines = format_daily_lines(stats)
-    footer = "模式：%s（仅审核记录，不拦截派单）· 模型：%s · 每日 %02d:00 自动推送" % (
-        cfg.mode, cfg.model, max(0, int(cfg.daily_report_hour)))
+    title = ("昨日 AI 二审拦截日报（%s）" if block_mode else "昨日误判识别与影子审核日报（%s）") % stats["date"]
+    lines = format_daily_lines(stats, block_mode=block_mode)
+    mode_desc = "拦截模式（误判拦截，存疑/异常放行）" if block_mode else "影子模式（仅审核记录，不拦截派单）"
+    footer = "模式：%s · 模型：%s · 每日 %02d:00 自动推送" % (
+        mode_desc, cfg.model, max(0, int(cfg.daily_report_hour)))
     return {
         "config": {"wide_screen_mode": True},
         "header": {"template": color, "title": {"tag": "plain_text", "content": title}},
@@ -747,9 +1335,10 @@ def build_daily_card(stats: dict, cfg: AuditConfig) -> dict:
 
 def enqueue_daily_report(conn, ctx: runtime.Ctx, *, target_date: Optional[dt.date] = None,
                          force: bool = False) -> str:
-    """将昨日误判识别日报卡片入队到发件箱（自动重试+去重，发往运维群）。"""
+    """将昨日二审日报卡片入队到发件箱（自动重试+去重，发往运维群）。"""
     if not ctx.cfg.feishu.ops_chat_id:
         return "skip:未配置运维群"
+    cfg = effective_config(conn, ctx.cfg.audit)
     day = target_date or (clock.now() - dt.timedelta(days=1)).date()
     if not force:
         raw_since = runtime.kv_get(conn, SINCE_KV)
@@ -758,15 +1347,15 @@ def enqueue_daily_report(conn, ctx: runtime.Ctx, *, target_date: Optional[dt.dat
                 since = dt.datetime.fromisoformat(raw_since)
                 day_end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min)
                 if day_end <= since:
-                    return "skip:昨日未启用影子审核"
+                    return "skip:昨日未启用二审"
             except ValueError:
                 pass
     stats = daily_stats(conn, day)
-    card = build_daily_card(stats, ctx.cfg.audit)
+    card = build_daily_card(stats, cfg)
     dedup = ("audit-daily:%s:%s" % (day.isoformat(), clock.now().strftime("%H%M%S"))
              if force else "audit-daily:%s" % day.isoformat())
     queued = outbox.enqueue(conn, "ops_card", dedup, {"card": card})
     if not queued:
         return "skip:当日日报已入队"
-    return "已入队 %s 日报（审核 %d/%d，拟拦 %d）" % (
+    return "已入队 %s 日报（审核 %d/%d，误判 %d）" % (
         day.isoformat(), stats["audited_done"], stats["events_total"], stats["by_verdict"].get("误判", 0))

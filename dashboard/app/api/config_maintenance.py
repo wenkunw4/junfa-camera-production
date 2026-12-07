@@ -25,7 +25,7 @@ COLUMNS = {
 }
 FIELDS = {
     "sites": ["项目", *COLUMNS["sites"]], "templates": list(COLUMNS["templates"]),
-    "rules": ["规则编码","场景","摄像头位置分类","Prompts","工作开始时间","工作时长","记录方式","状态","职能负责人","复核人员"],
+    "rules": ["规则编码","场景","摄像头位置分类","业务判定标准","客户端输出要求","工作开始时间","工作时长","记录方式","状态","职能负责人","复核人员"],
     "models": [PLOT,SUB,PUSH_GROUP,"厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限","todesk远程信息","ip/电脑密码/摄像头账号/密码","状态","信息人员","智能化责任人"],
     "releases": [PLOT,SUB,"目标版本","安装包URL","SHA256","是否升级","中台接入码","备注"],
     "roster": [PLOT,"项目总姓名","地块主任姓名","地块环境主管姓名","地块秩序主管姓名"],
@@ -145,16 +145,27 @@ def form(kind: str, request: Request, key: str = ""):
             if sample:
                 available = labels(kind,fields_for(kind,sample,vault))
         items = []
+        rule_criteria = rule_shell = ""
+        if kind == "rules":
+            from ai_inspection_server.app import rule_prompts
+            rule_criteria, rule_shell, _ = rule_prompts.extract_rule_parts(fields)
         for label in available:
             val = fields.get(label)
             group_input = kind == "models" and label == PUSH_GROUP
             structured = not group_input and (label in STRUCTURED or "(人员" in label)
             if kind == "sites" and label == "推送群" and val:
                 val=json.loads(val)
-            value = "\n".join(val or []) if group_input else (
-                json.dumps(val,ensure_ascii=False,indent=2) if structured and val else text(val))
+            if kind == "rules" and label == "业务判定标准":
+                value = rule_criteria
+            elif kind == "rules" and label == "客户端输出要求":
+                value = rule_shell
+            else:
+                value = "\n".join(val or []) if group_input else (
+                    json.dumps(val,ensure_ascii=False,indent=2) if structured and val else text(val))
             items.append(dict(label=label,value="" if label in SECRET else value,secret=label in SECRET,
                               structured=structured,group_input=group_input,
+                              collapsible=bool(kind == "rules" and label == "客户端输出要求"),
+                              prompt_shared=bool(kind == "rules" and label == "业务判定标准"),
                               locked=bool(key and label in (PLOT,SUB,"规则编码","摄像头厂家"))))
         impact = db.scalar(conn,"SELECT COUNT(*) FROM ai_inspection_point WHERE rule_code=%s AND is_deleted=0",
                            (row["rule_code"],)) if kind=="rules" and row else None
@@ -203,6 +214,8 @@ def save(kind: str, body: Edit, request: Request):
         if (body.key and not row) or body.version != vault.digest(fields):
             raise HTTPException(409,"配置已有变更，请重新打开")
         permitted = set(labels(kind,fields))
+        if kind == "rules":
+            permitted.add("Prompts")
         if kind=="roster" and not row:
             sample=db.one(conn,f"SELECT fields_enc FROM {table} WHERE {condition} ORDER BY id LIMIT 1",args)
             if sample:
@@ -277,11 +290,25 @@ def save(kind: str, body: Edit, request: Request):
         else:
             values=dict(content_hash=vault.digest(sync._stable(kind,fields)),synced_at=now)
             if kind=="rules":
+                from ai_inspection_server.app import rule_prompts
+                # 若仅修改了两段之一，先补齐另一段（兼容尚未执行拆分脚本的存量规则）
+                if ("业务判定标准" in body.changes or "客户端输出要求" in body.changes) and "Prompts" not in body.changes:
+                    prev_criteria, prev_shell, _ = rule_prompts.extract_rule_parts(fields_for(kind, row, vault))
+                    if "业务判定标准" not in body.changes and not rule_prompts.multiline_text(fields.get("业务判定标准")):
+                        fields["业务判定标准"] = prev_criteria
+                    if "客户端输出要求" not in body.changes and not rule_prompts.multiline_text(fields.get("客户端输出要求")):
+                        fields["客户端输出要求"] = prev_shell
+                if "Prompts" in body.changes and "业务判定标准" not in body.changes:
+                    fields.pop("业务判定标准", None)
+                    fields.pop("客户端输出要求", None)
+                fields = rule_prompts.sync_rule_fields(fields)
                 code=text(fields.get("规则编码"))
-                if not code or not all(text(fields.get(k)) for k in ("场景","摄像头位置分类","Prompts")):
-                    raise HTTPException(422,"规则编码、场景、位置分类和提示词均为必填")
+                need = ("场景", "摄像头位置分类") if not row else ("场景",)
+                if not code or not all(text(fields.get(k)) for k in need) or not rule_prompts.raw_prompt_text(fields):
+                    raise HTTPException(422,"规则编码、场景和业务判定标准均为必填" + ("，新增规则须填写位置分类" if not row else ""))
                 if not row and db.one(conn,"SELECT id FROM ai_inspection_rule WHERE rule_code=%s AND is_deleted=0 FOR UPDATE",(code,)):
                     raise HTTPException(409,"规则编码已存在")
+                values=dict(content_hash=vault.digest(sync._stable(kind,fields)),synced_at=now)
                 values.update(rule_code=code,scene=text(fields["场景"]),fs_status=text(fields.get("状态")),fields_json=json.dumps(fields,ensure_ascii=False))
             else:
                 if not row and db.one(conn,f"SELECT id FROM {table} WHERE {condition} AND plot=%s AND sub_plot=%s FOR UPDATE",args+(plot,sub)):

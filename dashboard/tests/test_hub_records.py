@@ -111,3 +111,27 @@ def test_hub_source_stays_active_and_is_not_a_feishu_table():
     live = {("base", "tbl")}
     assert should_deactivate_source("base", "gone", live) is True
     assert should_deactivate_source("ai_inspection", "record", live) is False
+
+
+def test_pending_and_blocked_audit_events_are_not_projected(conn, dataset):
+    _hub_tables(conn)
+    conn.raw.execute("ALTER TABLE ai_inspection_event ADD COLUMN audit_state TEXT NOT NULL DEFAULT ''")
+    now = dt.datetime.now().replace(microsecond=0)
+    conn.raw.execute("INSERT INTO dash_hub_cutover (plot, sub_plot, site_id, channel, cutover_at, created_at) "
+                     "VALUES ('A','同名地块',1,'tianwen',?,?)", (now, now))
+    for eid, status, reason, mj, ast in (
+        ("44444444-4444-4444-4444-444444444441", "open", "", 0, "pending"),
+        ("44444444-4444-4444-4444-444444444442", "closed", "ai_audit_misjudge", 1, "blocked"),
+        ("44444444-4444-4444-4444-444444444443", "open", "", 0, "passed"),
+        ("44444444-4444-4444-4444-444444444444", "open", "", 0, "rescued"),
+    ):
+        conn.raw.execute(
+            "INSERT INTO ai_inspection_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (eid, "A", "同名地块", "P1", "1栋", "", "R1", "环境类", status, reason,
+             mj, 1, "违规", "垃圾", "", now, now, now, ast))
+    refresh(conn)
+    projected = {r["auto_no"] for r in db.query(conn, "SELECT auto_no FROM dash_record WHERE auto_no LIKE '44444444-%'")}
+    assert projected == {
+        "44444444-4444-4444-4444-444444444443",
+        "44444444-4444-4444-4444-444444444444",
+    }

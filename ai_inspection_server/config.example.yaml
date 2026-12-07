@@ -31,13 +31,16 @@ api:
   public_base: https://chat.wy-jf.com:13121
 
 audit:
-  enabled: false             # AI_INSPECTION_AUDIT_ENABLED=1 开启
-  mode: shadow               # 影子模式：仅异步审核记录，不拦截派单
+  enabled: false             # AI_INSPECTION_AUDIT_ENABLED=1 开启（也可在管理后台热切换）
+  mode: shadow               # off / shadow（只审不拦）/ block（先审后派单）
   provider: ollama           # ollama 或 openai
   base_url: http://127.0.0.1:11434
   model: qwen3.8:27b-q4_K_M
-  think: false               # 关闭思考，均耗时约 5s
-  timeout_sec: 30
+  think: false               # 关闭思考，均耗时约 7s
+  timeout_sec: 45
   max_crops: 2
   cooldown_sec: 3
+  max_block_wait_sec: 120    # 拦截模式首图就绪后最长等待秒数，超时降级放行
+  auditor_stale_sec: 60      # 独立审核进程失联兜底秒数
+  dedup_cooldown_min: 30     # 同点位+同规则+邻近框误判冷却分钟数
   daily_report_hour: 9       # 每日 09:00 向运维群推送昨日误判识别日报（-1 关闭）

@@ -230,6 +230,8 @@ def _project_events(conn, hub_source: int, since: dt.datetime | None) -> int:
             images.setdefault(row["event_id"], []).append(row["kind"])
     n = 0
     for event in events:
+        if event.get("audit_state") in ("pending", "blocked"):
+            continue
         record_id = (event.get("fs_record_id") or event["event_id"])[:40]
         raw, std, review, std_review, mis = _status(event)
         scene = (event.get("scene") or "")[:32]

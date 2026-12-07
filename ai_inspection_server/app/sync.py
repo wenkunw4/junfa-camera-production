@@ -45,7 +45,9 @@ def _state(conn, key: str) -> dict:
 
 def run_once(conn, ctx: Ctx, force: bool = False, allow_shrink: bool = False, submit_photos=None) -> dict:
     """同步一轮，返回 {表: 'skip' | 'ok:改动行数' | 'error:原因'}"""
+    from .runtime import kv_set
     cfg = ctx.cfg
+    kv_set(conn, "sync:rule_source", "database" if database_owned("rules") else "feishu")
     active = [key for key in ORDER if not database_owned(key)]
     if not active:
         return dict.fromkeys(ORDER, "database")

@@ -363,7 +363,9 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             except images.BadImage as e:
                 raise events.Rejected(422, "bad_image", str(e))
             site_row = configpkg.site_row(conn, ev["plot"], ev["sub_plot"]) or {}
-            if event_mirror_enabled(site_row) and not row["duplicate"] and (ev["channel"] == "feishu" or site_row.get("mirror_feishu")):
+            if (ev.get("audit_state") not in events.AUDIT_HOLD_STATES
+                    and event_mirror_enabled(site_row) and not row["duplicate"]
+                    and (ev["channel"] == "feishu" or site_row.get("mirror_feishu"))):
                 outbox.enqueue(conn, "fs_sync", "fs_sync:%s:img:%s:%s" % (ev["event_id"], kind, row["sha256"][:12]),
                                {"seq": 0, "force": True}, event_id=ev["event_id"], delay_sec=5)
             return {"ok": True, "duplicate": row["duplicate"], "size": row["size_bytes"],
@@ -481,16 +483,34 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         return {"events": db.query(conn, sql, args)}
 
     @ops.get("/events/{event_id}/images/{kind}")
-    def admin_image(event_id: str, kind: str, conn=Depends(get_conn)):
-        """看板拿图。不走飞书附件，事件图在中台磁盘上。"""
+    def admin_image(event_id: str, kind: str, marked: int = 0, conn=Depends(get_conn)):
+        """看板/审核页拿图。marked=1 时返回带红框标注图，否则返回原图。"""
         row = store.get_row(conn, event_id.lower(), kind)
         if row is None:
             raise HTTPException(404, "没有这张图")
         try:
-            data = store.read(row, marked=False)
+            data = store.read(row, marked=bool(marked))
         except FileNotFoundError:
             raise HTTPException(404, "图片已过保留期")
         return Response(data, media_type="image/jpeg")
+
+    @ops.get("/events/{event_id}/images/{kind}/crop/{index}")
+    def admin_image_crop(event_id: str, kind: str, index: int, conn=Depends(get_conn)):
+        """二审详情页读取框内局部放大原图（index 从 0 开始）。"""
+        from . import ai_audit
+        row = store.get_row(conn, event_id.lower(), kind)
+        if row is None:
+            raise HTTPException(404, "没有这张图")
+        ev = events.get(conn, event_id.lower()) or {}
+        boxes = ai_audit._parse_boxes(row.get("boxes_json")) or ai_audit._parse_boxes(ev.get("boxes_json"))
+        try:
+            raw = store.read(row, marked=False)
+        except FileNotFoundError:
+            raise HTTPException(404, "图片已过保留期")
+        crops = ai_audit.crop_boxes(raw, boxes, max_crops=max(2, index + 1))
+        if not (0 <= index < len(crops)):
+            raise HTTPException(404, "没有这张局部放大图")
+        return Response(crops[index], media_type="image/jpeg")
 
     @ops.post("/events/{event_id}/close")
     def close_event(event_id: str, body: CloseIn, conn=Depends(get_conn)):
@@ -512,18 +532,21 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         return {"orders": db.query(conn, sql, args)}
 
     @ops.get("/audits")
-    def list_audits(verdict: str = "", status: str = "", plot: str = "",
+    def list_audits(verdict: str = "", status: str = "", audit_state: str = "",
+                    plot: str = "", rule_code: str = "",
                     days: int = 7, limit: int = 200, conn=Depends(get_conn)):
         from . import ai_audit
         return {"audits": ai_audit.list_audits(conn, verdict=verdict, status=status,
-                                               plot=plot, days=days, limit=limit)}
+                                               audit_state=audit_state, plot=plot,
+                                               rule_code=rule_code, days=days, limit=limit)}
 
     @ops.get("/audits/summary")
     def audit_summary(days: int = 7, conn=Depends(get_conn)):
         from . import ai_audit
+        eff = ai_audit.effective_config(conn, cfg.audit)
         return dict(ai_audit.summary(conn, days=days),
-                    enabled=cfg.audit.enabled, mode=cfg.audit.mode,
-                    provider=cfg.audit.provider, model=cfg.audit.model)
+                    enabled=eff.enabled, mode=eff.mode,
+                    provider=eff.provider, model=eff.model)
 
     @ops.get("/audits/daily")
     def audit_daily(date: str = "", conn=Depends(get_conn)):
@@ -534,8 +557,51 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                 target = dt.date.fromisoformat(date)
             except ValueError:
                 raise HTTPException(422, "date 须为 YYYY-MM-DD 格式") from None
+        eff = ai_audit.effective_config(conn, cfg.audit)
         return dict(ai_audit.daily_stats(conn, target),
-                    enabled=cfg.audit.enabled, mode=cfg.audit.mode, model=cfg.audit.model)
+                    enabled=eff.enabled, mode=eff.mode, model=eff.model)
+
+    @ops.get("/audits/settings")
+    def get_audit_settings(conn=Depends(get_conn)):
+        from . import ai_audit
+        eff = ai_audit.effective_config(conn, cfg.audit)
+        return {
+            "values": ai_audit.read_settings(conn),
+            "effective": {
+                "enabled": eff.enabled, "mode": eff.mode, "provider": eff.provider, "model": eff.model,
+                "timeout_sec": eff.timeout_sec, "max_block_wait_sec": eff.max_block_wait_sec,
+                "auditor_stale_sec": eff.auditor_stale_sec, "dedup_cooldown_min": eff.dedup_cooldown_min,
+                "breaker_threshold": eff.breaker_threshold, "breaker_pause_sec": eff.breaker_pause_sec,
+                "prompt_template": eff.prompt_template or ai_audit.DEFAULT_PROMPT_TMPL,
+            },
+            "default_template": ai_audit.DEFAULT_PROMPT_TMPL,
+        }
+
+    @ops.put("/audits/settings")
+    def put_audit_settings(body: dict, conn=Depends(get_conn)):
+        from . import ai_audit
+        try:
+            saved = ai_audit.save_settings(conn, body)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+        eff = ai_audit.effective_config(conn, cfg.audit)
+        released = 0
+        if eff.mode != "block":
+            released = ai_audit.release_all_pending(conn, ctx, reason="管理员切换审核模式自动放行")
+        return {"ok": True, "values": saved, "mode": eff.mode, "released_pending": released}
+
+    @ops.post("/audits/{event_id}/rescue")
+    def rescue_audit_event(event_id: str, body: dict = None, conn=Depends(get_conn)):
+        body = body or {}
+        try:
+            ev = events.rescue_blocked(
+                conn, event_id.lower(), ctx=ctx, store=store,
+                actor=str(body.get("actor") or "ops_api"),
+                note=str(body.get("note") or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"ok": True, "event_id": ev["event_id"], "status": ev["status"], "audit_state": ev["audit_state"]}
 
     @ops.post("/outbox/requeue-dead")
     def requeue_dead(conn=Depends(get_conn)):
@@ -559,12 +625,14 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                                "GROUP BY target", (hour,))
         used = store.used_bytes(conn)
         accepting, why = store.accepting(conn)
+        from . import ai_audit
+        eff_audit = ai_audit.effective_config(conn, cfg.audit)
         day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
         audit_today = db.one(
             conn,
             "SELECT COUNT(*) AS total, "
-            "SUM(CASE WHEN status='done' AND verdict='误判' THEN 1 ELSE 0 END) AS reject, "
-            "SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) AS failed "
+            "SUM(CASE WHEN (status='done' AND verdict='误判') OR status='dedup_blocked' THEN 1 ELSE 0 END) AS reject, "
+            "SUM(CASE WHEN status IN ('error','timeout','circuit_open') THEN 1 ELSE 0 END) AS failed "
             "FROM ai_inspection_audit WHERE created_at>=%s",
             (day_start,),
         ) or {}
@@ -580,7 +648,10 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                                      "GROUP BY state"),
             "images": {"used_gb": round(used / images.GB, 2), "quota_gb": cfg.image.quota_gb,
                        "disk_ratio": round(store.disk_ratio(), 3), "accepting": accepting, "reason": why},
-            "audit": {"enabled": cfg.audit.enabled, "mode": cfg.audit.mode, "model": cfg.audit.model,
+            "audit": {"enabled": eff_audit.enabled, "mode": eff_audit.mode, "model": eff_audit.model,
+                      "auditor_alive": ai_audit.auditor_alive(conn, eff_audit.auditor_stale_sec),
+                      "pending": int(db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_event "
+                                                     "WHERE audit_state='pending' AND status='open'") or 0),
                       "today_total": int(audit_today.get("total") or 0),
                       "today_reject": int(audit_today.get("reject") or 0),
                       "today_failed": int(audit_today.get("failed") or 0)},

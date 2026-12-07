@@ -66,7 +66,7 @@ async function openEditor(key) {
     const plots = [...new Set(data.sites.map(site=>site.plot))];
     for(const f of data.fields) {
       const label=document.createElement("label"); label.textContent=f.label;
-      const large=f.structured || f.group_input || f.label==="Prompts";
+      const large=f.structured || f.group_input || f.label==="Prompts" || f.prompt_shared || f.collapsible;
       let choices={"是否启用":[["1","启用"],["0","停用"]],"是否升级":[["","未设置"],["否","否"],["是","是"]]}[f.label];
       if (useSiteList && f.label==="标准地块") {
         choices=[["","请选择标准地块"], ...plots.map(plot=>[plot,plot])];
@@ -74,7 +74,10 @@ async function openEditor(key) {
       if (useSiteList && f.label==="子地块") choices=[];
       const input=document.createElement(choices?"select":large?"textarea":"input");
       if(choices) for(const [value,name] of choices) input.add(new Option(name,value));
-      if(large){ input.rows=f.label==="Prompts"?7:3; label.className="point-wide"; }
+      if(large){
+        input.rows=f.prompt_shared?12:(f.collapsible?8:(f.label==="Prompts"?7:3));
+        label.className="point-wide";
+      }
       if(f.secret){ input.type="password"; input.autocomplete="new-password"; input.placeholder=key?"留空保留原值":"请输入"; }
       if(f.structured) input.placeholder='[{"id":"…"}]';
       if(f.group_input) {
@@ -84,12 +87,29 @@ async function openEditor(key) {
       input.value=f.label==="是否启用" && !key?"1":f.value;
       input.dataset.original=f.value; input.name=f.label; input.disabled=f.locked;
       label.append(input);
+      if(f.prompt_shared) {
+        const help=document.createElement("small");
+        help.textContent="客户端一审与中台二审共用（单一真源）：调整违规标准或增删豁免项只改这里，保存后客户端 1 分钟内生效、中台二审即时生效。";
+        label.append(help);
+      }
       if(f.group_input) {
         const help=document.createElement("small");
         help.textContent="多个群可每行填一个。清空并保存会取消该地块的报警群推送。";
         label.append(help);
       }
-      $("fields").append(label);
+      if(f.collapsible) {
+        const details=document.createElement("details");
+        details.className="point-wide rule-shell-box";
+        const summary=document.createElement("summary");
+        summary.textContent="客户端画框与输出格式（仅客户端一审使用，平时无需修改，点击展开）";
+        const help=document.createElement("small");
+        help.textContent="隔离坐标规范、允许标签及 JSON 示例，不送入中台二审模型；下发客户端时自动拼回完整 Prompts。";
+        label.append(help);
+        details.append(summary, label);
+        $("fields").append(details);
+      } else {
+        $("fields").append(label);
+      }
     }
     if (useSiteList) {
       const form = configForm;
@@ -134,6 +154,7 @@ async function openEditor(key) {
 }
 $("title").textContent=document.title=title;
 $("hint").textContent=kind==="templates"?"模板用于生成点位地址，现有点位在重新保存时应用。":
+  kind==="rules"?"「业务判定标准」为单一真源，保存后同时作用于客户端一审（1 分钟内拉取）与中台二审（即时生效）。":
   kind==="models"?"推送群按标准地块和子地块匹配。飞书模型配置表同步开启期间，后续同步可能覆盖后台修改。":"";
 for(const text of [...headings,"操作"]){const th=document.createElement("th");th.textContent=text;$("head").append(th);}
 $("add").onclick=()=>openEditor("");

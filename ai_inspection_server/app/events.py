@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -21,6 +22,16 @@ UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[
 MAX_REASON, MAX_BOXES = 2000, 20
 ACTIONS = ("create", "bump", "close")
 REASON_AI_RECOVERED = "ai_recovered"
+REASON_AI_AUDIT_MISJUDGE = "ai_audit_misjudge"
+
+AUDIT_PENDING = "pending"
+AUDIT_PASSED = "passed"
+AUDIT_PASSED_UNCERTAIN = "passed_uncertain"
+AUDIT_BLOCKED = "blocked"
+AUDIT_FALLBACK_PASSED = "fallback_passed"
+AUDIT_RESCUED = "rescued"
+AUDIT_SKIPPED_CLOSED = "skipped_closed"
+AUDIT_HOLD_STATES = (AUDIT_PENDING, AUDIT_BLOCKED)
 
 
 class Rejected(Exception):
@@ -94,7 +105,10 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
         if ev is None:
             if action != "create":
                 raise Rejected(409, "unknown_event", "中台没有这个事件，请先上报新建")
-            ev = _create(conn, machine, site, body, event_id, seq, at, now)
+            from . import ai_audit
+            hold = ai_audit.should_hold_new_event(conn, ctx.cfg.audit)
+            ev = _create(conn, machine, site, body, event_id, seq, at, now,
+                         audit_state=AUDIT_PENDING if hold else "")
             if ev is None:      # 同一个事件的两个请求同时到，另一个先建好了：让现场重发，重发会按重复处理
                 raise Rejected(503, "retry", "请稍后重试")
             _record(conn, machine, body, event_id, seq, at, now)
@@ -126,6 +140,8 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
             # 恢复时间记现场的，关闭时间记中台的：图片保留期从关闭时间算，不能受现场时钟影响
             values.update({"status": "closed", "close_reason": REASON_AI_RECOVERED,
                            "recovered_at": at, "closed_at": now})
+            if ev.get("audit_state") == AUDIT_PENDING:
+                values["audit_state"] = AUDIT_SKIPPED_CLOSED
         # 带上序号条件：两个请求同时到，只有一个能改成功
         if not db.update(conn, "ai_inspection_event", values, "event_id=%s AND last_seq<%s", (event_id, seq)):
             return public(get(conn, event_id), duplicate=True)
@@ -178,7 +194,8 @@ def new_event_channel(conn, site: dict, body: dict, now) -> str:
     return channel
 
 
-def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int, at, now) -> dict:
+def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int, at, now,
+            audit_state: str = "") -> dict:
     rid = str(body.get("point_record_id") or "")
     if not rid.isascii():
         raise Rejected(422, "bad_point", "point_record_id 应是飞书的 record_id")
@@ -205,13 +222,16 @@ def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int
         "category": clean_category(body.get("category")),
         "boxes_json": json.dumps(boxes, ensure_ascii=False) if boxes else None,
         "duration_ms": int(body.get("duration_ms") or 0),
+        "audit_state": audit_state[:24],
         "first_alarm_at": at, "last_alarm_at": at, "created_at": now, "updated_at": now,
     }, ignore=True)
     return get(conn, event_id)
 
 
-def _dispatch(conn, ctx: Ctx, site: dict, ev: dict, action: str, seq: int) -> None:
+def _dispatch(conn, ctx: Optional[Ctx], site: dict, ev: dict, action: str, seq: int) -> None:
     """按事件所在渠道排后续动作。渠道在建事件时定下，中途切渠道不影响已有事件。"""
+    if ev.get("audit_state") in AUDIT_HOLD_STATES:
+        return
     from .channels import tianwen
     from .config_source import event_mirror_enabled
     if event_mirror_enabled(site) and (ev["channel"] == "feishu" or (ev["channel"] == "tianwen" and site["mirror_feishu"])):
@@ -219,6 +239,81 @@ def _dispatch(conn, ctx: Ctx, site: dict, ev: dict, action: str, seq: int) -> No
                        event_id=ev["event_id"])
     if ev["channel"] == "tianwen":
         tianwen.on_event(conn, ctx, site, ev, action)
+
+
+def release_after_audit(conn, ctx: Optional[Ctx], event_id: str, new_audit_state: str,
+                        *, in_tx: bool = False) -> bool:
+    """二审放行或超时/异常降级放行：原子切换状态并触发原派单链路（幂等）。"""
+    from . import configpkg
+    now = clock.now()
+    tx = contextlib.nullcontext(conn) if in_tx else db.transaction(conn)
+    with tx:
+        n = db.update(conn, "ai_inspection_event",
+                      {"audit_state": new_audit_state[:24], "updated_at": now},
+                      "event_id=%s AND audit_state=%s", (event_id, AUDIT_PENDING))
+        if not n:
+            return False
+        ev = get(conn, event_id)
+        if ev is None or ev["status"] != "open":
+            return True
+        site = configpkg.site_row(conn, ev["plot"], ev["sub_plot"])
+        if site is not None:
+            _dispatch(conn, ctx, site, ev, "create", ev["last_seq"])
+    return True
+
+
+def block_after_audit(conn, store, event_id: str, *, in_tx: bool = False) -> bool:
+    """二审判定误判：原子标记拦截并关闭事件，不建单、不通知、不写飞书业务表。"""
+    now = clock.now()
+    tx = contextlib.nullcontext(conn) if in_tx else db.transaction(conn)
+    with tx:
+        n = db.update(conn, "ai_inspection_event",
+                      {"audit_state": AUDIT_BLOCKED, "updated_at": now},
+                      "event_id=%s AND audit_state=%s", (event_id, AUDIT_PENDING))
+        if not n:
+            return False
+        ev = get(conn, event_id)
+        if ev is None:
+            return True
+        close(conn, store, ev, REASON_AI_AUDIT_MISJUDGE, misjudge=True)
+    return True
+
+
+def rescue_blocked(conn, event_id: str, *, ctx: Optional[Ctx] = None, store=None,
+                   actor: str = "", note: str = "", in_tx: bool = False) -> dict:
+    """人工捞回已拦截事件：重开事件、记录人工覆写审计，并立即触发原派单与通知链路。"""
+    from . import configpkg
+    now = clock.now()
+    tx = contextlib.nullcontext(conn) if in_tx else db.transaction(conn)
+    with tx:
+        ev = db.one(conn, "SELECT * FROM ai_inspection_event WHERE event_id=%s FOR UPDATE", (event_id,))
+        if ev is None:
+            raise ValueError("事件不存在")
+        if ev.get("audit_state") != AUDIT_BLOCKED:
+            raise ValueError("仅可捞回处于已拦截状态的事件")
+        db.update(conn, "ai_inspection_event", {
+            "status": "open", "close_reason": "", "is_misjudge": 0, "closed_at": None,
+            "audit_state": AUDIT_RESCUED, "updated_at": now,
+        }, "event_id=%s", (event_id,))
+        ev = get(conn, event_id)
+        if store is not None:
+            store.set_expiry(conn, ev)
+        else:
+            db.update(conn, "ai_inspection_event_image", {"expire_at": None},
+                      "event_id=%s AND state='ready'", (event_id,))
+        db.update(conn, "ai_inspection_audit", {
+            "manual_override": "rescued",
+            "override_by": str(actor or "")[:64],
+            "override_at": now,
+            "override_note": str(note or "")[:255],
+            "updated_at": now,
+        }, "event_id=%s", (event_id,))
+        site = configpkg.site_row(conn, ev["plot"], ev["sub_plot"])
+        if site is not None:
+            _dispatch(conn, ctx, site, ev, "create", ev["last_seq"])
+        sync.bump_site(conn, ev["plot"], ev["sub_plot"])
+    log.info("人工捞回拦截事件 %s actor=%s", event_id, actor)
+    return ev
 
 
 def close(conn, store, ev: dict, reason: str, misjudge: bool = False) -> bool:

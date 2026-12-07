@@ -163,8 +163,12 @@ def tick(conn, ctx: Ctx, store, sched: Schedule,
          audit_breaker: "ai_audit.CircuitBreaker | None" = None) -> int:
     cfg = ctx.cfg
     n = run_jobs(conn, ctx, store)
-    if cfg.audit.enabled and not outbox.due(conn, 1):
-        sched.every("影子审核", max(1, int(cfg.audit.cooldown_sec)),
+    # 防卡单兜底：每 15 秒检查超时或审核进程失联的 pending 事件并自动降级放行
+    sched.every("二审超时兜底", 15, lambda: ai_audit.release_stale_pending(conn, ctx, store))
+    eff_audit = ai_audit.effective_config(conn, cfg.audit)
+    standalone = ai_audit.auditor_alive(conn, eff_audit.auditor_stale_sec)
+    if eff_audit.enabled and eff_audit.mode == "shadow" and not standalone and not outbox.due(conn, 1):
+        sched.every("影子审核", max(1, int(eff_audit.cooldown_sec)),
                     lambda: ai_audit.run_shadow_step(conn, ctx, store, audit_breaker))
     sched.every("点位状态回写", 60, lambda: feishu_biz.writeback_points(conn, ctx))
     sched.every("版本发布表回写", 60, lambda: feishu_biz.writeback_releases(conn, ctx))
@@ -183,12 +187,13 @@ def tick(conn, ctx: Ctx, store, sched: Schedule,
     sched.every("巡检停滞检查", 300, lambda: check_stalled(conn, ctx))
     sched.every("积压检查", 600, lambda: check_backlog(conn))
     sched.every("图片容量兜底", 3600, lambda: store.enforce_quota(conn).get("removed"))
-    if cfg.audit.enabled and cfg.audit.daily_report_hour >= 0:
-        sched.daily(conn, "影子审核日报", cfg.audit.daily_report_hour,
+    if eff_audit.enabled and not standalone and eff_audit.daily_report_hour >= 0:
+        sched.daily(conn, "影子审核日报", eff_audit.daily_report_hour,
                     lambda: ai_audit.enqueue_daily_report(conn, ctx))
     sched.daily(conn, "到期图片清理", 3, lambda: store.purge_expired(conn))
     sched.daily(conn, "日志清理", 3, lambda: purge_logs(conn, ctx))
-    sched.daily(conn, "审核记录清理", 3, lambda: ai_audit.purge_old(conn, cfg.audit.keep_days))
+    if not standalone:
+        sched.daily(conn, "审核记录清理", 3, lambda: ai_audit.purge_old(conn, eff_audit.keep_days))
     sched.daily(conn, "孤儿文件清理", 4, lambda: store.purge_orphans(conn), days=7)
     return n
 

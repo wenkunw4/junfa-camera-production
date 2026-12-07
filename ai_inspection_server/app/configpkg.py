@@ -9,7 +9,7 @@ import json
 import threading
 from typing import Dict, Optional, Tuple
 
-from . import cells, clock, db
+from . import cells, clock, db, rule_prompts
 from .config_source import database_owned
 from .runtime import Ctx
 
@@ -75,7 +75,8 @@ def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
                           sorted(codes)):
             if r["fs_status"] == RULE_INACTIVE or r["rule_code"] in rules:
                 continue
-            rules[r["rule_code"]] = {"record_id": r["record_id"], "fields": json.loads(r["fields_json"])}
+            fields = rule_prompts.prepare_rule_fields_for_client(json.loads(r["fields_json"]))
+            rules[r["rule_code"]] = {"record_id": r["record_id"], "fields": fields}
     model = _config_row(conn, ctx, "models", plot, sub)
     push_group = cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else []
     if model and ("推送群" in model["fields"] or push_group):

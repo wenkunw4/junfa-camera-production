@@ -79,6 +79,11 @@ def main(argv=None) -> int:
     p = sub.add_parser("audit-daily-report", help="预览或手工向运维群推送昨日误判识别日报")
     p.add_argument("--date", default="", help="目标日期 YYYY-MM-DD，默认昨天")
     p.add_argument("--send", action="store_true", help="将日报卡片入队并发送至运维群")
+    p = sub.add_parser("audit-mode", help="查看或热切换二审运行模式（off / shadow / block）")
+    p.add_argument("mode", nargs="?", choices=["off", "shadow", "block"], help="留空仅查看当前生效模式")
+    p = sub.add_parser("audit-rescue", help="人工捞回一条已拦截事件并立即触发派单")
+    p.add_argument("event_id")
+    p.add_argument("--note", default="", help="捞回说明")
     args = ap.parse_args(argv)
 
     if args.cmd == "gen-keys":
@@ -261,6 +266,27 @@ def main(argv=None) -> int:
             if args.send:
                 ctx = runtime.build(cfg, with_feishu=True, with_tianwen=False)
                 print("推送结果：" + ai_audit.enqueue_daily_report(conn, ctx, target_date=target, force=True))
+        elif args.cmd == "audit-mode":
+            from . import ai_audit
+            if not args.mode:
+                eff = ai_audit.effective_config(conn, cfg.audit)
+                print("当前生效二审配置：enabled=%s mode=%s model=%s auditor_alive=%s heartbeat=%s" % (
+                    eff.enabled, eff.mode, eff.model,
+                    ai_audit.auditor_alive(conn, eff.auditor_stale_sec),
+                    ai_audit.heartbeat_at(conn) or "无"))
+            else:
+                cur = ai_audit.read_settings(conn)
+                cur["mode"] = args.mode
+                ai_audit.save_settings(conn, cur)
+                released = 0
+                if args.mode != "block":
+                    released = ai_audit.release_all_pending(conn, reason="CLI 切换模式自动放行")
+                print("已切换二审模式为 %s（自动放行 pending=%d 条）" % (args.mode, released))
+        elif args.cmd == "audit-rescue":
+            from .images import make_store
+            store = make_store(cfg)
+            ev = events.rescue_blocked(conn, args.event_id.lower(), store=store, actor="cli", note=args.note)
+            print("已捞回并触发派单：%s status=%s audit_state=%s" % (ev["event_id"], ev["status"], ev["audit_state"]))
     return 0
 
 

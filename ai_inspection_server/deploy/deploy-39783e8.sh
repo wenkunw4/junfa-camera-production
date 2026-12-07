@@ -87,6 +87,9 @@ with db.session(config.db, autocommit=True) as conn:
 PY
 )
 services="ai-inspection-api ai-inspection-worker ai-inspection-sync ai-dashboard-api"
+if [ -f /etc/systemd/system/ai-inspection-auditor.service ] && systemctl is-enabled --quiet ai-inspection-auditor 2>/dev/null; then
+    services="$services ai-inspection-auditor"
+fi
 rollback() {
     ln -sfnT "$OLD_H" "$H/src"
     ln -sfnT "$OLD_D" "$D/src"

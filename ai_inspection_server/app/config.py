@@ -115,22 +115,28 @@ class APIConfig:
 
 @dataclass
 class AuditConfig:
-    """中台视觉大模型二次审核配置。默认关闭；开启后默认仅走影子模式（不拦截派单）。"""
-    enabled: bool = False          # AI_INSPECTION_AUDIT_ENABLED=1 开启
-    mode: str = "shadow"           # shadow（只审不拦）
+    """中台视觉大模型二次审核配置。支持 off / shadow（只审不拦）/ block（先审后派单）。"""
+    enabled: bool = False          # AI_INSPECTION_AUDIT_ENABLED=1 开启（也可由管理后台动态切换）
+    mode: str = "shadow"           # off / shadow / block
     provider: str = "ollama"       # ollama / openai
     base_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3.8:27b-q4_K_M"
     api_key: str = ""              # 本地 Ollama 留空；云端 OpenAI 兼容接口填密钥
-    think: bool = False            # 实测关闭思考耗时 5s 且召回与拦截更稳
-    timeout_sec: int = 30
+    think: bool = False            # 实测关闭思考耗时 5~7s 且召回与拦截更稳
+    timeout_sec: int = 45          # 单次推理超时秒数（P99 约 15s）
     max_crops: int = 2             # 最多附带几张红框局部放大原图
-    cooldown_sec: int = 3          # 两次审核间隔，避免与同卡服务争抢单槽 GPU
-    max_attempts: int = 2          # 单事件最多重试次数
-    retry_delay_sec: int = 120     # 失败重试退避秒数
+    cooldown_sec: int = 3          # 影子模式两次审核间隔，避免与同卡服务争抢单槽 GPU
+    max_attempts: int = 2          # 影子模式单事件最多重试次数
+    retry_delay_sec: int = 120     # 影子模式失败重试退避秒数
     max_age_hours: int = 24        # 超过此时长的旧事件不再补审
     keep_days: int = 180           # 审核记录保留天数
     daily_report_hour: int = 9     # 每日几点推送昨日误判识别日报到运维群（-1 表示关闭）
+    max_block_wait_sec: int = 120  # 拦截模式首图就绪后最长等待审核秒数，超时自动降级放行
+    auditor_stale_sec: int = 60    # 独立审核进程心跳失联超过此秒数时，主 worker 兜底放行 pending 事件
+    dedup_cooldown_min: int = 30   # 同点位+同规则+邻近框误判冷却分钟数（0 表示关闭）
+    breaker_threshold: int = 3     # 连续失败达到阈值进入熔断冷却
+    breaker_pause_sec: int = 180   # 熔断冷却秒数（拦截模式期间直接降级放行）
+    prompt_template: str = ""      # 可选：管理后台覆盖的全局二审模板（空则用内置默认模板）
 
 
 @dataclass
@@ -190,6 +196,11 @@ _ENV = (
     ("AI_INSPECTION_AUDIT_MAX_AGE_HOURS", "audit", "max_age_hours"),
     ("AI_INSPECTION_AUDIT_KEEP_DAYS", "audit", "keep_days"),
     ("AI_INSPECTION_AUDIT_REPORT_HOUR", "audit", "daily_report_hour"),
+    ("AI_INSPECTION_AUDIT_MAX_BLOCK_WAIT_SEC", "audit", "max_block_wait_sec"),
+    ("AI_INSPECTION_AUDIT_STALE_SEC", "audit", "auditor_stale_sec"),
+    ("AI_INSPECTION_AUDIT_DEDUP_MIN", "audit", "dedup_cooldown_min"),
+    ("AI_INSPECTION_AUDIT_BREAKER_THRESHOLD", "audit", "breaker_threshold"),
+    ("AI_INSPECTION_AUDIT_BREAKER_PAUSE_SEC", "audit", "breaker_pause_sec"),
 )
 
 

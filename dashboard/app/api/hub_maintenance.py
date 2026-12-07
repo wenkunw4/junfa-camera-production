@@ -232,6 +232,15 @@ class InstallationSelection(BaseModel):
     machines: list[str] = Field(min_length=1, max_length=100)
 
 
+class AuditSettingsUpdate(BaseModel):
+    values: dict = Field(default_factory=dict)
+    previous: dict = Field(default_factory=dict)
+
+
+class AuditRescueBody(BaseModel):
+    note: str = Field(default="", max_length=255)
+
+
 @router.get("/installer-template")
 def installer_template():
     path = Path(os.environ.get("DASH_INSTALLER_TEMPLATE", "/opt/ai-dashboard/installers/JunfaInspection_Setup_3.0.10_x64.exe"))
@@ -253,3 +262,179 @@ def installation_tickets(body: InstallationSelection, request: Request, response
     response.headers["Cache-Control"] = "no-store"
     log.info("hub_installation_tickets user_id=%s count=%s", actor.id, len(tickets))
     return {"tickets": tickets}
+
+
+@router.get("/audit/settings")
+def get_audit_settings(request: Request):
+    from ai_inspection_server.app import ai_audit, config as hub_config, runtime as hub_runtime
+    from ai_inspection_server.app.config_source import database_owned
+    base = hub_config.load().audit
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        raw_values = ai_audit.read_settings(conn)
+        eff = ai_audit.effective_config(conn, base)
+        pending = int(db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_event "
+                                      "WHERE audit_state='pending' AND status='open'") or 0)
+        hb = ai_audit.heartbeat_at(conn)
+        alive = ai_audit.auditor_alive(conn, eff.auditor_stale_sec)
+        rule_source_kv = hub_runtime.kv_get(conn, "sync:rule_source") or ""
+        live_raw = hub_runtime.kv_get(conn, "ai_audit:runtime_status")
+        live = json.loads(live_raw) if live_raw else {}
+        if "mode" not in raw_values and live.get("mode"):
+            eff.mode = live["mode"]
+            eff.enabled = bool(live.get("enabled"))
+        if live.get("model"):
+            eff.model = live["model"]
+    return {
+        "values": raw_values,
+        "effective": {
+            "enabled": eff.enabled,
+            "mode": eff.mode,
+            "provider": eff.provider,
+            "model": eff.model,
+            "timeout_sec": eff.timeout_sec,
+            "max_block_wait_sec": eff.max_block_wait_sec,
+            "auditor_stale_sec": eff.auditor_stale_sec,
+            "dedup_cooldown_min": eff.dedup_cooldown_min,
+            "breaker_threshold": eff.breaker_threshold,
+            "breaker_pause_sec": eff.breaker_pause_sec,
+            "prompt_template": eff.prompt_template or ai_audit.DEFAULT_PROMPT_TMPL,
+            "using_custom_template": bool(eff.prompt_template),
+        },
+        "defaults": {
+            "timeout_sec": base.timeout_sec,
+            "max_block_wait_sec": base.max_block_wait_sec,
+            "auditor_stale_sec": base.auditor_stale_sec,
+            "dedup_cooldown_min": base.dedup_cooldown_min,
+            "breaker_threshold": base.breaker_threshold,
+            "breaker_pause_sec": base.breaker_pause_sec,
+            "prompt_template": ai_audit.DEFAULT_PROMPT_TMPL,
+        },
+        "bounds": {
+            k: {"label": label, "min": lo, "max": hi}
+            for k, (label, lo, hi) in ai_audit.INT_SETTING_BOUNDS.items()
+        },
+        "status": {
+            "auditor_alive": alive,
+            "auditor_heartbeat": hb.isoformat(" ") if hb else "",
+            "pending": pending,
+            "rule_source_db": (rule_source_kv == "database") if rule_source_kv else database_owned("rules"),
+        },
+    }
+
+
+@router.put("/audit/settings")
+def put_audit_settings(body: AuditSettingsUpdate, request: Request,
+                       actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app import ai_audit, clock, config as hub_config
+    from ai_inspection_server.app.runtime import kv_set
+    require_write(request)
+    try:
+        cleaned = ai_audit.validate_settings(body.values)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    base = hub_config.load().audit
+    with db.session(request.app.state.cfg.db) as conn:
+        k = ai_audit.SETTINGS_KV
+        db.execute(conn, "INSERT IGNORE INTO ai_inspection_kv (k,v,updated_at) VALUES (%s,%s,%s)",
+                   (k, "{}", clock.now()))
+        current = db.one(conn, "SELECT v FROM ai_inspection_kv WHERE k=%s FOR UPDATE", (k,))
+        try:
+            cur_obj = json.loads(current["v"]) if current and current.get("v") else {}
+        except ValueError:
+            cur_obj = {}
+        if cur_obj != body.previous:
+            raise HTTPException(409, "二审配置已被他人修改，请刷新后重试")
+        kv_set(conn, k, json.dumps(cleaned, ensure_ascii=False))
+        ai_audit.clear_settings_cache()
+        eff = ai_audit.effective_config(conn, base)
+        released = 0
+        if eff.mode != "block":
+            released = ai_audit.release_all_pending(conn, reason="管理后台切换二审模式自动放行", in_tx=True)
+    log.info("hub_audit_settings_update user_id=%s mode=%s released=%s", actor.id, eff.mode, released)
+    return {"ok": True, "mode": eff.mode, "released_pending": released}
+
+
+@router.get("/audit/records")
+def list_audit_records(request: Request, days: int = 7, verdict: str = "", status: str = "",
+                       audit_state: str = "", plot: str = "", rule_code: str = "", limit: int = 200):
+    from ai_inspection_server.app import ai_audit, config as hub_config, digital_scope
+    base = hub_config.load().audit
+    days = max(1, min(int(days), 90))
+    limit = max(1, min(int(limit), 500))
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        eff = ai_audit.effective_config(conn, base)
+        allowed = digital_scope.plots(conn)
+        if allowed is not None and plot and plot not in allowed:
+            raise HTTPException(404, "该地块不在当前管理范围")
+        rows = ai_audit.list_audits(
+            conn, verdict=verdict, status=status, audit_state=audit_state,
+            plot=plot, rule_code=rule_code, days=days, limit=limit,
+        )
+        rows = digital_scope.filter_plots(rows, allowed)
+        stats = ai_audit.summary(conn, days=days)
+        plots = sorted({r["plot"] for r in db.query(conn, "SELECT DISTINCT plot FROM ai_inspection_site ORDER BY plot")
+                        if r.get("plot") and (allowed is None or r["plot"] in allowed)})
+        rules = db.query(conn, "SELECT rule_code, scene FROM ai_inspection_rule WHERE is_deleted=0 ORDER BY rule_code")
+    return {
+        "mode": eff.mode,
+        "enabled": eff.enabled,
+        "model": eff.model,
+        "summary": stats,
+        "audits": rows,
+        "plots": plots,
+        "rules": rules,
+    }
+
+
+@router.post("/audit/records/{event_id}/rescue")
+def rescue_audit_record(event_id: str, body: AuditRescueBody, request: Request,
+                        actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app import digital_scope, events
+    require_write(request)
+    eid = event_id.strip().lower()
+    with db.session(request.app.state.cfg.db) as conn:
+        ev = events.get(conn, eid)
+        if ev is None:
+            raise HTTPException(404, "事件不存在")
+        allowed = digital_scope.plots(conn)
+        if allowed is not None and ev["plot"] not in allowed:
+            raise HTTPException(404, "该事件不在当前管理范围")
+        try:
+            rescued = events.rescue_blocked(
+                conn, eid, actor=actor.username or str(actor.id), note=body.note, in_tx=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+    log.info("hub_audit_rescue user_id=%s event_id=%s", actor.id, eid)
+    return {"ok": True, "event_id": rescued["event_id"], "status": rescued["status"],
+            "audit_state": rescued["audit_state"]}
+
+
+@router.get("/audit/records/{event_id}/image")
+def audit_record_image(event_id: str, request: Request, marked: int = 1, crop: int | None = None):
+    """代理读取中台二审图片（支持带框全景图 marked=1、原图 marked=0、局部放大图 crop=0/1）。"""
+    import requests as http_requests
+    from ai_inspection_server.app import digital_scope, events
+    eid = event_id.strip().lower()
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        ev = events.get(conn, eid)
+        if ev is None:
+            raise HTTPException(404, "事件不存在")
+        allowed = digital_scope.plots(conn)
+        if allowed is not None and ev["plot"] not in allowed:
+            raise HTTPException(404, "该事件不在当前管理范围")
+    cfg = request.app.state.cfg
+    if not cfg.api.hub_base or not cfg.api.hub_admin_token:
+        raise HTTPException(404, "中台图片接口未配置")
+    base = cfg.api.hub_base.rstrip("/")
+    if crop is not None:
+        url = f"{base}/admin/events/{eid}/images/first/crop/{int(crop)}"
+    else:
+        url = f"{base}/admin/events/{eid}/images/first?marked={1 if marked else 0}"
+    r = http_requests.get(url, headers={"Authorization": "Bearer " + cfg.api.hub_admin_token}, timeout=30)
+    if r.status_code == 404:
+        raise HTTPException(404, "图片不存在或已过保留期")
+    if r.status_code != 200:
+        raise HTTPException(502, "中台图片读取失败")
+    return Response(r.content, media_type=r.headers.get("Content-Type", "image/jpeg"),
+                    headers={"Cache-Control": "private, max-age=300"})

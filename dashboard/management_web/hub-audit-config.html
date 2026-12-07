@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AI 二审配置</title>
+  <link rel="stylesheet" href="./admin.css">
+  <link rel="stylesheet" href="./point-maintenance.css">
+  <script src="./hub-audit-config.js" defer></script>
+</head>
+<body>
+<main class="point-main">
+  <header class="point-header">
+    <div>
+      <h1>AI 二审配置</h1>
+      <p>热切换二审运行模式（关闭 / 影子 / 全量拦截）、维护全局审核模板与防卡单兜底参数，保存后约 10 秒内生效无需重启。</p>
+    </div>
+    <button type="button" class="secondary" id="refresh">刷新状态</button>
+  </header>
+
+  <section class="audit-status-bar" id="status-bar" aria-live="polite"></section>
+  <p id="message" role="status">正在读取二审配置…</p>
+
+  <form class="panel detail-body" id="audit-form" hidden>
+    <div class="point-form-grid">
+      <label class="point-wide">运行模式（总开关）
+        <select id="mode" name="mode">
+          <option value="block">拦截模式 (block) — 先审后派单：误判拦截，存疑与异常自动放行</option>
+          <option value="shadow">影子模式 (shadow) — 仅审核落库，不拦截建单与通知（安全回退）</option>
+          <option value="off">关闭 (off) — 停止二审，所有挂起事件自动放行</option>
+        </select>
+        <small>从拦截模式切回影子或关闭时，当前仍在等待审核的事件会自动放行派单，零卡单。</small>
+      </label>
+
+      <label>单次推理超时（秒）
+        <input id="timeout_sec" type="number" step="1">
+        <small id="hint-timeout_sec"></small>
+      </label>
+      <label>最长拦截等待（秒）
+        <input id="max_block_wait_sec" type="number" step="1">
+        <small id="hint-max_block_wait_sec"></small>
+      </label>
+      <label>审核进程失联兜底（秒）
+        <input id="auditor_stale_sec" type="number" step="1">
+        <small id="hint-auditor_stale_sec"></small>
+      </label>
+      <label>同位置误判冷却（分钟）
+        <input id="dedup_cooldown_min" type="number" step="1">
+        <small id="hint-dedup_cooldown_min"></small>
+      </label>
+      <label>连续失败熔断次数
+        <input id="breaker_threshold" type="number" step="1">
+        <small id="hint-breaker_threshold"></small>
+      </label>
+      <label>熔断冷却时长（秒）
+        <input id="breaker_pause_sec" type="number" step="1">
+        <small id="hint-breaker_pause_sec"></small>
+      </label>
+
+      <label class="point-wide">中台二审全局模板（通用审核角色壳子）
+        <textarea id="prompt_template" rows="15" spellcheck="false"></textarea>
+        <small>可用占位符：{image_hint}、{site}、{point_name}、{category}、{rule_name}、{rule_code}、{labels}、{ai_reason}、{rule_criteria}（其中 {image_hint} 与 {rule_criteria} 必填）。业务口径与豁免项请直接在「基础数据 → 巡检规则」维护，系统会自动注入 {rule_criteria}。</small>
+      </label>
+    </div>
+
+    <div class="point-actions" style="margin-top:16px">
+      <button type="button" class="secondary" id="reset-template">恢复默认模板</button>
+      <button type="submit" class="primary" id="save">保存并生效</button>
+    </div>
+  </form>
+</main>
+</body>
+</html>
