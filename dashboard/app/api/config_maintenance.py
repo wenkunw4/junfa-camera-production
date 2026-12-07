@@ -26,7 +26,7 @@ COLUMNS = {
 FIELDS = {
     "sites": ["项目", *COLUMNS["sites"]], "templates": list(COLUMNS["templates"]),
     "rules": ["规则编码","场景","摄像头位置分类","业务判定标准","客户端输出要求","工作开始时间","工作时长","记录方式","状态","职能负责人","复核人员"],
-    "models": [PLOT,SUB,PUSH_GROUP,"厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限","todesk远程信息","ip/电脑密码/摄像头账号/密码","状态","信息人员","智能化责任人"],
+    "models": [PLOT,SUB,PUSH_GROUP,"厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限","todesk远程信息","状态"],
     "releases": [PLOT,SUB,"目标版本","安装包URL","SHA256","是否升级","中台接入码","备注"],
     "roster": [PLOT,"项目总姓名","地块主任姓名","地块环境主管姓名","地块秩序主管姓名"],
 }
@@ -95,13 +95,28 @@ def records(kind: str, request: Request):
     cols = {"sites":"plot,sub_plot","rules":"scene,rule_code","templates":"path_prefix,stream_suffix"}.get(kind,"plot,sub_plot")
     with db.session(request.app.state.cfg.db,autocommit=True) as conn:
         if kind == "models":
-            rows = db.query(conn, "SELECT m.record_id AS item_key,m.plot,m.sub_plot,s.push_group_json "
+            rows = db.query(conn, "SELECT m.record_id AS item_key,m.plot,m.sub_plot,m.fields_enc,s.id AS site_id,s.push_group_json "
                                   "FROM ai_inspection_config_row m LEFT JOIN ai_inspection_site s "
                                   "ON s.plot=m.plot AND s.sub_plot=m.sub_plot "
                                   "WHERE m.table_key=%s AND m.is_deleted=0 ORDER BY m.plot,m.sub_plot", args)
+            vault = _vault()
             for row in rows:
+                fields = vault.open(row.pop("fields_enc"))
+                from ai_inspection_server.app.cells import field
+                provider, model, key = (field(fields, label) for label in ("厂商","模型版本","API KEY"))
+                status = field(fields, "状态")
+                row["model_name"] = model
+                row["model_status"] = ("已停用" if status and status != "有效" else
+                                       "已配置" if provider and model and key else
+                                       "配置不完整" if provider or model or key else "未配置")
                 count = len(push_group_ids(row.pop("push_group_json")))
                 row["push_group_status"] = f"已配置 {count} 个群" if count else "未配置"
+            configured = {(r["plot"], r["sub_plot"]) for r in rows}
+            for site in db.query(conn, "SELECT id,plot,sub_plot,push_group_json FROM ai_inspection_site ORDER BY plot,sub_plot"):
+                if (site["plot"], site["sub_plot"]) not in configured:
+                    count = len(push_group_ids(site["push_group_json"]))
+                    rows.append(dict(plot=site["plot"], sub_plot=site["sub_plot"], site_id=site["id"], model_status="未配置",
+                                     push_group_status=f"已配置 {count} 个群" if count else "未配置"))
         elif kind == "releases":
             from ai_inspection_server.app.cells import field
 

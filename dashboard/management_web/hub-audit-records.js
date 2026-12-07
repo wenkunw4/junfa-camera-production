@@ -38,26 +38,22 @@
 
   function renderCards(data) {
     const s = data.summary || {};
+    const total = (s.released ?? 0) + (s.blocked ?? 0);
     const items = [
-      ["已完成模型审核", String(s.audit_completed ?? 0), "", "completed"],
-      ["审核通过 · 已推送天问", String(s.audit_passed_and_sent ?? 0), "accent-ok", "sent"],
-      ["审核通过 · 未确认派单", String((s.passed_confirm ?? 0) - (s.audit_passed_and_sent ?? 0)), "accent-warn"],
-      ["审核未通过 · 已拦截", String(s.blocked ?? 0), "accent-block", "blocked"],
-      ["拦截/误判率", s.total ? ((s.reject_rate || 0) * 100).toFixed(1) + "%" : "—", "accent-block"],
-      ["存疑放行", String(s.passed_uncertain ?? 0), "accent-warn"],
-      ["降级放行 / 捞回", `${s.fallback_passed ?? 0} / ${s.rescued ?? 0}`, "accent-warn"],
-      ["模型均耗时", s.avg_cost_ms ? (s.avg_cost_ms / 1000).toFixed(1) + "s" : "—", "accent-ok"]
+      ["已处置", String(total), "", "", "放行与拦截之和"],
+      ["已放行", String(s.released ?? 0), "accent-ok", "released", `已确认且天问建单 ${s.audit_passed_and_sent ?? 0} 条`],
+      ["已拦截", String(s.blocked ?? 0), "accent-block", "blocked",
+        `模型判定误报 ${s.blocked_model ?? 0} 条 · 重复拦截 ${s.blocked_dedup ?? 0} 条`],
+      ["影子审核", String(s.shadow_records ?? 0), "", "shadow", "仅记录审核结果"]
     ];
     const box = $("cards");
     box.replaceChildren();
-    for (const [label, value, cls, filter] of items) {
+    for (const [label, value, cls, filter, note] of items) {
       const card = document.createElement(filter ? "button" : "div");
       if (filter) {
         card.type = "button";
         card.onclick = () => {
-          $("audit-state").value = filter === "blocked" ? "blocked" : "";
-          $("audit-outcome").value = filter === "blocked" ? "" : filter;
-          $("verdict").value = "";
+          $("audit-outcome").value = filter;
           $("search").value = "";
           load().catch(e => { $("message").textContent = e.message; });
         };
@@ -67,7 +63,9 @@
       sp.textContent = label;
       const st = document.createElement("strong");
       st.textContent = value;
-      card.append(sp, st);
+      const hint = document.createElement("small");
+      hint.textContent = note;
+      card.append(sp, st, hint);
       box.append(card);
     }
   }
@@ -126,7 +124,7 @@
       btn.onclick = () => openDetail(r);
       actCell.append(btn);
     }
-    $("message").textContent = rows.length ? `共 ${rows.length} 条记录` : "当前筛选条件下没有二审记录";
+    $("message").textContent = rows.length ? `当前显示 ${rows.length} 条记录${allRows.length === 200 ? "（最近 200 条）" : ""}` : "当前筛选条件下没有二审记录";
   }
 
   function makeImageFigure(caption, src) {
@@ -234,8 +232,6 @@
     $("message").textContent = "正在读取二审记录…";
     const qs = new URLSearchParams({ days: $("days").value, limit: "200" });
     if ($("audit-outcome").value) qs.set("outcome", $("audit-outcome").value);
-    if ($("audit-state").value) qs.set("audit_state", $("audit-state").value);
-    if ($("verdict").value) qs.set("verdict", $("verdict").value);
     if ($("plot").value) qs.set("plot", $("plot").value);
     if ($("rule").value) qs.set("rule_code", $("rule").value);
     const data = await api("/api/manage/hub/audit/records?" + qs.toString());
@@ -251,7 +247,7 @@
 
   $("detail-close").onclick = () => $("detail").close();
   $("refresh").onclick = () => load().catch(e => { $("message").textContent = e.message; });
-  for (const id of ["days", "audit-outcome", "audit-state", "verdict", "plot", "rule"]) {
+  for (const id of ["days", "audit-outcome", "plot", "rule"]) {
     $(id).onchange = () => load().catch(e => { $("message").textContent = e.message; });
   }
   $("search").oninput = renderTable;

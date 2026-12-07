@@ -937,6 +937,8 @@ def _event_category(row: dict) -> str:
     return "保洁" if "环境" in str(row.get("scene") or "") else "秩序"
 
 
+RELEASED_STATES = ("passed", "passed_uncertain", "fallback_passed", "rescued")
+RELEASED_SQL = "e.audit_state IN (" + ",".join("'" + state + "'" for state in RELEASED_STATES) + ")"
 ORDER_CONFIRMED = "o.state='created' AND COALESCE(o.tw_order_id,'')<>'' AND o.sent_at IS NOT NULL"
 AUDIT_PASSED_AND_SENT = f"e.audit_state='passed' AND {ORDER_CONFIRMED}"
 
@@ -991,8 +993,16 @@ def list_audits(conn, *, verdict: str = "", status: str = "", audit_state: str =
     args.extend(scope_args)
     if outcome == "sent":
         sql += " AND " + AUDIT_PASSED_AND_SENT
-    elif outcome == "completed":
-        sql += " AND a.status='done'"
+    elif outcome == "released":
+        sql += " AND " + RELEASED_SQL
+    elif outcome in ("blocked", "blocked_model", "blocked_dedup"):
+        sql += " AND e.audit_state='blocked'"
+        if outcome == "blocked_model":
+            sql += " AND a.status<>'dedup_blocked'"
+        elif outcome == "blocked_dedup":
+            sql += " AND a.status='dedup_blocked'"
+    elif outcome == "shadow":
+        sql += " AND a.mode='shadow'"
     sql += " ORDER BY a.id DESC LIMIT %s"
     args.append(max(1, min(int(limit), 1000)))
     return db.query(conn, sql, args)
@@ -1020,6 +1030,7 @@ def summary(conn, *, days: int = 7, allowed_plots=None, plot="", rule_code="") -
     done_ms: List[int] = []
     done_in: List[int] = []
     done_out: List[int] = []
+    current_dedup_blocked = shadow_records = 0
     blocked = dedup_blocked = passed_confirm = passed_uncertain = fallback_passed = rescued = 0
     vs_feedback = {
         "confirmed_misjudge": {"total": 0, "reject": 0, "uncertain": 0, "confirm": 0, "other": 0},
@@ -1032,8 +1043,11 @@ def summary(conn, *, days: int = 7, allowed_plots=None, plot="", rule_code="") -
         st = r["status"] or ""
         status_counts[st] = status_counts.get(st, 0) + 1
         ast = r.get("audit_state") or ""
+        if r["mode"] == "shadow":
+            shadow_records += 1
         if ast == events.AUDIT_BLOCKED:
             blocked += 1
+            current_dedup_blocked += int(st == "dedup_blocked")
         elif ast == events.AUDIT_PASSED:
             passed_confirm += 1
         elif ast == events.AUDIT_PASSED_UNCERTAIN:
@@ -1081,6 +1095,10 @@ def summary(conn, *, days: int = 7, allowed_plots=None, plot="", rule_code="") -
         "since": runtime.kv_get(conn, SINCE_KV) or "",
         "total": len(rows),
         "audit_completed": done_n,
+        "released": passed_confirm + passed_uncertain + fallback_passed + rescued,
+        "blocked_model": blocked - current_dedup_blocked,
+        "blocked_dedup": current_dedup_blocked,
+        "shadow_records": shadow_records,
         "audit_passed_and_sent": sum(row["audit_sent"] for row in rows),
         "by_status": status_counts,
         "by_verdict": verdict_counts,

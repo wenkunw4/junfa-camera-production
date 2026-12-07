@@ -21,39 +21,17 @@
   <section class="audit-cards" id="cards"></section>
 
   <section class="panel">
-    <div class="filters" style="padding:14px 18px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
-      <select id="days" aria-label="时间范围">
-        <option value="1">近 24 小时</option>
-        <option value="7" selected>近 7 天</option>
-        <option value="30">近 30 天</option>
-      </select>
-      <select id="audit-outcome" aria-label="审核与派单结果">
-        <option value="">全部审核与派单结果</option>
-        <option value="completed">已完成模型审核</option>
-        <option value="sent">审核通过 · 已推送天问</option>
-      </select>
-      <select id="audit-state" aria-label="处置状态">
-        <option value="">全部处置状态</option>
-        <option value="blocked">已拦截（误判）</option>
-        <option value="passed_uncertain">存疑放行</option>
-        <option value="passed">确认放行</option>
-        <option value="fallback_passed">降级放行</option>
-        <option value="rescued">人工已捞回</option>
-      </select>
-      <select id="verdict" aria-label="二审结论">
-        <option value="">全部二审结论</option>
-        <option value="误判">误判</option>
-        <option value="存疑">存疑</option>
-        <option value="确认">确认</option>
-        <option value="解析失败">解析失败</option>
-      </select>
-      <select id="plot" aria-label="标准地块">
-        <option value="">全部标准地块</option>
-      </select>
-      <select id="rule" aria-label="巡检规则">
-        <option value="">全部巡检规则</option>
-      </select>
-      <input id="search" type="search" placeholder="搜索摄像头、看到内容、理由或事件号" aria-label="关键词搜索">
+    <div class="point-filters audit-filters">
+      <label>时间范围<select id="days"><option value="1">近 24 小时</option><option value="7" selected>近 7 天</option><option value="30">近 30 天</option></select></label>
+      <label>标准地块<select id="plot"><option value="">全部标准地块</option></select></label>
+      <label>巡检规则<select id="rule"><option value="">全部巡检规则</option></select></label>
+      <label>处理结果<select id="audit-outcome">
+        <option value="">全部记录</option><option value="released">已放行</option>
+        <option value="sent">审核确认且天问建单成功</option><option value="blocked">已拦截</option>
+        <option value="blocked_model">模型判定误报</option><option value="blocked_dedup">同位置重复拦截</option>
+        <option value="shadow">影子审核</option>
+      </select></label>
+      <label class="audit-search">搜索<input id="search" type="search" placeholder="摄像头、审核理由、事件号或工单号"></label>
     </div>
     <p id="message" role="status" style="padding:0 18px">正在读取二审记录…</p>
     <div class="table-scroll">

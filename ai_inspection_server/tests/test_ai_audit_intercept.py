@@ -205,6 +205,8 @@ def test_block_mode_confirm_and_uncertain_release_to_dispatch(client, machine, c
     stats = ai_audit.summary(conn)
     assert stats["audit_completed"] == 2
     assert stats["audit_passed_and_sent"] == 1
+    assert stats["released"] == 2 and stats["blocked"] == 0
+    assert len(ai_audit.list_audits(conn, outcome="released")) == 2
     assert [row["event_id"] for row in ai_audit.list_audits(conn, outcome="sent")] == [e_confirm]
 
 

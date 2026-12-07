@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const sections = {
   rules:["巡检规则",["场景","规则编码"],["scene","rule_code"]],
   sites:["地块与子地块",["标准地块","子地块"],["plot","sub_plot"]],
-  models:["模型与远程维护",["标准地块","子地块","推送群"],["plot","sub_plot","push_group_status"]],
+  models:["模型与远程维护",["标准地块","子地块","模型","模型配置","推送群"],["plot","sub_plot","model_name","model_status","push_group_status"]],
   roster:["地块人员名册",["标准地块"],["plot"]],
   releases:["客户端版本发布",["标准地块","子地块","当前版本（飞书）","目标版本","升级结果（飞书）"],["plot","sub_plot","cur_version","target_version","upgrade_result"]],
   templates:["厂家 RTSP 模板",["厂家","路径前缀","码流后缀"],["item_key","path_prefix","stream_suffix"]]
@@ -20,7 +20,7 @@ const url = "/api/manage/config/"+kind;
 const configForm = $("editor").querySelector("form");
 let rows=[], currentKey="", version="", generation=0, saving=false;
 async function api(path="",options={}) {
-  const response=await fetch(url+path,{cache:"no-store",...options});
+  const response=await fetch(path.startsWith("/api/") ? path : url+path,{cache:"no-store",...options});
   if(!response.ok) {
     const error=await response.json().catch(()=>({}));
     throw new Error(typeof error.detail==="string"?error.detail:"配置请求失败，请重试");
@@ -44,11 +44,81 @@ function render() {
     const tr=body.insertRow();
     for(const k of columns) tr.insertCell().textContent=row[k] || "—";
     const btn=document.createElement("button");
-    btn.className="secondary"; btn.textContent="编辑"; btn.onclick=()=>openEditor(String(row.item_key));
-    tr.insertCell().append(btn);
+    btn.className="secondary"; btn.textContent=row.item_key ? "编辑" : "配置";
+    btn.onclick=()=>openEditor(String(row.item_key || ""),row);
+    const actions = tr.insertCell();
+    actions.append(btn);
+    if (kind==="models") {
+      for (const [label,field] of [["改 Key","API KEY"],["改群 ID","推送群"]]) {
+        if ((field==="API KEY" && !row.item_key) || (field==="推送群" && !row.site_id)) continue;
+        const quick = document.createElement("button");
+        quick.type="button"; quick.className="secondary"; quick.textContent=label;
+        quick.onclick=()=>editModelInline(tr,row,field);
+        actions.append(quick);
+      }
+    }
   }
   $("message").textContent="共 "+matches.length+" 条";
 }
+async function editModelInline(tr,row,field) {
+  const next = tr.nextElementSibling;
+  if (next?.classList.contains("model-inline-edit")) next.remove();
+  const editor = tr.parentNode.insertRow(tr.sectionRowIndex+1);
+  editor.className="model-inline-edit";
+  const cell = editor.insertCell();
+  cell.colSpan=columns.length+1;
+  const form = document.createElement("form");
+  const label = document.createElement("label");
+  label.textContent=field;
+  const secret=field==="API KEY";
+  const input=document.createElement(secret?"input":"textarea");
+  if (secret) {
+    input.type="password"; input.autocomplete="new-password"; input.required=true;
+  } else {
+    input.rows=2; input.placeholder="每行一个群 ID，清空后保存可取消推送";
+  }
+  label.append(input);
+  const save=document.createElement("button");
+  save.type="submit"; save.className="primary"; save.textContent="保存";
+  const cancel=document.createElement("button");
+  cancel.type="button"; cancel.className="secondary"; cancel.textContent="取消";
+  cancel.onclick=()=>editor.remove();
+  const status=document.createElement("span");
+  status.setAttribute("role","status");
+  form.append(label,save,cancel,status);
+  cell.append(form);
+  save.disabled=true;
+  try {
+    const useSite = !secret;
+    const key = String(useSite ? row.site_id : row.item_key);
+    const endpoint = useSite ? "/api/manage/config/sites" : url;
+    const data=await api(endpoint+"/form?key="+encodeURIComponent(key));
+    const value = data.fields.find(item=>item.label===field)?.value || "";
+    if (useSite && value) {
+      input.value = JSON.parse(value).map(group=>group.id || group).join("\n");
+    } else input.value=value;
+    save.disabled=false;
+    input.focus();
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      save.disabled=true;
+      status.textContent="正在保存…";
+      try {
+        const ids = useSite ? input.value.split(/\r?\n/).map(id=>id.trim()).filter(Boolean) : [];
+        if (ids.some(id=>!/^oc_[A-Za-z0-9_-]{1,125}$/.test(id))) throw new Error("请每行填写一个以 oc_ 开头的飞书群 ID");
+        const entered = useSite ? JSON.stringify([...new Set(ids)].map(id=>({id}))) : input.value;
+        await api(endpoint,{method:"POST",headers:{"Content-Type":"application/json","X-Admin-Intent":"maintain-config"},
+          body:JSON.stringify({key,version:data.version,changes:{[field]:entered}})});
+        await refresh();
+        $("message").textContent="已保存 "+row.plot+" / "+row.sub_plot+" 的"+field;
+      } catch (error) {
+        status.textContent=error.message;
+        save.disabled=false;
+      }
+    };
+  } catch (error) { status.textContent=error.message; }
+}
+
 async function refresh() {
   rows=await api(); render(); $("add").disabled=false;
 }
@@ -73,7 +143,7 @@ configForm.addEventListener("invalid", event => {
   }
 }, true);
 
-async function openEditor(key) {
+async function openEditor(key,initialSite) {
   const seq=++generation;
   $("caption").textContent=(key?"编辑":"新增")+title;
   $("fields").replaceChildren(); $("error").textContent=""; $("impact").textContent="正在读取配置…";
@@ -162,10 +232,12 @@ async function openEditor(key) {
         plot.replaceChildren(...names.map(name=>new Option(name,name)));
         updateSubplots();
       };
+      if (initialSite) plot.value=initialSite.plot;
       plot.required=true;
       plot.onchange=updateSubplots;
       if (sub) sub.onchange=updateGroups;
       updateSubplots();
+      if (initialSite && sub) { sub.value=initialSite.sub_plot; updateGroups(); }
       if (!plots.length) {
         $("error").textContent="请先在「基础数据 → 地块与子地块」登记地块。";
         return;
