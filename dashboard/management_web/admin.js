@@ -13,7 +13,7 @@ if (typeof document !== 'undefined') (() => {
   let view = 'overview', page = 1, data, sequence = 0, detailId = null, secretTimer, secretEpoch = 0, searchTimer;
   const time = v => v ? new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '暂无上报';
   const runtimeErrors = {stream_auth:'账号或密码校验失败',stream_path:'取流路径不存在',stream_timeout:'取流超时',stream_unreachable:'取流连接失败',capture_error:'截图处理失败',ai_error:'模型调用失败',ai_rate_limit:'模型限流或并发已满',ai_timeout:'模型请求超时',ai_parse_error:'模型结果解析失败',ai_pending:'等待分析结果'};
-  const badge = r => `<span class="badge ${e(r.status)}">${e(r.status_label)}</span>${r.status==='offline'?'<small>'+e(r.offline_reason || '原因待上报')+'</small>':r.status==='healthy'?'<small>'+e(r.analysis_status || '待上报')+(r.analysis_status==='分析失败'?' · '+e(runtimeErrors[r.runtime_error] || '原因待上报'):'')+'</small>':''}`;
+  const badge = r => `<span class="badge ${e(r.status)}">${e(r.status_label)}</span>${r.status==='offline'?'<small>'+e(r.offline_reason === '客户端离线' ? '所属子地块终端心跳超时，摄像头状态待确认' : r.offline_reason || '原因待上报')+'</small>':r.status==='healthy'?'<small>'+e(r.analysis_status || '待上报')+(r.analysis_status==='分析失败'?' · '+e(runtimeErrors[r.runtime_error] || '原因待上报'):'')+'</small>':''}`;
   function message(s) { $('status-message').textContent=s; $('status-message').hidden=!s; }
   function toast(s) { $('toast').textContent=s; $('toast').hidden=false; setTimeout(()=>$('toast').hidden=true,3500); }
   async function api(url, options={}) {

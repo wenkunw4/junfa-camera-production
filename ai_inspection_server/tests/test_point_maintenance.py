@@ -50,7 +50,9 @@ def test_point_maintenance_publishes_to_terminal_and_denies_other_plot(monkeypat
     path = "/api/point-maintenance"
     headers = {"X-Admin-Intent":"maintain-point"}
     inventory = client.get(path).json()
+    assert inventory["all_plots"] and inventory["plot"] == ""
     assert inventory["plots"] == [site["plot"]]
+    assert all(row["plot"] == site["plot"] for row in inventory["rows"])
     assert client.get(path, params={"plot":"another site"}).status_code == 403
     import json
     code = inventory["rules"][0]["rule_code"]
@@ -100,6 +102,7 @@ def test_point_maintenance_publishes_to_terminal_and_denies_other_plot(monkeypat
     assert client.post(f"{path}/page-passwords", json=credentials).status_code == 403
     result = client.post(f"{path}/page-passwords", headers=headers, json=credentials)
     assert result.json() == {"passwords": {rid:"sample-secret"}}
+    assert client.post(f"{path}/page-passwords", headers=headers, json={"record_ids":[rid]}).json() == result.json()
     assert result.headers["cache-control"] == "no-store"
     assert client.post(f"{path}/page-passwords", headers=headers,
                        json=dict(credentials, plot="another site")).status_code == 403
@@ -236,3 +239,18 @@ def test_point_maintenance_publishes_to_terminal_and_denies_other_plot(monkeypat
     for point in imported.values():
         assert db.scalar(conn, "SELECT is_deleted FROM ai_inspection_point WHERE record_id=%s",
                          (point["record_id"],)) == 0
+
+    monkeypatch.setenv("AI_INSPECTION_CONFIG_SOURCE", "database_points")
+    rid = excel_point["record_id"]
+    app.dependency_overrides[load_user] = lambda: CurrentUser(
+        2, "maintainer", "point_maintainer", False, [], open_id="ou-maintainer", source="camera_feishu"
+    )
+    all_sites = client.get(path).json()
+    assert all_sites["all_plots"] and all_sites["plot"] == ""
+    assert len({row["plot"] for row in all_sites["rows"]}) >= 2
+    assert client.get(path, params={"plot": "another site"}).status_code == 403
+    selected = next(row for row in all_sites["rows"] if row["record_id"] == rid)
+    assert client.put(f"{path}/{rid}", headers=headers, json=dict(
+        basic, name="智能化组维护", host="192.0.2.12", version=selected["content_hash"]
+    )).status_code == 200
+    assert client.post(f"{path}/page-passwords", headers=headers, json={"record_ids":[rid]}).json()["passwords"][rid]

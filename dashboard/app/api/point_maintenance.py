@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+from functools import lru_cache
 from types import SimpleNamespace
 from typing import Annotated
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -63,6 +64,8 @@ def departments(request, user):
     if not enabled(request):
         raise HTTPException(503, "点位维护尚未启用，请联系管理员")
     if user.is_admin and user.source in ("local", "camera_feishu"):
+        return None
+    if user.source == "camera_feishu" and user.role == "point_maintainer":
         return None
     if user.role == "overview" or user.source not in ("feishu", "camera_feishu") or not user.open_id:
         raise HTTPException(403, "此账号没有点位维护权限")
@@ -149,68 +152,75 @@ def crop_config(text):
         raise HTTPException(422, "检测点位格式无效。请输入有效的像素坐标，例如 [[[100, 100], [500, 400]]]") from None
 
 
+@lru_cache(maxsize=16384)
+def inventory_fields(vault, encrypted):
+    """Cache display fields by ciphertext; an edit invalidates the entry automatically."""
+    from ai_inspection_server.app import camera_inventory, cells
+
+    try:
+        fields = vault.open(encrypted)
+        camera = camera_inventory.connection(fields)
+    except (RuntimeError, ValueError, KeyError):
+        fields, camera = {}, {}
+    return dict(brand=camera.get("brand", ""), ip=camera.get("ip", ""),
+                has_stream=bool(camera.get("has_stream")), username=camera.get("username", ""),
+                port=camera.get("port", ""), channel=camera.get("channel", ""),
+                has_password=bool(camera.get("password")), work_start=cells.field(fields, "开始时间"),
+                work_duration=cells.field(fields, "工作时长"), detect_region=crop_text(fields.get("检测点位")))
+
+
 @router.get("")
 def inventory(request: Request, plot: str = "", member=Depends(access)):
     with db.session(request.app.state.cfg.db) as conn:
         plots = sorted(allowed_plots(conn, member))
         if not plots:
             return dict(plots=[], sites=[], rules=[], scenes=[], rows=[])
-        plot = plot or plots[0]
-        if plot not in plots:
+        if plot and plot not in plots:
             raise HTTPException(403, "没有该标准地块的权限")
-        sites = db.query(conn, "SELECT sub_plot FROM ai_inspection_site WHERE plot=%s ORDER BY sub_plot", (plot,))
+        scope = (plot,) if plot else tuple(plots)
+        marks = ",".join(["%s"] * len(scope))
+        sites = db.query(conn, f"SELECT plot,sub_plot FROM ai_inspection_site WHERE plot IN ({marks}) ORDER BY plot,sub_plot", scope)
         rules = active_rules(conn)
         scenes = []
         templates = db.query(conn, "SELECT brand,path_prefix,stream_suffix FROM ai_inspection_rtsp_template ORDER BY brand")
-        rows = db.query(conn, "SELECT record_id,name,auto_no,sub_plot,scene,rule_code,status,content_hash,"
-                              "last_ok_at,last_fail_at,fields_enc FROM ai_inspection_point WHERE plot=%s AND is_deleted=0 "
-                              "ORDER BY sub_plot,name,record_id", (plot,))
+        rows = db.query(conn, "SELECT record_id,plot,name,auto_no,sub_plot,scene,rule_code,status,content_hash,"
+                              f"last_ok_at,last_fail_at,fields_enc FROM ai_inspection_point WHERE plot IN ({marks}) AND is_deleted=0 "
+                              "ORDER BY plot,sub_plot,name,record_id", scope)
         photos_by_point = {row["record_id"]: [] for row in rows}
         try:
             photos = db.query(conn, "SELECT p.record_id,f.photo_id FROM ai_inspection_point p "
                                     "JOIN ai_inspection_point_photo f ON f.point_record_id=p.record_id "
-                                    "WHERE p.plot=%s AND p.is_deleted=0 ORDER BY f.sort_order,f.id", (plot,))
+                                    f"WHERE p.plot IN ({marks}) AND p.is_deleted=0 ORDER BY f.sort_order,f.id", scope)
         except ProgrammingError as exc:
             if exc.args[0] != 1146:
                 raise
             photos = []
         for photo in photos:
             photos_by_point[photo["record_id"]].append(photo["photo_id"])
-        from ai_inspection_server.app import camera_inventory, cells, digital_scope
+        from ai_inspection_server.app import camera_inventory, digital_scope
         from ai_inspection_server.app import clock, runtime_settings
         from datetime import timedelta
         now = clock.now()
         cutoff = now - timedelta(minutes=runtime_settings.offline_minutes(conn, 15))
         hosts = {}
-        for machine in db.query(conn, "SELECT sub_plot,machine_id,last_heartbeat_at FROM ai_inspection_machine "
-                                      "WHERE plot=%s AND is_enabled=1 AND revoked_at IS NULL", (plot,)):
+        for machine in db.query(conn, "SELECT plot,sub_plot,machine_id,last_heartbeat_at FROM ai_inspection_machine "
+                                      f"WHERE plot IN ({marks}) AND is_enabled=1 AND revoked_at IS NULL", scope):
             heartbeat = machine["last_heartbeat_at"]
-            hosts.setdefault(machine["sub_plot"], []).append(dict(id=machine["machine_id"], heartbeat=heartbeat,
+            hosts.setdefault((machine["plot"],machine["sub_plot"]), []).append(dict(id=machine["machine_id"], heartbeat=heartbeat,
                                                                   online=bool(heartbeat and cutoff <= heartbeat <= now)))
         samples = {r["record_id"]: r for r in db.query(conn, "SELECT r.* FROM ai_inspection_point_runtime r "
-                   "JOIN ai_inspection_point p ON p.record_id=r.record_id WHERE p.plot=%s AND p.is_deleted=0", (plot,))}
+                   f"JOIN ai_inspection_point p ON p.record_id=r.record_id WHERE p.plot IN ({marks}) AND p.is_deleted=0", scope)}
         vault = _vault()
         heartbeat_pairs = digital_scope.reported_pairs(conn) if digital_scope.plots(conn) is not None else None
         for row in rows:
             row["photo_ids"] = photos_by_point[row["record_id"]]
-            encrypted = row.pop("fields_enc")
-            fields = {}
-            try:
-                fields = vault.open(encrypted)
-                camera = camera_inventory.connection(fields)
-            except (RuntimeError, ValueError, KeyError):
-                camera = {}
-            row.update(brand=camera.get("brand", ""), ip=camera.get("ip", ""), has_stream=bool(camera.get("has_stream")))
-            row.update(username=camera.get("username", ""), port=camera.get("port", ""), channel=camera.get("channel", ""),
-                       has_password=bool(camera.get("password")))
-            row.update(work_start=cells.field(fields, "开始时间"), work_duration=cells.field(fields, "工作时长"))
-            row["detect_region"] = crop_text(fields.get("检测点位"))
-            missing = not (row["sub_plot"] and all(camera.get(key) for key in ("brand","ip","username","password","has_stream")))
-            if heartbeat_pairs is not None and (plot,row["sub_plot"]) not in heartbeat_pairs:
+            row.update(inventory_fields(vault, row.pop("fields_enc")))
+            missing = not all(row[key] for key in ("sub_plot", "brand", "ip", "username", "has_password", "has_stream"))
+            if heartbeat_pairs is not None and (row["plot"],row["sub_plot"]) not in heartbeat_pairs:
                 row["display_status"] = "未上线"
             else:
                 row["display_status"] = "信息缺失" if missing else {"有效":"在线","无效":"离线"}.get(row["status"], "信息缺失")
-            group = hosts.get(row["sub_plot"], [])
+            group = hosts.get((row["plot"],row["sub_plot"]), [])
             sample = samples.get(row["record_id"])
             if sample and not any(h["id"] == sample["machine_id"] for h in group):
                 sample = None
@@ -220,7 +230,7 @@ def inventory(request: Request, plot: str = "", member=Depends(access)):
                 row["offline_hosts"] = [{"id": h["id"], "heartbeat": h["heartbeat"]} for h in group if h["heartbeat"]]
             row.update(display_status=camera_inventory.LABELS[state], offline_reason=reason, analysis_status=analysis,
                        runtime_detail=camera_inventory.runtime_detail(state, reason, analysis), runtime_error=error, runtime_at=sample["checked_at"] if sample else None, last_ai_at=sample["last_ai_at"] if sample else None)
-        return dict(plot=plot, plots=plots, sites=sites, rules=rules, scenes=scenes, templates=templates, rows=rows,
+        return dict(plot=plot, plots=plots, all_plots=True, sites=sites, rules=rules, scenes=scenes, templates=templates, rows=rows,
                     runtime_details=camera_inventory.RUNTIME_DETAILS, defaults=POINT_DEFAULTS,
                     writable=enabled(request) and not getattr(request.app.state, "point_preview", False),
                     live_test=getattr(request.app.state, "point_live_test", False))
@@ -247,8 +257,13 @@ class PointForm(BaseModel):
 
 
 def _vault():
+    return _configured_vault(os.environ.get("AI_INSPECTION_DATA_KEY", ""))
+
+
+@lru_cache(maxsize=1)
+def _configured_vault(key):
     from ai_inspection_server.app.crypto import Vault
-    return Vault(os.environ.get("AI_INSPECTION_DATA_KEY", ""))
+    return Vault(key)
 
 
 @router.post("/{record_id}/connection-password")
@@ -366,7 +381,7 @@ def mark_photo_edit(conn, record_id, plot, user, action):
 
 
 class CredentialPage(BaseModel):
-    plot: str = Field(min_length=1, max_length=64)
+    plot: str = Field(default="", max_length=64)
     record_ids: list[Annotated[str, Field(min_length=1, max_length=64)]] = Field(min_length=1, max_length=25)
 
 
@@ -377,15 +392,16 @@ def page_passwords(request: Request, body: CredentialPage, member=Depends(access
     require_intent(request)
     passwords = {}
     with db.session(request.app.state.cfg.db) as conn:
-        if body.plot not in allowed_plots(conn, member):
+        plots = allowed_plots(conn, member)
+        if body.plot and body.plot not in plots:
             raise HTTPException(403, "没有该标准地块的权限")
         placeholders = ",".join(["%s"] * len(body.record_ids))
         rows = db.query(conn, "SELECT record_id,plot,fields_enc FROM ai_inspection_point "
-                              f"WHERE plot=%s AND is_deleted=0 AND record_id IN ({placeholders})",
-                        (body.plot, *body.record_ids))
+                              f"WHERE is_deleted=0 AND record_id IN ({placeholders})",
+                        tuple(body.record_ids))
         vault = _vault()
         for row in rows:
-            if row["plot"] != body.plot:
+            if row["plot"] not in plots or (body.plot and row["plot"] != body.plot):
                 continue
             try:
                 passwords[row["record_id"]] = connection(vault.open(row["fields_enc"]))["password"]

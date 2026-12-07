@@ -102,6 +102,7 @@ def change_mapping(change: Change, request: Request):
 class FunctionalGrant(BaseModel):
     department_id: str = Field(min_length=1, max_length=64)
     grant: bool
+    role: str = Field(default="overview", pattern=r"^(overview|point_maintainer)$")
 
 
 @router.get("/roles")
@@ -125,12 +126,12 @@ def update_functional_role(change: FunctionalGrant, request: Request):
         if change.grant:
             try:
                 db.execute(conn, "INSERT INTO camera_management_department_role "
-                                 "(department_id,department_name,role) VALUES (%s,%s,'overview')", (key,name))
+                                 "(department_id,department_name,role) VALUES (%s,%s,%s)", (key,name,change.role))
             except IntegrityError as exc:
                 if exc.args[0] != 1062:
                     raise
                 raise HTTPException(409, "该部门已有角色") from None
         elif not db.execute(conn, "DELETE FROM camera_management_department_role "
-                                  "WHERE department_id=%s AND role='overview'", (key,)):
-            raise HTTPException(409, "该部门没有可移除的职能权限")
+                                  "WHERE department_id=%s AND role=%s", (key,change.role)):
+            raise HTTPException(409, "该部门没有可移除的对应权限")
     return {"ok": True}

@@ -179,6 +179,8 @@ def camera_role(conn, department_ids):
     roles = {row["role"] for row in rows}
     if "admin" in roles:
         return "admin"
+    if "point_maintainer" in roles:
+        return "point_maintainer"
     return "overview" if "overview" in roles else "viewer"
 
 
