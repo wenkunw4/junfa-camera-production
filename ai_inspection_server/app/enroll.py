@@ -124,7 +124,18 @@ def exchange(conn, code: str, plot: str, sub_plot: str, version: str,
         raise EnrollError(503, "retry", "这个接入码正在接入，稍后再试")
     try:
         stats = run_import(row["plot"], row["sub_plot"])
-        token = register(conn, row["machine_id"], row["plot"], row["sub_plot"])
+        # Reset and enrollment finalization serialize on the canonical site row.
+        with db.transaction(conn):
+            db.one(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s FOR UPDATE",
+                   (row["plot"], row["sub_plot"]))
+            claimed = db.one(conn, "SELECT claimed_at FROM ai_inspection_enroll WHERE id=%s FOR UPDATE", (row["id"],))
+            if not claimed or claimed["claimed_at"] != now:
+                raise EnrollError(409, "reset", "接入登记已重置，请重新打开安装包")
+            token = register(conn, row["machine_id"], row["plot"], row["sub_plot"])
+            db.update(conn, "ai_inspection_enroll", {
+                "used_at": now, "claimed_at": None, "used_version": str(version or "")[:32],
+                "import_json": json.dumps(stats, ensure_ascii=False)[:2000],
+            }, "id=%s", (row["id"],))
     except EnrollError:
         db.update(conn, "ai_inspection_enroll", {"claimed_at": None}, "id=%s", (row["id"],))
         raise
@@ -132,10 +143,6 @@ def exchange(conn, code: str, plot: str, sub_plot: str, version: str,
         log.exception("接入码换令牌失败（%s%s）", row["plot"], row["sub_plot"])
         db.update(conn, "ai_inspection_enroll", {"claimed_at": None}, "id=%s", (row["id"],))
         raise EnrollError(503, "retry", "导入飞书跟踪中的记录失败，稍后重试: %s" % e) from e
-    db.update(conn, "ai_inspection_enroll", {
-        "used_at": now, "claimed_at": None, "used_version": str(version or "")[:32],
-        "import_json": json.dumps(stats, ensure_ascii=False)[:2000],
-    }, "id=%s", (row["id"],))
     log.info("机器 %s（%s%s）已用接入码接入，导入 %s", row["machine_id"], row["plot"], row["sub_plot"], stats)
     return {"machine_id": row["machine_id"], "token": token, "imported": stats}
 

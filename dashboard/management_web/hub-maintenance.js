@@ -163,7 +163,25 @@
             finally { button.disabled = false; }
           };
           cell.append(button);
-        } else cell.textContent = "—";
+        }
+        const reset = document.createElement("button");
+        reset.type = "button";
+        reset.className = "secondary";
+        reset.textContent = "重置登记";
+        reset.onclick = async () => {
+          if (!confirm("重置「"+row.machine_id+"」的接入登记？旧终端将无法继续上报，之后可用通用安装包重装或换机。")) return;
+          reset.disabled = true;
+          try {
+            await api(endpoint+"/"+encodeURIComponent(row.machine_id)+"/reset-registration","POST");
+            await loadRecords();
+            $("message").textContent = "登记已重置，可以重新安装该子地块的客户端。";
+          } catch (error) {
+            $("message").textContent = error.message;
+          } finally {
+            reset.disabled = false;
+          }
+        };
+        cell.append(reset);
       }
     }
     $("message").textContent = matches.length ? "共 " + matches.length + " 条" : "没有匹配的记录";

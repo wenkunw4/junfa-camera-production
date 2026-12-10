@@ -2,6 +2,7 @@
 from getpass import getpass
 import os
 from pathlib import Path
+import shutil
 import sys
 
 import yaml
@@ -16,10 +17,36 @@ from src.hub_client import HubClient
 from src.hub_enroll import Enroller, LAUNCHER_ENV
 
 
+def import_previous(source, target, plot, sub_plot):
+    config = yaml.safe_load((source / "config.yaml").read_text(encoding="utf-8"))
+    if not config.get("hub", {}).get("enabled") or (
+        config.get("site_name"), config.get("sub_plot", "")
+    ) != (plot, sub_plot):
+        raise ValueError("C 盘旧安装绑定的地块与本次选择不一致")
+    for name in (".env", "config/install_key.bin"):
+        if not (source / name).is_file():
+            raise ValueError("C 盘旧安装缺少接入配置，无法续装")
+    (ROOT / "config").mkdir(exist_ok=True)
+    for name in (".env", "config/install_key.bin"):
+        shutil.copyfile(source / name, ROOT / name)
+    config["logging"]["file"] = str(target / "logs/app.log")
+    config["screenshot"]["output_dir"] = str(target / "screenshots")
+    config["hub"]["data_dir"] = ""
+    (ROOT / "config.yaml").write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return 0
+
+
 def main():
+    if os.environ.get("JUNFA_IMPORT_SOURCE"):
+        return import_previous(Path(os.environ["JUNFA_IMPORT_SOURCE"]), Path(os.environ["JUNFA_IMPORT_TARGET"]),
+                               os.environ["JUNFA_SETUP_PLOT"], os.environ["JUNFA_SETUP_SUB"])
     config_path = ROOT / "config.yaml"
     current = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    expected_plot = os.environ.get("JUNFA_SETUP_PLOT")
+    expected_sub = os.environ.get("JUNFA_SETUP_SUB")
     if current.get("hub", {}).get("enabled"):
+        if expected_plot is not None and (current.get("site_name"), current.get("sub_plot", "")) != (expected_plot, expected_sub):
+            raise ValueError("上次安装目录绑定的地块与本次选择不一致")
         print("已有中台配置，将使用现有配置自检。")
         return 0
     if (ROOT / ".env").exists():

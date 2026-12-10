@@ -196,6 +196,34 @@ def machines(request: Request):
 
 
 
+@router.post("/machines/{machine_id}/reset-registration")
+def reset_machine_registration(machine_id: str, request: Request,
+                               actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app import clock, crypto, db as hub_db, digital_scope
+
+    require_write(request)
+    with db.session(request.app.state.cfg.db) as conn:
+        machine = db.one(conn, "SELECT id,plot,sub_plot FROM ai_inspection_machine WHERE machine_id=%s", (machine_id,))
+        scope = digital_scope.plots(conn)
+        if not machine or (scope is not None and machine["plot"] not in scope):
+            raise HTTPException(404, "找不到该项目终端")
+        pair = machine["plot"], machine["sub_plot"]
+        if not db.one(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s FOR UPDATE", pair):
+            raise HTTPException(409, "请先登记对应子地块")
+        machines = db.query(conn, "SELECT id FROM ai_inspection_machine WHERE plot=%s AND sub_plot=%s FOR UPDATE", pair)
+        if len(machines) != 1 or machines[0]["id"] != machine["id"]:
+            raise HTTPException(409, "该子地块有多条终端记录，请先核对终端归属")
+        now = clock.now()
+        db.execute(conn, "DELETE FROM ai_inspection_enroll WHERE plot=%s AND sub_plot=%s", pair)
+        hub_db.update(conn, "ai_inspection_machine", {
+            "token_hash": crypto.token_hash(crypto.new_token()),
+            "is_enabled": 1, "revoked_at": None, "last_seen_at": None,
+            "last_heartbeat_at": None, "cur_version": "",
+        }, "id=%s", (machine["id"],))
+    log.info("hub_machine_registration_reset user_id=%s machine_id=%s", actor.id, machine_id)
+    return {"ok": True}
+
+
 @router.post("/machines/{machine_id}/enroll-code")
 def issue_enroll_code(machine_id: str, request: Request, response: Response,
                       actor: CurrentUser = Depends(require_management_admin)):

@@ -146,8 +146,26 @@ def test_admin_issues_code_for_registered_client_without_heartbeat(client, conn,
     assert client.post(API+"/heartbeat", headers=token, json={"version":"3.0.5"}).status_code == 200
     assert dashboard.post(path, headers=headers).status_code == 409
 
+    reset = path.replace("/enroll-code", "/reset-registration")
+    assert dashboard.post(reset).status_code == 403
+    assert dashboard.post(reset, headers=headers).status_code == 200
+    assert client.post(API+"/heartbeat", headers=token, json={"version":"3.0.5"}).status_code == 401
+    assert client.post(API+"/enroll", json={"code":code,"plot":PLOT_A,"version":"3.0.5"}).status_code == 404
+    import hashlib
+    monkeypatch.setenv("AI_INSPECTION_INSTALLER_SHA256", hashlib.sha256(b"fixture").hexdigest())
+    db.update(conn, "ai_inspection_config_row", {
+        "fields_enc": ctx.vault.seal({"厂商":"zhipu","模型版本":"test-model","API KEY":"test-key"}),
+    }, "record_id=%s", ("recModelA",))
+    new_code = client.post(API+"/installer/claim", headers={"Authorization":"Bearer fixture"}, json={"plot":PLOT_A})
+    assert new_code.status_code == 200, new_code.text
+    replacement = client.post(API+"/enroll", json={"code":new_code.json()["code"],"plot":PLOT_A,"version":"3.0.10"})
+    assert replacement.status_code == 200, replacement.text
+    assert replacement.json()["machine_id"] == "gyh-01"
+    assert client.post(API+"/heartbeat", headers={"Authorization":"Bearer "+replacement.json()["token"]},
+                       json={"version":"3.0.10"}).status_code == 200
 
-def test_universal_installer_claims_only_once(client, synced, conn, monkeypatch):
+
+def test_universal_installer_claims_only_once(client, synced, conn, ctx, monkeypatch):
     import hashlib
     monkeypatch.setenv("AI_INSPECTION_INSTALLER_SHA256", hashlib.sha256(b"fixture").hexdigest())
     monkeypatch.setenv("AI_INSPECTION_CONFIG_SOURCE", "feishu_points_only")
@@ -156,6 +174,13 @@ def test_universal_installer_claims_only_once(client, synced, conn, monkeypatch)
     assert client.get(url + "/sites").status_code == 403
     sites = client.get(url + "/sites", headers=headers).json()
     site = next(s for s in sites if s["plot"] == PLOT_A)
+    db.execute(conn, "UPDATE ai_inspection_point SET is_deleted=1 WHERE plot=%s", (PLOT_A,))
+    assert client.post(url + "/claim", headers=headers, json=site).status_code == 409
+    row = db.one(conn, "SELECT fields_enc FROM ai_inspection_config_row WHERE record_id=%s", ("recModelA",))
+    fields = ctx.vault.open(row["fields_enc"])
+    fields["模型版本"] = "test-model"
+    db.update(conn, "ai_inspection_config_row", {"fields_enc": ctx.vault.seal(fields)},
+              "record_id=%s", ("recModelA",))
     result = client.post(url + "/claim", headers=headers, json=site)
     assert result.status_code == 200, result.text
     assert enroll.available_code(conn, result.json()["code"])["plot"] == PLOT_A

@@ -268,7 +268,7 @@ class Enroller:
             runtime.refresh(force=True)
             if runtime.package is None or not runtime.version:
                 return "retry", "用新令牌拉不到中台配置"
-            if not runtime.points():
+            if not runtime.points() and os.environ.get("JUNFA_FRESH_INSTALL") != "1":
                 return "failed", "中台没有下发这个地块的点位，没有切换。检查接入码的标准地块 / 子地块"
             return "ok", ""
         finally:

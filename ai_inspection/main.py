@@ -1602,6 +1602,8 @@ def _self_check(inspector: Inspector) -> int:
     hub = _explicit(inspector, "_hub")
     if hub is not None:
         problems = hub.self_check()
+        if os.environ.get("JUNFA_FRESH_INSTALL") == "1":
+            problems = [problem for problem in problems if "没有下发可巡检点位" not in problem]
         model_problem = check_model(cfg.ai_provider)
         if model_problem:
             problems.append(model_problem)

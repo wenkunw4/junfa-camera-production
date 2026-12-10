@@ -161,7 +161,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             raise HTTPException(401, "令牌无效或已吊销")
         now = clock.now()
         if m["last_seen_at"] is None or (now - m["last_seen_at"]).total_seconds() >= 60:
-            db.update(conn, "ai_inspection_machine", {"last_seen_at": now}, "id=%s", (m["id"],))
+            db.update(conn, "ai_inspection_machine", {"last_seen_at": now}, "id=%s AND token_hash=%s", (m["id"], m["token_hash"]))
         return m
 
     def admin(authorization: str = Header(default="")) -> None:
@@ -226,13 +226,16 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                                       "FROM ai_inspection_machine WHERE plot=%s AND sub_plot=%s FOR UPDATE", pair)
             if len(machines) > 1 or any(m["last_seen_at"] or m["last_heartbeat_at"] or m["revoked_at"]
                                        or not m["is_enabled"] for m in machines):
-                raise HTTPException(409, "此地块已有终端记录，请核对终端接入状态")
+                raise HTTPException(409, "此地块已有终端登记。重装或换机时，请管理员在「终端接入状态」重置登记后再安装")
             if db.one(conn, "SELECT id FROM ai_inspection_enroll WHERE plot=%s AND sub_plot=%s AND "
                             "(used_at IS NOT NULL OR expire_at>%s) LIMIT 1", (*pair, clock.now())):
                 raise HTTPException(409, "此地块已有接入申请，请核对终端接入状态")
-            if not db.one(conn, "SELECT id FROM ai_inspection_point WHERE plot=%s AND sub_plot=%s "
-                                "AND is_deleted=0 AND record_type IN ('','截图') LIMIT 1", pair):
-                raise HTTPException(409, "请先在后台为此子地块配置截图点位")
+            from . import cells
+            model = configpkg._config_row(conn, ctx, "models", *pair)
+            fields = model["fields"] if model else {}
+            if (cells.field(fields, "状态") not in ("", "有效")
+                    or any(not cells.field(fields, name) for name in ("厂商", "模型版本", "API KEY"))):
+                raise HTTPException(409, "请先在「模型与远程维护」为所选子地块配置厂商、模型版本和 API Key")
             machine = machines[0]["machine_id"] if machines else (body.sub_plot or body.plot) + "-01"
             try:
                 code = enroll.create(conn, machine, *pair)
@@ -290,7 +293,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                 values.update({"upgrade_record_id": str(body.upgrade.get("record_id") or "")[:64],
                                "upgrade_result": str(body.upgrade["result"])[:500],
                                "upgrade_err": str(body.upgrade.get("err_log") or "")[:500], "upgrade_pending": 1})
-        db.update(conn, "ai_inspection_machine", values, "id=%s", (m["id"],))
+        db.update(conn, "ai_inspection_machine", values, "id=%s AND token_hash=%s", (m["id"], m["token_hash"]))
         current, package = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
         current, _, _ = client_releases.for_machine(conn, ctx, m, current, package)
         return {"ok": True, "config_version": current, "server_time": clock.to_ms(now)}
