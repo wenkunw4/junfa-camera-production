@@ -661,6 +661,36 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                       "today_failed": int(audit_today.get("failed") or 0)},
         }
 
+    from .preview_relay import MAX_PART, PILOT_SITE, PreviewRelay
+    preview = PreviewRelay(cfg.image.root)
+
+    def preview_terminal(machine: dict = Depends(machine_of)):
+        if (machine["plot"], machine["sub_plot"]) != (PILOT_SITE, PILOT_SITE):
+            raise HTTPException(403, "仅伊顿庄园A15终端参与预览试点")
+
+    @site.get("/preview/jobs", dependencies=[Depends(preview_terminal)])
+    def preview_jobs():
+        return preview.jobs()
+
+    @site.put("/preview/{point}/{session_id}/{part}", dependencies=[Depends(preview_terminal)])
+    async def preview_upload(point: str, session_id: str, part: str, request: Request):
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data) + len(chunk) > MAX_PART:
+                raise HTTPException(413, "媒体分片过大")
+            data.extend(chunk)
+        preview.upload(point, session_id, part, bytes(data))
+        return {"ok": True}
+
+    @ops.post("/preview/{point}")
+    def preview_select(point: str):
+        return preview.select(point)
+
+    @ops.get("/preview/{point}/{session_id}/{part}")
+    def preview_read(point: str, session_id: str, part: str):
+        return Response(preview.read(point, session_id, part), media_type="video/mp4",
+                        headers={"Cache-Control": "no-store"})
+
     app.include_router(site)
     app.include_router(ops)
     return app

@@ -6,7 +6,7 @@ import re
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from .auth import CurrentUser, load_user, require_admin
 
@@ -22,7 +22,7 @@ def require_management_admin(user: CurrentUser = Depends(require_admin)):
 
 def call_hub(request: Request, path: str, method="GET", params=None):
     reader = getattr(request.app.state, "management_reader", None)
-    if reader is not None:
+    if reader is not None and not path.startswith("preview/"):
         return reader(path, method=method, params=params)
     cfg = request.app.state.cfg.api
     if not cfg.hub_base or not cfg.hub_admin_token:
@@ -91,3 +91,32 @@ def credentials(record_id: str, request: Request, user: CurrentUser = Depends(re
     data = call_hub(request, f"cameras/{record_id}/credentials", method="POST")
     log.info("camera_credentials_read user_id=%s record_id=%s", user.id, record_id)
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+@router.post("/preview/{point}")
+def preview_select(point: str, request: Request, user: CurrentUser = Depends(require_management_admin)):
+    if request.headers.get("X-Admin-Intent") != "preview" or request.headers.get("Sec-Fetch-Site") == "cross-site":
+        raise HTTPException(403, "请从管理后台打开预览")
+    if not re.fullmatch(r"[0-9]{12}", point):
+        raise HTTPException(422, "点位编号无效")
+    return JSONResponse(call_hub(request, f"preview/{point}", method="POST"), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/preview/{point}/{session_id}/{part}")
+def preview_read(point: str, session_id: str, part: str, request: Request,
+                 user: CurrentUser = Depends(require_management_admin)):
+    if not re.fullmatch(r"[0-9]{12}", point) or not re.fullmatch(r"[\w-]{24}", session_id, re.ASCII):
+        raise HTTPException(422, "预览标识无效")
+    if part != "init" and not re.fullmatch(r"[0-9]{1,8}", part):
+        raise HTTPException(422, "媒体分片编号无效")
+    cfg = request.app.state.cfg.api
+    if not cfg.hub_base or not cfg.hub_admin_token:
+        raise HTTPException(503, "管理台尚未连接试点中台")
+    try:
+        with requests.get(f"{cfg.hub_base.rstrip('/')}/admin/preview/{point}/{session_id}/{part}",
+                          headers={"Authorization": "Bearer " + cfg.hub_admin_token},
+                          timeout=(3, 5), allow_redirects=False) as upstream:
+            if upstream.status_code != 200:
+                raise HTTPException(404, "预览分片未就绪")
+            return Response(upstream.content, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+    except requests.RequestException:
+        raise HTTPException(502, "试点中台暂不可达") from None

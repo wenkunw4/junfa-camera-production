@@ -286,13 +286,114 @@ if (typeof document !== 'undefined') (() => {
     load();
   }
   function clearSecret() { ++secretEpoch; clearTimeout(secretTimer); const n=$('secret-values'); if(n) n.textContent='凭据已隐藏'; }
-  function closeDetail() { detailId=null; clearSecret(); $('detail').close(); $('detail-body').replaceChildren(); }
+  const previewPoints = new Set(['202609212817','202609212815','202611275631']);
+  let stopPreview = () => {};
+
+  function setupPreview(row) {
+    if (row.plot !== '伊顿庄园A15' || row.sub_plot !== '伊顿庄园A15' || !previewPoints.has(String(row.code))) return;
+
+    const section = document.createElement('section');
+    section.className = 'detail-section';
+    section.innerHTML = '<button class="secondary" type="button">实时预览</button><p aria-live="polite"></p><video controls muted playsinline hidden style="width:100%"></video>';
+    $('detail-body').prepend(section);
+    const [button, status, video] = section.children;
+    let controller;
+    stopPreview = () => controller?.abort();
+    const endpoint = '/api/manage/preview/' + encodeURIComponent(row.code);
+    button.onclick = async () => {
+      if (controller) { controller.abort(); return; }
+      if (!window.MediaSource) { status.textContent = '此浏览器不支持实时预览'; return; }
+      controller = new AbortController();
+      const {signal} = controller;
+      const source = new MediaSource();
+      const objectUrl = URL.createObjectURL(source);
+      const opened = new Promise(resolve => source.addEventListener('sourceopen', resolve, {once:true}));
+      const pause = () => new Promise(resolve => setTimeout(resolve, 1000));
+      const append = async (buffer, bytes) => {
+        signal.throwIfAborted();
+        await new Promise((resolve, reject) => {
+          function cleanup() {
+            buffer.removeEventListener('updateend', done);
+            buffer.removeEventListener('error', fail);
+            signal.removeEventListener('abort', fail);
+          }
+          function done() { cleanup(); resolve(); }
+          function fail() { cleanup(); reject(new Error('视频分片无法播放')); }
+          buffer.addEventListener('updateend', done);
+          buffer.addEventListener('error', fail);
+          signal.addEventListener('abort', fail);
+          try { buffer.appendBuffer(bytes); } catch (_) { fail(); }
+        });
+      };
+      const read = async (id, part) => {
+        const response = await fetch(endpoint + '/' + id + '/' + part, {signal, cache:'no-store'});
+        if (!response.ok) throw new Error('媒体分片未就绪，请重新打开预览');
+        return response.arrayBuffer();
+      };
+      let buffer, sessionId, lastPart = -1, stalledSince = Date.now();
+      button.textContent = '停止预览';
+      status.textContent = '正在等待现场取流…';
+      video.src = objectUrl;
+      try {
+        while (!signal.aborted) {
+          const session = await api(endpoint, {method:'POST', headers:{'X-Admin-Intent':'preview'}, signal});
+          if (session.error) throw new Error(session.error);
+          if (sessionId && sessionId !== session.id) throw new Error('预览会话已结束，请重新打开');
+          sessionId = session.id;
+          if (session.ready && session.parts.length && !buffer) {
+            const init = await read(sessionId, 'init');
+            const bytes = new Uint8Array(init);
+            const offset = bytes.findIndex((v,i) => v===97 && bytes[i+1]===118 && bytes[i+2]===99 && bytes[i+3]===67);
+            if (offset < 0 || offset + 7 >= bytes.length) throw new Error('此点位预览需要 H.264 视频');
+            const codec = Array.from(bytes.slice(offset+5,offset+8), v=>v.toString(16).padStart(2,'0')).join('');
+            await opened;
+            signal.throwIfAborted();
+            buffer = source.addSourceBuffer('video/mp4; codecs="avc1.' + codec + '"');
+            await append(buffer, init);
+          }
+          for (const part of session.parts.filter(n => Number(n) > lastPart)) {
+            await append(buffer, await read(sessionId, part));
+            lastPart = Number(part);
+            stalledSince = Date.now();
+          }
+          if (buffer?.buffered.length) {
+            video.hidden = false;
+            const end = buffer.buffered.end(buffer.buffered.length-1);
+            const start = buffer.buffered.start(buffer.buffered.length-1);
+            if (video.currentTime < start || end - video.currentTime > 8)
+              video.currentTime = Math.max(start, end - 2);
+            if (video.currentTime > 15) {
+              buffer.remove(0, video.currentTime - 12);
+              await new Promise(resolve => buffer.addEventListener('updateend', resolve, {once:true}));
+            }
+            if (status.textContent) video.play().catch(()=>{});
+            status.textContent = '';
+          }
+          if (Date.now() - stalledSince > 20000) throw new Error('等待现场视频超时');
+          await pause();
+        }
+      } catch (error) {
+        if (!signal.aborted) status.textContent = error.message;
+      } finally {
+        if (signal.aborted) status.textContent = '';
+        controller = null;
+        video.removeAttribute('src');
+        video.load();
+        video.hidden = true;
+        URL.revokeObjectURL(objectUrl);
+        button.textContent = '实时预览';
+      }
+    };
+  }
+
+  function closeDetail() { stopPreview(); detailId=null; clearSecret(); $('detail').close(); $('detail-body').replaceChildren(); }
   function showDetail(id) {
     const r=data.rows.find(r=>r.id===id); if(!r) return;
-    clearSecret(); detailId=id; $('detail-title').textContent=r.name || '未命名摄像头';
+    stopPreview(); clearSecret(); detailId=id; $('detail-title').textContent=r.name || '未命名摄像头';
     const fields=[['所属地块',(r.plot || '未登记标准地块')+(r.sub_plot?' / '+r.sub_plot:'')],['编号',r.code || r.id],['品牌',r.brand],['IP 地址',r.ip],['端口',r.port],['通道',r.channel],['场景',r.scene],['飞书配置状态',r.configured_status],['最近摄像头心跳时间',r.heartbeat_at?time(r.heartbeat_at):'无'],['最近正常心跳时间',r.last_ok?time(r.last_ok):'无'],['最近报错心跳时间',r.last_fail?time(r.last_fail):'无'],['最近巡检上报',r.runtime_at?time(r.runtime_at):'无'],['最近 AI 分析成功',r.last_ai_at?time(r.last_ai_at):'无'],['最近一次派单时间',r.last_dispatch_at?time(r.last_dispatch_at):'无'],['AI 误判工单数',String(r.ai_misjudged ?? 0)],['最近巡检结果',latestInspection(r)],['运行错误类别',runtimeErrors[r.runtime_error] || (r.runtime_at?'无':'待上报')],['点位配置状态',r.validity],['资料同步',time(r.synced_at)],['缺失字段',r.missing.map(k=>missingLabels[k]).join('、') || '无']];
     $('detail-body').innerHTML=`<div class="detail-body"><div class="detail-notice">${badge(r)}<p>已上线地块优先展示最近巡检结果。客户端心跳超时单独标记，模型分析结果与取流状态分别展示。派单时间取该摄像头已确认建单成功的工单发送时间；未成功或结果未确认的推送不计入。无记录显示无。最近巡检结果取客户端上报时间和结果。</p></div><section class="detail-section"><h3>连接与资产信息</h3><dl class="detail-grid">${fields.map(([k,v])=>`<div><dt>${e(k)}</dt><dd>${e(v || '未登记')}</dd></div>`).join('')}</dl></section><section class="detail-section"><h3>登录凭据</h3><p>仅管理员按需查看，30 秒后自动隐藏；不写入浏览器存储或导出文件。</p><button id="reveal" class="secondary">查看账号与密码</button><button id="hide-secret" class="text-button">隐藏</button><div id="secret-values" aria-live="polite"></div></section><section class="detail-section"><h3>所在客户端</h3>${r.machines.map(m=>`<p>${e(m.id)} · ${m.online?'心跳在线':m.heartbeat?'心跳离线':'尚未上报心跳'} · ${e(m.version || '版本未知')}<br><small>最近心跳 ${e(time(m.heartbeat))}</small></p>`).join('') || '<p>尚无已启用的关联客户端</p>'}</section><p class="muted">点位配置可在「基础数据 → 摄像头点位维护」查看和维护。</p></div>`;
     $('reveal').closest('section').hidden=overviewOnly;
+    setupPreview(r);
     $('detail').showModal();
     $('hide-secret').onclick=clearSecret;
     $('reveal').onclick=async()=>{
