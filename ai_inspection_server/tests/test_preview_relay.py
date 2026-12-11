@@ -17,9 +17,27 @@ def test_preview_media_round_trip(client, machine, conn, cfg):
         {"point": point, "id": session["id"]}
     ]
     upload = f"{API}/preview/{point}/{session['id']}"
-    for part, payload in [("init", b"init"), ("1", b"part")]:
+    for part, payload in [("init", b"avcC"), ("1", b"part")]:
         assert client.put(f"{upload}/{part}", headers=machine, content=payload).status_code == 200
         assert client.get(f"{selection}/{session['id']}/{part}", headers=ADMIN).content == payload
     assert client.post(selection, headers=ADMIN).json()["parts"] == ["1"]
 
     assert PreviewRelay(cfg.image.root).read(point, session["id"], "1") == b"part"
+
+def test_hevc_is_converted_before_playback(tmp_path, monkeypatch):
+    from app import preview_relay
+
+    relay = PreviewRelay(tmp_path)
+    point = "202609212815"
+    session = relay.select(point)["id"]
+    relay.upload(point, session, "init", b"hvcC")
+    assert relay.select(point)["ready"] is False
+    def convert(init, fragment):
+        assert (init, fragment) == (b"hvcC", b"raw")
+        return b"avcC", b"h264"
+    monkeypatch.setattr(preview_relay, "transcode_hevc", convert)
+    relay.upload(point, session, "0", b"raw")
+    state = relay.select(point)
+    assert state["ready"] and state["transcoded"] and state["parts"] == ["0"]
+    assert relay.read(point, session, "init") == b"avcC"
+    assert relay.read(point, session, "0") == b"h264"

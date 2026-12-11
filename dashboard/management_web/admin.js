@@ -349,6 +349,7 @@ if (typeof document !== 'undefined') (() => {
             await opened;
             signal.throwIfAborted();
             buffer = source.addSourceBuffer('video/mp4; codecs="avc1.' + codec + '"');
+            if (session.transcoded) buffer.mode = "sequence";
             await append(buffer, init);
           }
           for (const part of session.parts.filter(n => Number(n) > lastPart)) {

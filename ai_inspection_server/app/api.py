@@ -679,7 +679,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             if len(data) + len(chunk) > MAX_PART:
                 raise HTTPException(413, "媒体分片过大")
             data.extend(chunk)
-        preview.upload(point, session_id, part, bytes(data))
+        await run_in_threadpool(preview.upload, point, session_id, part, bytes(data))
         return {"ok": True}
 
     @ops.post("/preview/{point}")
