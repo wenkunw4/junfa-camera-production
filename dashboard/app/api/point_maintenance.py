@@ -235,7 +235,9 @@ def inventory(request: Request, plot: str = "", project: str = "", member=Depend
             if reason == "客户端离线":
                 row["offline_hosts"] = [{"id": h["id"], "heartbeat": h["heartbeat"]} for h in group if h["heartbeat"]]
             row.update(display_status=camera_inventory.LABELS[state], offline_reason=reason, analysis_status=analysis,
-                       runtime_detail=camera_inventory.runtime_detail(state, reason, analysis), runtime_error=error, runtime_at=sample["checked_at"] if sample else None, last_ai_at=sample["last_ai_at"] if sample else None)
+                       runtime_detail=camera_inventory.runtime_detail(state, reason, analysis), runtime_error=error,
+                       runtime_error_detail=camera_inventory.safe_error(sample.get("error_detail"), row) if sample and reason != "客户端离线" else "",
+                       runtime_at=sample["checked_at"] if sample else None, last_ai_at=sample["last_ai_at"] if sample else None)
         return dict(plot=plot, plots=plots, all_plots=True, plot_projects=plot_projects, sites=sites, rules=rules, scenes=scenes, templates=templates, rows=rows,
                     runtime_details=camera_inventory.RUNTIME_DETAILS, defaults=POINT_DEFAULTS,
                     writable=enabled(request) and not getattr(request.app.state, "point_preview", False),

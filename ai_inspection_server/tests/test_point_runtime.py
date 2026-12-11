@@ -80,3 +80,17 @@ def test_runtime_tags_filter_same_points_as_summary(client, machine, now, conn, 
         result = client.get(API+'/admin/cameras', headers=ADMIN, params={'status':label,'sub_plot':'甲'}).json()
         assert result['summary']['runtime_details'][parent][label] == result['total'] == 1
         assert [row['id'] for row in result['rows']] == ['recP1']
+
+
+def test_current_failure_detail_replaces_previous_detail_and_clears_on_success(client, machine, now, conn):
+    url = API + '/points/runtime'
+    report = dict(record_id='recP1', at=clock.to_ms(now.now()), run_status='error',
+                  error_code='capture_error', error_detail='ffmpeg: rtsp://user:secret@camera/stream I/O error')
+    assert client.post(url, headers=machine, json={'items': [report]}).json()['accepted'] == 1
+    def stored_detail():
+        return db.one(conn, 'SELECT error_detail FROM ai_inspection_point_runtime WHERE record_id=%s', ('recP1',))['error_detail']
+    assert stored_detail() == 'ffmpeg: [连接地址已隐藏] I/O error'
+    success = dict(record_id='recP1', at=report['at'] + 1, run_status='online')
+    assert client.post(url, headers=machine, json={'items': [success]}).json()['accepted'] == 1
+    client.post(url, headers=machine, json={'items': [report]})
+    assert stored_detail() == ''

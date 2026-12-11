@@ -148,9 +148,9 @@ def runtime_detail(state, reason, analysis):
 def safe_error(message, credentials):
     text = str(message or '')
     # Historical errors can contain full URLs or explicit camera credentials.
-    text = re.sub(r'(?i)(?:rtsp|https?)://[^\s\'"<>]+', '[连接地址已隐藏]', text)
+    text = re.sub(r'(?i)(?:rtsps?|https?)://[^\s\'"<>]+', '[连接地址已隐藏]', text)
     for key in ('password', 'username'):
-        if credentials.get(key):
+        if isinstance(credentials.get(key), str) and credentials[key]:
             text = text.replace(credentials[key], '***')
     text = re.sub(r'(?i)((?:password|passwd|pwd|secret|token|密码)\s*[:=]\s*)[^\s,;]+', r'\1***', text)
     return text[:512]
@@ -246,6 +246,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             "last_ai_at": stamp(sample['last_ai_at']) if sample else None,
             "runtime_at": stamp(sample['checked_at']) if sample else None,
             "runtime_detail": runtime_detail(state, reason, analysis),
+            "runtime_error_detail": safe_error(sample.get("error_detail"), c) if sample else "",
             "runtime_error": runtime_error, "offline_reason": reason, "analysis_status": analysis,
             "validity": p['status'] or p['fs_status'] or '未设置',
             "synced_at": stamp(p["synced_at"]), "machines": hosts,

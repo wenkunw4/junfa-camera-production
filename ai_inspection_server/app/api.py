@@ -55,6 +55,7 @@ class PointRuntime(BaseModel):
     at: int = Field(gt=0)
     run_status: str
     error_code: str = ''
+    error_detail: str = Field(default='', max_length=512)
     last_ai_at: Optional[int] = Field(default=None, gt=0)
     heartbeat_at: Optional[int] = Field(default=None, gt=0)
 
