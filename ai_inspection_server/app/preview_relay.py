@@ -1,4 +1,4 @@
-"""Short-lived A15 media sessions shared by the production API workers."""
+"""Short-lived camera previews shared by the production API workers."""
 import os
 import secrets
 import subprocess
@@ -12,6 +12,7 @@ from fastapi import HTTPException
 PILOT_POINTS = {"202609212817", "202609212815", "202611275631"}
 PILOT_SITE = "伊顿庄园A15"
 MAX_PART = 2 * 1024 * 1024
+MAX_STREAMS = 3
 
 
 
@@ -50,7 +51,7 @@ def transcode_hevc(initialization, fragment):
 
 class PreviewRelay:
     def __init__(self, data_dir):
-        self.directory = Path(data_dir) / "_preview_a15"
+        self.directory = Path(data_dir) / "_camera_previews"
 
     @contextmanager
     def _connect(self):
@@ -59,20 +60,27 @@ class PreviewRelay:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("CREATE TABLE IF NOT EXISTS sessions (point TEXT PRIMARY KEY, "
-                         "id TEXT UNIQUE NOT NULL, until REAL NOT NULL, init BLOB, error TEXT NOT NULL DEFAULT '')")
+                         "id TEXT UNIQUE NOT NULL, owner TEXT NOT NULL, until REAL NOT NULL, init BLOB, error TEXT NOT NULL DEFAULT '')")
             conn.execute("CREATE TABLE IF NOT EXISTS parts (session TEXT NOT NULL REFERENCES sessions(id) "
                          "ON DELETE CASCADE, seq INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(session,seq))")
             yield conn
 
-    def select(self, point):
-        if point not in PILOT_POINTS:
-            raise HTTPException(404, "该点位未加入实时预览试点")
+    def select(self, point, owner):
         with self._connect() as conn:
             now = time.time()
             conn.execute("DELETE FROM sessions WHERE until<=?", (now,))
-            conn.execute("INSERT INTO sessions(point,id,until) VALUES(?,?,?) "
+            existing = conn.execute("SELECT owner FROM sessions WHERE point=?", (point,)).fetchone()
+            if existing and existing["owner"] != owner:
+                conn.execute("DELETE FROM sessions WHERE point=?", (point,))
+                existing = None
+            if existing is None:
+                if conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] >= MAX_STREAMS:
+                    raise HTTPException(429, "同时预览路数已满，请关闭一路后再试")
+                if conn.execute("SELECT 1 FROM sessions WHERE owner=?", (owner,)).fetchone():
+                    raise HTTPException(429, "该终端已有一路预览，请先关闭后再试")
+            conn.execute("INSERT INTO sessions(point,id,owner,until) VALUES(?,?,?,?) "
                          "ON CONFLICT(point) DO UPDATE SET until=excluded.until",
-                         (point, secrets.token_urlsafe(18), now + 15))
+                         (point, secrets.token_urlsafe(18), owner, now + 15))
             session = conn.execute("SELECT id,init IS NOT NULL AS ready,error FROM sessions WHERE point=?",
                                    (point,)).fetchone()
             parts = conn.execute("SELECT seq FROM parts WHERE session=? ORDER BY seq", (session["id"],))
@@ -80,26 +88,26 @@ class PreviewRelay:
                     "parts": [str(row["seq"]) for row in parts if row["seq"] >= 0],
                     "error": session["error"], "transcoded": self._source_init(conn, session["id"]) is not None}
 
-    def jobs(self):
+    def jobs(self, owner):
         with self._connect() as conn:
-            conn.execute("DELETE FROM sessions WHERE until<=?", (time.time(),))
-            return {"jobs": [dict(row) for row in conn.execute("SELECT point,id FROM sessions")]}
+            return {"jobs": [dict(row) for row in conn.execute(
+                "SELECT point,id FROM sessions WHERE owner=? AND until>?", (owner, time.time()))]}
 
     @staticmethod
     def _source_init(conn, session_id):
         return conn.execute("SELECT data FROM parts WHERE session=? AND seq=-1", (session_id,)).fetchone()
 
     @staticmethod
-    def _check_session(conn, point, session_id):
-        if not conn.execute("SELECT 1 FROM sessions WHERE point=? AND id=? AND until>?",
-                            (point, session_id, time.time())).fetchone():
+    def _check_session(conn, point, session_id, owner):
+        if not conn.execute("SELECT 1 FROM sessions WHERE point=? AND id=? AND owner=? AND until>?",
+                            (point, session_id, owner, time.time())).fetchone():
             raise HTTPException(404, "预览会话已结束")
 
-    def upload(self, point, session_id, part, data):
+    def upload(self, point, session_id, part, data, owner):
         if part in ("init", "error"):
             with self._connect() as conn:
                 conn.execute("BEGIN IMMEDIATE")
-                self._check_session(conn, point, session_id)
+                self._check_session(conn, point, session_id, owner)
                 if part == "error":
                     conn.execute("UPDATE sessions SET error=? WHERE id=? AND error=''",
                                  ("现场暂时无法转发，请检查摄像头子码流", session_id))
@@ -115,7 +123,7 @@ class PreviewRelay:
         if not part.isascii() or not part.isdecimal() or len(part) > 8:
             raise HTTPException(422, "无效的媒体分片")
         with self._connect() as conn:
-            self._check_session(conn, point, session_id)
+            self._check_session(conn, point, session_id, owner)
             source = self._source_init(conn, session_id)
         initialization = None
         if source:
@@ -130,7 +138,7 @@ class PreviewRelay:
 
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            self._check_session(conn, point, session_id)
+            self._check_session(conn, point, session_id, owner)
             if initialization:
                 conn.execute("UPDATE sessions SET init=COALESCE(init,?) WHERE id=?", (initialization, session_id))
             conn.execute("INSERT OR REPLACE INTO parts VALUES(?,?,?)", (session_id, int(part), data))

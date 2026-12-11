@@ -661,30 +661,52 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                       "today_failed": int(audit_today.get("failed") or 0)},
         }
 
-    from .preview_relay import MAX_PART, PILOT_SITE, PreviewRelay
+    from .preview_relay import MAX_PART, PILOT_POINTS, PILOT_SITE, PreviewRelay
+    from .client_releases import version_tuple
     preview = PreviewRelay(cfg.image.root)
 
-    def preview_terminal(machine: dict = Depends(machine_of)):
-        if (machine["plot"], machine["sub_plot"]) != (PILOT_SITE, PILOT_SITE):
-            raise HTTPException(403, "仅伊顿庄园A15终端参与预览试点")
+    def preview_owner(machine):
+        return json.dumps([machine["id"], machine["plot"], machine["sub_plot"]], ensure_ascii=False)
 
-    @site.get("/preview/jobs", dependencies=[Depends(preview_terminal)])
-    def preview_jobs():
-        return preview.jobs()
+    @site.get("/preview/jobs")
+    def preview_jobs(machine: dict = Depends(machine_of)):
+        return preview.jobs(preview_owner(machine))
 
-    @site.put("/preview/{point}/{session_id}/{part}", dependencies=[Depends(preview_terminal)])
-    async def preview_upload(point: str, session_id: str, part: str, request: Request):
+    @site.put("/preview/{point}/{session_id}/{part}")
+    async def preview_upload(point: str, session_id: str, part: str, request: Request,
+                             machine: dict = Depends(machine_of)):
         data = bytearray()
         async for chunk in request.stream():
             if len(data) + len(chunk) > MAX_PART:
                 raise HTTPException(413, "媒体分片过大")
             data.extend(chunk)
-        await run_in_threadpool(preview.upload, point, session_id, part, bytes(data))
+        await run_in_threadpool(preview.upload, point, session_id, part, bytes(data), preview_owner(machine))
         return {"ok": True}
 
     @ops.post("/preview/{point}")
-    def preview_select(point: str):
-        return preview.select(point)
+    def preview_select(point: str, conn=Depends(get_conn)):
+        if point in PILOT_POINTS:
+            camera = db.one(conn, "SELECT plot,sub_plot FROM ai_inspection_point "
+                            "WHERE auto_no=%s AND plot=%s AND sub_plot=%s AND is_deleted=0",
+                            (point, PILOT_SITE, PILOT_SITE))
+        else:
+            camera = db.one(conn, "SELECT plot,sub_plot FROM ai_inspection_point "
+                            "WHERE record_id=%s AND is_deleted=0", (point,))
+        from . import digital_scope, runtime_settings
+        allowed = digital_scope.plots(conn)
+        if not camera or (allowed is not None and camera["plot"] not in allowed):
+            raise HTTPException(404, "摄像头不存在或不在管理范围内")
+        machines = db.query(conn, "SELECT id,cur_version,last_heartbeat_at FROM ai_inspection_machine "
+                            "WHERE plot=%s AND sub_plot=%s AND is_enabled=1 AND revoked_at IS NULL "
+                            "ORDER BY last_heartbeat_at DESC,id",
+                            (camera["plot"], camera["sub_plot"]))
+        cutoff = clock.now() - dt.timedelta(minutes=runtime_settings.offline_minutes(conn, cfg.api.heartbeat_offline_min))
+        for machine in machines:
+            version = version_tuple(machine["cur_version"])
+            supported = version >= (3, 0, 17) or (point in PILOT_POINTS and version >= (3, 0, 15))
+            if supported and machine["last_heartbeat_at"] and machine["last_heartbeat_at"] >= cutoff:
+                return preview.select(point, preview_owner({**machine, **camera}))
+        raise HTTPException(409, "该点位暂无在线且支持实时预览的终端")
 
     @ops.get("/preview/{point}/{session_id}/{part}")
     def preview_read(point: str, session_id: str, part: str):

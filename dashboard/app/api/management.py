@@ -36,6 +36,8 @@ def call_hub(request: Request, path: str, method="GET", params=None):
     try:
         if response.status_code == 404:
             raise HTTPException(404, "中台接口或摄像头不存在，请检查中台是否已升级")
+        if path.startswith("preview/") and response.status_code in (409, 429):
+            raise HTTPException(response.status_code, response.json().get("detail", "实时预览暂不可用"))
         if response.status_code == 422:
             raise HTTPException(422, "筛选条件无效")
         if response.status_code != 200:
@@ -96,7 +98,7 @@ def credentials(record_id: str, request: Request, user: CurrentUser = Depends(re
 def preview_select(point: str, request: Request, user: CurrentUser = Depends(require_management_admin)):
     if request.headers.get("X-Admin-Intent") != "preview" or request.headers.get("Sec-Fetch-Site") == "cross-site":
         raise HTTPException(403, "请从管理后台打开预览")
-    if not re.fullmatch(r"[0-9]{12}", point):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", point):
         raise HTTPException(422, "点位编号无效")
     return JSONResponse(call_hub(request, f"preview/{point}", method="POST"), headers={"Cache-Control": "no-store"})
 
@@ -104,7 +106,7 @@ def preview_select(point: str, request: Request, user: CurrentUser = Depends(req
 @router.get("/preview/{point}/{session_id}/{part}")
 def preview_read(point: str, session_id: str, part: str, request: Request,
                  user: CurrentUser = Depends(require_management_admin)):
-    if not re.fullmatch(r"[0-9]{12}", point) or not re.fullmatch(r"[\w-]{24}", session_id, re.ASCII):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", point) or not re.fullmatch(r"[\w-]{24}", session_id, re.ASCII):
         raise HTTPException(422, "预览标识无效")
     if part != "init" and not re.fullmatch(r"[0-9]{1,8}", part):
         raise HTTPException(422, "媒体分片编号无效")
