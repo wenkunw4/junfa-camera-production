@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import queue
 import threading
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import time as dtime
@@ -390,16 +391,20 @@ class Inspector:
                     if report is not None and hasattr(report, k):   # failed 两边都要记
                         setattr(report, k, getattr(report, k) + v)
 
-        def _report_runtime(point_id, status, code='', ai_at=None, heartbeat_at=None):
+        def _report_runtime(point_id, status, code='', ai_at=None, heartbeat_at=None, detail=''):
             reporter = getattr(getattr(self, '_hub', None), 'record_runtime', None)
             if callable(reporter):
                 try:
-                    if heartbeat_at is not None:
+                    if detail:
+                        reporter(point_id, status, code, ai_at, error_detail=detail)
+                    elif heartbeat_at is not None:
                         reporter(point_id, status, code, ai_at, heartbeat_at=heartbeat_at)
                     else:
                         reporter(point_id, status, code, ai_at)
                 except Exception:
                     log.warning('点位运行结果暂存失败，不影响巡检')
+
+        from .central_capture import record_round
 
         def _capture_worker() -> None:
             for item in iter(q_capture_in.get, None):
@@ -436,7 +441,10 @@ class Inspector:
                         code = 'stream_unreachable'
                     else:
                         code = 'capture_error'
-                    _report_runtime(point_id, 'error' if code == 'capture_error' else 'offline', code)
+                    detail = re.sub(r"(?i)(?:rtsps?|https?)://[^\s]+", "[连接地址已隐藏]", str(cap.error or ""))
+                    detail = re.sub(r"(?i)((?:password|passwd|pwd|secret|token|密码)\s*[:=]\s*)[^\s,;]+", r"\1***", detail)
+                    _report_runtime(point_id, 'error' if code == 'capture_error' else 'offline', code, detail=detail[:512])
+                    record_round(point_id, "截图失败", detail, cap.duration_ms, 0)
                     # 截图失败在飞书上是完全无痕的，本地日志是唯一线索
                     log.warning("点位 %s(%s) 截图失败, 跳过 AI/写飞书: %s",
                                 point_id, point_name, cap.error)
@@ -462,6 +470,7 @@ class Inspector:
                     _report_runtime(point_id, 'online', ai_at=int(time.time()*1000))
                 except AIJSONError as e:
                     _report_runtime(point_id, 'online', 'ai_parse_error')
+                    record_round(point_id, "分析失败", "ai_parse_error", cap.duration_ms, int((time.monotonic()-t_ai)*1000))
                     # v2.9: 解析不出结论 = 这一轮没看清，不动（以前按「正常」处理，
                     # 事件化之后「正常」会触发比对，不能拿解析失败去推进恢复）
                     log.warning("点位 %s 大模型返回解析失败，按「无法判断」处理: %s", point_id, e)
@@ -475,6 +484,7 @@ class Inspector:
                             'ai_provider_rate_limit' if isinstance(e, ZhipuRateLimitError) else
                             'ai_timeout' if isinstance(e, ZhipuTimeoutError) else 'ai_error')
                     _report_runtime(point_id, 'online', code)
+                    record_round(point_id, "分析失败", code, cap.duration_ms, int((time.monotonic()-t_ai)*1000))
                     level = log.error if self._ai_fail_streak >= AI_FAIL_ALERT_STREAK else log.warning
                     level("点位 %s 大模型调用失败（连续 %d 次），这一轮不写: %s",
                           point_id, self._ai_fail_streak, e)
@@ -492,6 +502,7 @@ class Inspector:
                     except Exception as e:  # noqa: BLE001 - 复核出错按原判断走，不能拖死流水线
                         log.exception("点位 %s 违规复核异常，按原判断: %s", point_id, e)
                 ai_ms = int((time.monotonic() - t_ai) * 1000)
+                record_round(point_id, ai_result.status, ai_result.reason, cap.duration_ms, ai_ms)
                 _count(ai_total=1, ai_success=1)
                 q_write_in.put((
                     point, cap, ai_result, rule, point_name, record_mode, point_auto, rule_auto,

@@ -12,6 +12,8 @@ from . import dispatch_settings, runtime_settings
 import datetime as dt
 import json
 import logging
+import os
+from . import central_frames
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
@@ -156,6 +158,15 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
 
     def machine_of(conn=Depends(get_conn), authorization: str = Header(default="")) -> dict:
         token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
+        worker_token = os.getenv("AI_INSPECTION_A15_WORKER_TOKEN")
+        if worker_token and crypto.same(token, worker_token):
+            machines = db.query(conn, "SELECT * FROM ai_inspection_machine WHERE plot=%s AND sub_plot=%s "
+                                "AND is_enabled=1 AND revoked_at IS NULL", (central_frames.SITE, central_frames.SITE))
+            if (len(machines) != 1 or not central_frames.relay_ready(machines[0])
+                    or not machines[0].get("last_heartbeat_at")
+                    or clock.now() - machines[0]["last_heartbeat_at"] > dt.timedelta(minutes=15)):
+                raise HTTPException(409, "A15 尚未确认独占转发模式")
+            return dict(machines[0], central_worker=True)
         m = db.one(conn, "SELECT * FROM ai_inspection_machine WHERE token_hash=%s",
                    (crypto.token_hash(token),)) if token else None
         if m is None or not m["is_enabled"] or m["revoked_at"] is not None:
@@ -266,6 +277,8 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     @site.get("/config")
     def get_config(version: str = "", m: dict = Depends(machine_of), conn=Depends(get_conn)):
         current, package = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
+        if m.get("central_worker"):
+            return {"changed": version != current, "version": current, "config": dict(package, release=None)}
         current, package, release = client_releases.for_machine(conn, ctx, m, current, package)
         if version and version == current:
             return {"changed": False, "version": current, "server_time": clock.to_ms(clock.now())}
@@ -275,6 +288,8 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     # ── 心跳 ──
     @site.post("/heartbeat")
     def heartbeat(body: Heartbeat, m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        if m.get("central_worker"):
+            raise HTTPException(403, "中台不能代替终端发送心跳")
         now = clock.now()
         values: dict = {"last_heartbeat_at": now, "offline_alerted": 0, "config_stale": 1 if body.config_stale else 0,
                         "config_version": body.config_version[:32],
@@ -298,6 +313,41 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         current, package = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
         current, _, _ = client_releases.for_machine(conn, ctx, m, current, package)
         return {"ok": True, "config_version": current, "server_time": clock.to_ms(now)}
+
+    frame_queue = central_frames.FrameQueue(cfg.image.root)
+
+    @site.get("/frames/ready")
+    def pilot_ready(m: dict = Depends(machine_of)):
+        if not central_frames.pilot(m) or m.get("central_worker"):
+            raise HTTPException(403, "非 A15 现场终端")
+        return {"ready": bool(os.environ.get("AI_INSPECTION_A15_WORKER_TOKEN"))}
+
+    @site.get("/frames/jobs")
+    def frame_jobs(slots: int = Query(2, ge=1, le=2), m: dict = Depends(machine_of)):
+        if not central_frames.relay_ready(m) or m.get("central_worker"):
+            raise HTTPException(403, "该终端未启用转发")
+        return {"jobs": frame_queue.claim(m["id"], slots)}
+
+    @site.put("/frames/jobs/{ticket}")
+    async def submit_frame(ticket: str, request: Request, error: str = "", m: dict = Depends(machine_of)):
+        if not central_frames.relay_ready(m) or m.get("central_worker"):
+            raise HTTPException(403, "该终端未启用转发")
+        data = bytearray()
+        async for chunk in request.stream():
+            if len(data)+len(chunk)>central_frames.MAX_BYTES:
+                raise HTTPException(413, "视频帧过大")
+            data.extend(chunk)
+        await run_in_threadpool(frame_queue.finish, m["id"], ticket, bytes(data), error)
+        return {"ok": True}
+
+    @site.post("/frames/capture/{point}")
+    def capture_frame(point: str, m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        if not m.get("central_worker"):
+            raise HTTPException(403, "仅中台巡检进程可取帧")
+        if not db.one(conn, "SELECT id FROM ai_inspection_point WHERE record_id=%s AND plot=%s "
+                      "AND sub_plot=%s AND is_deleted=0", (point,m["plot"],m["sub_plot"])):
+            raise HTTPException(404, "点位不属于 A15")
+        return Response(frame_queue.capture(m["id"], point), media_type="video/mp4")
 
     # ── 点位取图状态 ──
     @site.post('/points/runtime')
@@ -423,6 +473,24 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         data = inventory.snapshot(conn, ctx, plot=plot, project=project, sub_plot=sub_plot, brand=brand,
                                   scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats)
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+    @ops.get("/cameras/{record_id}/rounds")
+    def camera_rounds(record_id: str, conn=Depends(get_conn)):
+        from . import digital_scope
+        from pathlib import Path
+        import sqlite3
+        from contextlib import closing
+        point = db.one(conn, "SELECT plot,sub_plot FROM ai_inspection_point WHERE record_id=%s AND is_deleted=0", (record_id,))
+        allowed = digital_scope.plots(conn)
+        if not point or (allowed is not None and point["plot"] not in allowed):
+            raise HTTPException(404, "点位不可用")
+        history = Path(os.getenv("JUNFA_A15_HISTORY", "/var/lib/junfa-a15/rounds.db")).resolve()
+        if not central_frames.pilot(point) or not history.is_file():
+            return {"rows": []}
+        with closing(sqlite3.connect(history.as_uri()+"?mode=ro", uri=True)) as history_db:
+            history_db.row_factory = sqlite3.Row
+            rows = history_db.execute("SELECT * FROM rounds WHERE point=? ORDER BY at DESC LIMIT 10", (record_id,))
+            return {"rows": [dict(row) for row in rows]}
 
     @ops.post("/cameras/{record_id}/credentials")
     def camera_credentials(record_id: str, conn=Depends(get_conn)):

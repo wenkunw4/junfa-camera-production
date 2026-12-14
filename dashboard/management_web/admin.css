@@ -228,3 +228,21 @@
 .badge.terminal-offline { color: #a4372d; background: #fbe9e6; }
 
 .runtime-tags{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0;color:var(--ink);font-size:12px}.runtime-tags b{margin-right:4px}.runtime-tags button{border:1px solid var(--line);border-radius:6px;background:white;color:var(--ink);padding:4px 8px;font-size:12px}.runtime-tags button:hover,.runtime-tags button[aria-pressed=true]{border-color:var(--green);background:var(--mint)}
+
+.inspection-profile { margin: 12px 22px; padding: 18px; border: 1px solid #d5e5df; border-radius: 14px; background: linear-gradient(140deg,#eef9f5,#fff 74%); color: #163d39; }
+.profile-title { display:flex; align-items:center; flex-wrap:wrap; gap:10px }
+.profile-title strong { margin-right:auto; font-size:17px }
+.inspection-profile p { margin:8px 0; font-size:13px; overflow-wrap:anywhere }
+.profile-steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(125px,1fr)); gap:12px; margin:18px 0 }
+.profile-steps div { display:grid; gap:5px; border-left:3px solid #218877; padding-left:9px }
+.profile-steps b { font-size:13px }
+.profile-steps span,.inspection-profile time,.profile-rounds small { color:#526e69; font-size:12px; font-variant-numeric:tabular-nums }
+.profile-rounds article { padding:12px 0; border-top:1px solid #d5e5df }
+.profile-rounds time { float:right }
+.profile-rounds h3 { font-size:14px; margin-top:20px }
+.round-strip {display:flex;gap:4px;margin:12px 0 8px}
+.round-strip i {flex:1;height:7px;background:#95aab3;border-radius:3px}
+.round-strip [data-state="正常"] {background:#12816a}
+.round-strip [data-state="违规"] {background:#ca4938}
+.round-strip [data-state$="失败"] {background:#d39531}
+.profile-rounds article {margin:12px 0 0 4px;padding:12px 0 0 14px;border-top:0;border-left:2px solid #cee5df}

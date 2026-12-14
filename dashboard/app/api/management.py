@@ -22,7 +22,7 @@ def require_management_admin(user: CurrentUser = Depends(require_admin)):
 
 def call_hub(request: Request, path: str, method="GET", params=None):
     reader = getattr(request.app.state, "management_reader", None)
-    if reader is not None and not path.startswith("preview/"):
+    if reader is not None and not path.startswith("preview/") and not path.endswith("/rounds"):
         return reader(path, method=method, params=params)
     cfg = request.app.state.cfg.api
     if not cfg.hub_base or not cfg.hub_admin_token:
@@ -122,3 +122,9 @@ def preview_read(point: str, session_id: str, part: str, request: Request,
             return Response(upstream.content, media_type="video/mp4", headers={"Cache-Control": "no-store"})
     except requests.RequestException:
         raise HTTPException(502, "试点中台暂不可达") from None
+
+@router.get("/cameras/{record_id}/rounds")
+def camera_rounds(record_id: str, request: Request, user: CurrentUser = Depends(require_management_admin)):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", record_id):
+        raise HTTPException(422, "点位标识无效")
+    return JSONResponse(call_hub(request, f"cameras/{record_id}/rounds"), headers={"Cache-Control": "no-store"})

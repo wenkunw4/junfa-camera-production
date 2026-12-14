@@ -19,7 +19,7 @@ def test_ai_completion_reported_even_without_new_order(site,result):
 
 
 @pytest.mark.parametrize('failure,code',[(RuntimeError('failed'),'ai_error'),(AIJSONError('bad json'),'ai_parse_error'),
-    (ZhipuRateLimitError('429'),'ai_rate_limit'),(ZhipuTimeoutError('timeout'),'ai_timeout')])
+    (ZhipuRateLimitError('429'),'ai_provider_rate_limit'),(ZhipuTimeoutError('timeout'),'ai_timeout')])
 def test_ai_failure_never_claims_completed(site,failure,code):
     _,_,_,ins,round_=site
     samples=[]
@@ -41,7 +41,7 @@ def test_capture_failure_is_separate_from_ai(site,monkeypatch,error,status,code)
     monkeypatch.setattr(cam,'capture_frame',lambda *args,**kwargs:CaptureResult(False,None,error,1))
     round_(NORMAL)
     assert samples[0][-1]['heartbeat_at']>0
-    assert samples[-1][1:]==(status,code,None)
+    assert samples[-1][1:]==(status,code,None,{'error_detail': error})
 
 
 def test_heartbeat_saved_before_capture_starts(site,monkeypatch):

@@ -1,0 +1,17 @@
+site_name: 伊顿庄园A15
+sub_plot: 伊顿庄园A15
+hub:
+  enabled: true
+  token_env: AI_INSPECTION_A15_WORKER_TOKEN
+  data_dir: ./data
+ai_provider:
+  type: zhipu
+  base_url: https://open.bigmodel.cn/api/paas/v4
+  model: GLM-4.1V-Thinking-Flash
+  max_concurrency: 2
+  max_retries: 0
+screenshot:
+  source: camera
+  output_dir: ./screenshots
+logging:
+  file: ./logs/app.log

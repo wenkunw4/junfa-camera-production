@@ -390,12 +390,44 @@ if (typeof document !== 'undefined') (() => {
   }
 
   function closeDetail() { stopPreview(); detailId=null; clearSecret(); $('detail').close(); $('detail-body').replaceChildren(); }
+  function renderInspectionProfile(row) {
+    const section = document.createElement('section');
+    section.className = 'inspection-profile';
+    const steps = [
+      ['最近巡检', row.runtime_at, row.runtime_detail || row.status_label],
+      ['最近分析成功', row.last_ai_at, row.last_ai_at ? '模型已返回结果' : '暂无成功记录'],
+      ['最近成功派单', row.last_dispatch_at, row.last_dispatch_at ? '工单已创建' : '暂无派单记录'],
+    ];
+    section.innerHTML = `<div class="profile-title"><strong>巡检动态</strong>${badge(row)}</div>
+      <p>${e(row.plot)} · ${e(row.sub_plot)} · ${e(row.scene || '场景待配置')}</p><p>巡检规则 · ${e(row.rule_code || '待配置')}</p>
+      <div class="profile-steps">${steps.map(([name,at,result])=>`<div><span>${e(name)}</span><b>${e(result)}</b><time>${at?e(time(at)):'—'}</time></div>`).join('')}</div>
+      <p>${e(latestInspection(row))}</p><div class="profile-rounds"></div>`;
+    $('detail-body').prepend(section);
+    if (overviewOnly || row.plot !== '伊顿庄园A15') return;
+    const rounds = section.querySelector('.profile-rounds');
+    api('/api/manage/cameras/'+encodeURIComponent(row.id)+'/rounds').then(({rows}) => {
+      if (!rows.length) { rounds.textContent='暂无中台巡检记录'; return; }
+      const count = (...types) => rows.filter(r=>types.includes(r.outcome)).length;
+      const completed = rows.filter(r=>!['截图失败','分析失败'].includes(r.outcome));
+      const mean = completed.length ? (completed.reduce((s,r)=>s+r.capture_ms+r.analysis_ms,0)/completed.length/1000).toFixed(1)+' 秒' : '—';
+      rounds.innerHTML = `<h3>中台巡检 · 最近 ${rows.length} 轮</h3>
+        <div class="round-strip">${rows.slice().reverse().map(r=>`<i title="${e(r.outcome)}" data-state="${e(r.outcome)}"></i>`).join('')}</div>
+        <p>正常 ${count('正常')}　违规 ${count('违规')}　未判定 ${count('无法判断','无相关图像')}　失败 ${count('截图失败','分析失败')}</p>
+        <small>已返回结果的平均取图与分析耗时　${mean}</small>` + rows.map(item => `<article>
+        <b>${e(item.outcome)}</b> <time>${e(new Date(item.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</time>
+        <p>${e(runtimeErrors[item.reason] || item.reason || '无补充说明')}</p>
+        <small>取图 ${e(item.capture_ms)} ms · ${item.outcome==='截图失败'?'未进入分析':'分析 '+e(item.analysis_ms)+' ms'}</small></article>`).join('');
+    }).catch(()=>{ rounds.textContent='中台巡检记录暂时无法读取'; });
+  }
+
   function showDetail(id) {
     const r=data.rows.find(r=>r.id===id); if(!r) return;
     stopPreview(); clearSecret(); detailId=id; $('detail-title').textContent=r.name || '未命名摄像头';
     const fields=[['所属地块',(r.plot || '未登记标准地块')+(r.sub_plot?' / '+r.sub_plot:'')],['编号',r.code || r.id],['品牌',r.brand],['IP 地址',r.ip],['端口',r.port],['通道',r.channel],['场景',r.scene],['飞书配置状态',r.configured_status],['最近摄像头心跳时间',r.heartbeat_at?time(r.heartbeat_at):'无'],['最近正常心跳时间',r.last_ok?time(r.last_ok):'无'],['最近报错心跳时间',r.last_fail?time(r.last_fail):'无'],['最近巡检上报',r.runtime_at?time(r.runtime_at):'无'],['最近 AI 分析成功',r.last_ai_at?time(r.last_ai_at):'无'],['最近一次派单时间',r.last_dispatch_at?time(r.last_dispatch_at):'无'],['AI 误判工单数',String(r.ai_misjudged ?? 0)],['最近巡检结果',latestInspection(r)],['运行错误类别',runtimeErrors[r.runtime_error] || (r.runtime_at?'无':'待上报')],['点位配置状态',r.validity],['资料同步',time(r.synced_at)],['缺失字段',r.missing.map(k=>missingLabels[k]).join('、') || '无']];
     $('detail-body').innerHTML=`<div class="detail-body"><div class="detail-notice">${badge(r)}<p>已上线地块优先展示最近巡检结果。客户端心跳超时单独标记，模型分析结果与取流状态分别展示。派单时间取该摄像头已确认建单成功的工单发送时间；未成功或结果未确认的推送不计入。无记录显示无。最近巡检结果取客户端上报时间和结果。</p></div><section class="detail-section"><h3>连接与资产信息</h3><dl class="detail-grid">${fields.map(([k,v])=>`<div><dt>${e(k)}</dt><dd>${e(v || '未登记')}</dd></div>`).join('')}</dl></section><section class="detail-section"><h3>登录凭据</h3><p>仅管理员按需查看，30 秒后自动隐藏；不写入浏览器存储或导出文件。</p><button id="reveal" class="secondary">查看账号与密码</button><button id="hide-secret" class="text-button">隐藏</button><div id="secret-values" aria-live="polite"></div></section><section class="detail-section"><h3>所在客户端</h3>${r.machines.map(m=>`<p>${e(m.id)} · ${m.online?'心跳在线':m.heartbeat?'心跳离线':'尚未上报心跳'} · ${e(m.version || '版本未知')}<br><small>最近心跳 ${e(time(m.heartbeat))}</small></p>`).join('') || '<p>尚无已启用的关联客户端</p>'}</section><p class="muted">点位配置可在「基础数据 → 摄像头点位维护」查看和维护。</p></div>`;
     $('reveal').closest('section').hidden=overviewOnly;
+    $('detail-body').querySelector('.detail-notice').remove();
+    renderInspectionProfile(r);
     if (!overviewOnly) setupPreview(r);
     $('detail').showModal();
     $('hide-secret').onclick=clearSecret;

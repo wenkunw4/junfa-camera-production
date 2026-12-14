@@ -70,6 +70,7 @@ class HubStore:
         self._db = sqlite3.connect(str(self.root / "hub.sqlite3"), check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(_SCHEMA)
+        self._ensure_column('point_runtime', 'error_detail', "TEXT NOT NULL DEFAULT ''")
         self._ensure_column('point_runtime', 'heartbeat_at', 'INTEGER')
         self._ensure_column("open_event", "first_boxes_json", "TEXT")
         self._ensure_column("open_event", "closed_at", "REAL NOT NULL DEFAULT 0")
@@ -228,14 +229,14 @@ class HubStore:
             rows = self._db.execute(sql).fetchall()
         return [dict(r) for r in rows]
 
-    def record_runtime(self, record_id, run_status, error_code='', last_ai_at=None, at_ms=None, heartbeat_at=None):
+    def record_runtime(self, record_id, run_status, error_code='', last_ai_at=None, at_ms=None, heartbeat_at=None, error_detail=''):
         at_ms = at_ms or int(time.time()*1000)
         with self._lock:
-            self._db.execute('INSERT INTO point_runtime (record_id,at_ms,run_status,error_code,last_ai_at,pending,heartbeat_at) VALUES (?,?,?,?,?,1,?) '
+            self._db.execute('INSERT INTO point_runtime (record_id,at_ms,run_status,error_code,last_ai_at,pending,heartbeat_at,error_detail) VALUES (?,?,?,?,?,1,?,?) '
                 'ON CONFLICT(record_id) DO UPDATE SET at_ms=excluded.at_ms,run_status=excluded.run_status,'
-                'error_code=excluded.error_code,last_ai_at=COALESCE(excluded.last_ai_at,point_runtime.last_ai_at),'
+                'error_code=excluded.error_code,error_detail=excluded.error_detail,last_ai_at=COALESCE(excluded.last_ai_at,point_runtime.last_ai_at),'
                 'heartbeat_at=COALESCE(excluded.heartbeat_at,point_runtime.heartbeat_at),pending=1 WHERE excluded.at_ms>=point_runtime.at_ms',
-                (record_id,at_ms,run_status,error_code,last_ai_at,heartbeat_at))
+                (record_id,at_ms,run_status,error_code,last_ai_at,heartbeat_at,error_detail))
             self._db.commit()
 
     def runtime_pending(self):
@@ -244,8 +245,8 @@ class HubStore:
 
     def runtime_ack(self, rows):
         with self._lock:
-            self._db.executemany('UPDATE point_runtime SET pending=0 WHERE record_id=? AND at_ms=? AND run_status=? AND error_code=?',
-                                 [(r['record_id'],r['at_ms'],r['run_status'],r['error_code']) for r in rows])
+            self._db.executemany('UPDATE point_runtime SET pending=0 WHERE record_id=? AND at_ms=? AND run_status=? AND error_code=? AND error_detail=?',
+                                 [(r['record_id'],r['at_ms'],r['run_status'],r['error_code'],r.get('error_detail', '')) for r in rows])
             self._db.commit()
 
     def clear_point_pending(self, record_ids: list[str]) -> None:

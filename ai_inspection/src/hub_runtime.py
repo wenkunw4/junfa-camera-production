@@ -119,7 +119,7 @@ class HubRuntime:
 
     def start_pusher(self) -> None:
         """发件箱在后台推。不能放在巡检线程里，中台一超时就会把这一轮巡检拖住。"""
-        if not (self._pusher and self._pusher.is_alive()):
+        if not getattr(self, "relay_mode", False) and not (self._pusher and self._pusher.is_alive()):
             self._pusher = threading.Thread(target=self._push_loop, name="hub-outbox", daemon=True)
             self._pusher.start()
         # v3.0.3：心跳原来挂在全局兜底任务上，重启后要等所有点位先巡检一轮才开始转，
@@ -128,6 +128,16 @@ class HubRuntime:
         if not (self._beater and self._beater.is_alive()):
             self._beater = threading.Thread(target=self._heartbeat_loop, name="hub-heartbeat", daemon=True)
             self._beater.start()
+
+        from . import preview_relay, central_capture
+        if central_capture.is_worker():
+            return
+
+        if not getattr(self, "_preview_thread", None):
+            preview_client = HubClient(self.client.base, self.client.token, timeout=5)
+            self._preview_thread = threading.Thread(target=preview_relay.run, args=(self, preview_client),
+                                                    name="hub-preview", daemon=True)
+            self._preview_thread.start()
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.is_set():
@@ -486,8 +496,8 @@ class HubRuntime:
         finally:
             self._flush_lock.release()
 
-    def record_runtime(self, record_id, run_status, error_code='', last_ai_at=None, heartbeat_at=None):
-        self.store.record_runtime(record_id,run_status,error_code,last_ai_at,heartbeat_at=heartbeat_at)
+    def record_runtime(self, record_id, run_status, error_code='', last_ai_at=None, heartbeat_at=None, error_detail=''):
+        self.store.record_runtime(record_id,run_status,error_code,last_ai_at,heartbeat_at=heartbeat_at,error_detail=error_detail)
 
     def _flush_runtime(self):
         if time.monotonic() < getattr(self, '_runtime_retry_after', 0):
@@ -497,7 +507,7 @@ class HubRuntime:
             return
         try:
             self.client.points_runtime([dict(record_id=r['record_id'],at=r['at_ms'],
-                run_status=r['run_status'],error_code=r['error_code'],last_ai_at=r['last_ai_at'],heartbeat_at=r['heartbeat_at']) for r in rows])
+                run_status=r['run_status'],error_code=r['error_code'],error_detail=r.get('error_detail') or '',last_ai_at=r['last_ai_at'],heartbeat_at=r['heartbeat_at']) for r in rows])
             self.store.runtime_ack(rows)
         except Exception:
             # New telemetry must not interrupt legacy event/point delivery; retain pending samples.
@@ -577,6 +587,9 @@ class HubRuntime:
             return self._send_heartbeat(version, now)
 
     def _send_heartbeat(self, version: str, now: float) -> bool:
+        from .central_capture import is_worker
+        if is_worker():
+            return True
         upgrade = None
         raw = self.store.kv_get("upgrade")
         if raw:
@@ -590,6 +603,7 @@ class HubRuntime:
             "config_version": self.version,
             "config_stale": self.config_stale,
             "stats": {
+                "relay_only": getattr(self, "relay_mode", False),
                 "outbox_pending": counts["outbox_pending"],
                 "outbox_dead": counts["outbox_dead"],
                 "last_push_error": self.store.kv_get("last_push_error"),

@@ -1,0 +1,20 @@
+[Unit]
+Description=Junfa A15 central inspection pilot
+After=network-online.target ai-inspection-api.service
+Wants=network-online.target
+
+[Service]
+User=junfa-a15
+WorkingDirectory=/var/lib/junfa-a15
+EnvironmentFile=/opt/ai-inspection/a15.env
+Environment=JUNFA_A15_MODE=worker JUNFA_A15_HISTORY=/var/lib/junfa-a15/rounds.db PYTHONUTF8=1 TZ=Asia/Shanghai PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/ai-inspection/a15-venv/bin/python /opt/ai-inspection/src/ai_inspection/main.py --config /opt/ai-inspection/src/deploy/a15-worker.yaml
+Restart=on-failure
+RestartSec=30
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+MemoryLimit=1536M
+
+[Install]
+WantedBy=multi-user.target

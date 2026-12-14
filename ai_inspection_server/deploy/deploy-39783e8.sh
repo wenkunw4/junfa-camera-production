@@ -32,9 +32,10 @@ if [ ! -f "$HR/.release-revision" ] || [ ! -f "$DR/.release-revision" ]; then
         exit 1
     fi
     ARCHIVE=$(mktemp /tmp/ai-camera-release.XXXXXX)
-    git archive --format=tar.gz -o "$ARCHIVE" "$REV" ai_inspection_server dashboard
+    git archive --format=tar.gz -o "$ARCHIVE" "$REV" ai_inspection_server dashboard ai_inspection/main.py ai_inspection/src ai_inspection/requirements.txt ai_inspection/VERSION
     install -d -m 0755 "$HR" "$DR"
     tar -xzf "$ARCHIVE" -C "$HR" --strip-components=1 ai_inspection_server
+    tar -xzf "$ARCHIVE" -C "$HR" ai_inspection
     tar -xzf "$ARCHIVE" -C "$DR" --strip-components=1 dashboard
     ln -s "$HR" "$DR/ai_inspection_server"
     printf '%s\n' "$REV" > "$HR/.release-revision"

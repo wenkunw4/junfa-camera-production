@@ -144,6 +144,7 @@ def parse_args() -> argparse.Namespace:
         "--as-service", action="store_true",
         help="以 Windows 服务方式运行（NSSM 注册时会带上；当前仅作标记）",
     )
+    p.add_argument("--a15-preflight", action="store_true", help=argparse.SUPPRESS)
     return p.parse_args()
 
 
@@ -471,6 +472,8 @@ def build_components(
         from src.hub_runtime import HubRuntime
         from src.utils import ConfigError
         hub = HubRuntime.open(cfg, pusher=not self_check)
+        if os.getenv("JUNFA_A15_MODE") == "worker":
+            hub.version = ""  # 每次交接重新获取完整配置和跟踪中的事件
         if not self_check:
             hub.app_version = __version__     # 有了版本号，后台心跳线程才开始发
         feishu.hub = hub
@@ -1454,7 +1457,7 @@ def run_scheduler(
 
     # 构造 per-point 调度器
     scheduler = build_per_point_scheduler(inspector, points)
-    health_path = _install_dir() / "logs" / "service_health.json"
+    health_path = (Path.cwd() if os.getenv("JUNFA_A15_MODE") == "worker" else _install_dir()) / "logs" / "service_health.json"
     run_id, started_at = uuid.uuid4().hex, time.time()
     # 心跳走专用单线程执行器 + 5s 宽限：巡检把默认池 50 个 worker 占满时
     # 心跳不能跟着排队 —— 更新器把超过 15s 没刷新当作不健康。
@@ -1534,6 +1537,41 @@ def main() -> int:
     log.info("截图源: %s", cfg.screenshot.source)
     log.info("调度: %s", "once" if args.once else f"per-point (default={cfg.schedule.default_point_freq_sec}s)")
 
+    from src.central_capture import CentralCapture, is_worker, relay_only, serve, SITE
+    if is_worker() and cfg.plot_key() != (SITE, SITE):
+        raise ConfigError("中台试点限定伊顿庄园A15")
+    if getattr(args, "a15_preflight", False):
+        from src.hub_client import HubClient, HubError
+        if cfg.plot_key() != (SITE, SITE):
+            log.error("此终端不属于 A15")
+            return 1
+        try:
+            ready = HubClient(cfg.hub.base_url, cfg.hub.token, timeout=8)._request("GET", "/frames/ready")
+            if ready.get("ready") is True:
+                log.info("已确认 A15 终端与中台转发接口")
+                return 0
+        except HubError as exc:
+            log.error("中台转发接口检查失败 HTTP %s", exc.status)
+        return 1
+    if relay_only(cfg) and not args.self_check:
+        from src.hub_runtime import HubRuntime
+        runtime = HubRuntime.open(cfg, pusher=False)
+        runtime.flush()
+        if runtime.store.counts()["outbox_pending"]:
+            raise ConfigError("旧巡检仍有待上传事件，请先恢复本地巡检并排空队列")
+        runtime.relay_mode = True
+        runtime.start_pusher()
+        runtime.refresh(force=True)
+        run_id = uuid.uuid4().hex
+        started = time.time()
+        path = _install_dir() / "logs" / "service_health.json"
+        try:
+            serve(runtime, __version__, lambda: _write_service_health(path, run_id, started))
+        finally:
+            runtime.stop_threads()
+            _clear_service_health(path, run_id)
+        return 0
+
     # 4) 构造组件
     try:
         feishu, ai, rtsp, notifier = build_components(cfg, args.config, self_check=args.self_check)
@@ -1551,6 +1589,10 @@ def main() -> int:
             log.error("飞书 token 预热失败: %s", e)
             return NOT_READY_EXIT if args.self_check else 1
 
+    if is_worker():
+        if not feishu.hub.model_override() or feishu.hub.stale or feishu.hub.fetched_at < feishu.hub.started_at:
+            raise ConfigError("中台试点需要有效模型配置")
+        rtsp = CentralCapture(cfg, feishu)
     # 6) 构造 Inspector
     inspector = Inspector(cfg, feishu, ai, rtsp, notifier)
 

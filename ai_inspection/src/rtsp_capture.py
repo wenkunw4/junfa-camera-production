@@ -344,10 +344,11 @@ class RTSPCapture:
         ffmpeg_bin = self._find_ffmpeg() or "ffmpeg"
         cmd = [
             ffmpeg_bin,
-            "-rtsp_transport", "tcp",   # 强制 TCP，避免 UDP 丢包
+            "-nostdin", "-loglevel", "error", "-filter_threads", "1",
+            "-threads", "2", "-rtsp_transport", "tcp",   # 强制 TCP，避免 UDP 丢包
             "-i", rtsp_url,
             "-frames:v", "1",           # 只截 1 帧
-            "-q:v", str(self._cfg.quality),
+            "-threads", "1", "-q:v", str(self._cfg.quality),
             "-y",                       # 覆盖输出
             output_path,
         ]
@@ -462,11 +463,12 @@ class RTSPCapture:
         vf = f"crop={w}:{h}:{x}:{y}"
         cmd = [
             ffmpeg_bin,
-            "-rtsp_transport", "tcp",
+            "-nostdin", "-loglevel", "error", "-filter_threads", "1",
+            "-threads", "2", "-rtsp_transport", "tcp",
             "-i", rtsp_url,
             "-vf", vf,                    # ⭐ crop filter
             "-frames:v", "1",
-            "-q:v", str(self._cfg.quality),
+            "-threads", "1", "-q:v", str(self._cfg.quality),
             "-y",
             output_path,
         ]

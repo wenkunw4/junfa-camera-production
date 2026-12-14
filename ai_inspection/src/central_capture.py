@@ -1,0 +1,139 @@
+"""Transport one encoded keyframe per request. Decoding runs on the hub."""
+import os
+from pathlib import Path
+import subprocess
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote
+
+from .hub_client import HubClient, HubError
+from .rtsp_capture import RTSPCapture, CaptureResult
+from .utils import get_logger
+
+log = get_logger("central_capture")
+SITE = "伊顿庄园A15"
+
+
+def is_worker():
+    return os.getenv("JUNFA_A15_MODE") == "worker"
+
+
+def relay_only(cfg):
+    return (Path(__file__).resolve().parents[1] / "A15_RELAY_ONLY").is_file() and cfg.plot_key() == (SITE, SITE)
+
+
+def forward(runtime, job):
+    error = ""
+    data = b""
+    camera = next((p for p in (runtime.package or {}).get("points", [])
+                   if p["record_id"] == job["point"]), {})
+    url = str(camera.get("link") or "").strip()
+    try:
+        if not url.lower().startswith(("rtsp://", "rtsps://")):
+            raise ValueError("missing source")
+        result = subprocess.run([
+            RTSPCapture._find_ffmpeg() or "ffmpeg", "-nostdin", "-loglevel", "error",
+            "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", url,
+            "-map", "0:v:0", "-an", "-c:v", "copy", "-frames:v", "1",
+            "-movflags", "empty_moov+frag_keyframe+default_base_moof", "-f", "mp4", "pipe:1",
+        ], capture_output=True, timeout=11, **RTSPCapture._win_popen_kwargs())
+        if result.returncode or not result.stdout:
+            message = result.stderr.lower()
+            error = next((code for marker, code in (
+                (b"401", "stream_auth"), (b"404", "stream_path"), (b"timed out", "stream_timeout"),
+                (b"connection refused", "stream_unreachable"), (b"no route", "stream_unreachable"))
+                          if marker in message), "capture_error")
+        elif len(result.stdout) <= 5*1024*1024:
+            data = result.stdout
+        else:
+            error = "capture_error"
+    except subprocess.TimeoutExpired:
+        error = "stream_timeout"
+    except (OSError, ValueError):
+        error = "capture_error"
+    try:
+        runtime.client._request("PUT", "/frames/jobs/" + quote(job["id"], safe=""),
+                                raw=data, params={"error": error}, content_type="video/mp4")
+    except HubError as exc:
+        log.warning("转发上报失败 %s HTTP %s", job["point"], exc.status)
+
+
+def serve(runtime, version, health):
+    runtime.app_version = version
+    runtime.note_tick()
+    runtime.maybe_heartbeat(version, force=True)
+    client = HubClient(runtime.client.base, runtime.client.token, timeout=5)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = set()
+        while not runtime._stop.is_set():
+            health()
+            for future in tuple(pending):
+                if future.done():
+                    pending.remove(future)
+                    if future.exception():
+                        log.error("取帧任务异常 %s", type(future.exception()).__name__)
+            try:
+                if len(pending)<2:
+                    jobs = client._request("GET", "/frames/jobs", params={"slots": 2-len(pending)}).get("jobs", [])
+                    pending.update(pool.submit(forward, runtime, job) for job in jobs)
+                runtime.note_tick()
+                runtime.refresh()
+            except HubError as exc:
+                log.warning("中台取帧队列不可用 HTTP %s", exc.status)
+            runtime._stop.wait(0.5 if pending else 1)
+
+
+class CentralCapture(RTSPCapture):
+    def __init__(self, cfg, feishu):
+        super().__init__(cfg.screenshot, feishu=feishu)
+        self.gateway = HubClient(cfg.hub.base_url, cfg.hub.token, timeout=25)
+        self.slots = threading.BoundedSemaphore(2)
+
+    def _capture_frame(self, point_id, rtsp_url, detect_regions):
+        with self.slots:
+            start = time.monotonic()
+            try:
+                raw = self.gateway._request("POST", "/frames/capture/" + quote(point_id, safe=""),
+                                            accept_bytes=True)
+                command = [os.getenv("AI_INSPECTION_PREVIEW_FFMPEG", "ffmpeg"), "-nostdin",
+                           "-loglevel", "error", "-protocol_whitelist", "pipe", "-threads", "2",
+                           "-f", "mp4", "-i", "pipe:0", "-frames:v", "1"]
+                if detect_regions:
+                    x, y, width, height = map(int, detect_regions[0])
+                    if width > 0 and height > 0:
+                        command.extend(["-vf", f"crop={width}:{height}:{x}:{y}"])
+                command.extend(["-threads", "1", "-q:v", str(self._cfg.quality), "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"])
+                result = subprocess.run(command, input=raw, capture_output=True, timeout=8, check=True)
+                path = self._output_dir / f"{time.time_ns()}.jpg"
+                path.write_bytes(result.stdout)
+                valid, message = self._check_output_file(str(path), result.returncode)
+                if not valid:
+                    path.unlink(missing_ok=True)
+                    return self._fail(point_id, message, start)
+                self._record_success(point_id)
+                return CaptureResult(True, str(path), None, int((time.monotonic()-start)*1000))
+            except HubError as exc:
+                reason = {"stream_auth":"RTSP 鉴权失败","stream_path":"RTSP 路径不存在",
+                          "stream_timeout":"RTSP 取流超时","stream_unreachable":"RTSP 连接失败",
+                          "capture_error":"现场取帧失败"}.get(str(exc), "中台未收到终端视频帧")
+                return CaptureResult(False, None, reason, int((time.monotonic()-start)*1000))
+            except (OSError, subprocess.SubprocessError):
+                return CaptureResult(False, None, "中台视频帧解码或写入失败", int((time.monotonic()-start)*1000))
+
+
+def record_round(point, outcome, reason, capture_ms, analysis_ms):
+    if not is_worker():
+        return
+    import sqlite3
+    from contextlib import closing
+    try:
+        with closing(sqlite3.connect(os.environ["JUNFA_A15_HISTORY"])) as conn, conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS rounds (point TEXT,at INTEGER,outcome TEXT,"
+                         "reason TEXT,capture_ms INTEGER,analysis_ms INTEGER)")
+            conn.execute("CREATE INDEX IF NOT EXISTS rounds_by_point ON rounds(point,at)")
+            conn.execute("DELETE FROM rounds WHERE rowid IN (SELECT rowid FROM rounds WHERE point=? ORDER BY at DESC LIMIT -1 OFFSET 999)", (point,))
+            conn.execute("INSERT INTO rounds VALUES(?,?,?,?,?,?)",
+                         (point,int(time.time()*1000),outcome,str(reason or "")[:500],capture_ms,analysis_ms))
+    except (OSError, KeyError, sqlite3.Error):
+        log.exception("无法记录 A15 巡检结果")
