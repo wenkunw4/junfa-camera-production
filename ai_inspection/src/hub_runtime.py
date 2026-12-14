@@ -122,6 +122,9 @@ class HubRuntime:
         if not getattr(self, "relay_mode", False) and not (self._pusher and self._pusher.is_alive()):
             self._pusher = threading.Thread(target=self._push_loop, name="hub-outbox", daemon=True)
             self._pusher.start()
+        from .central_capture import is_worker
+        if is_worker():
+            return
         # v3.0.3：心跳原来挂在全局兜底任务上，重启后要等所有点位先巡检一轮才开始转，
         # 点位多的地块（H3 123 个点停了 15 分钟）会被中台误报离线。
         # 单独一条线程，也不和发件箱挤：传图慢的时候心跳不跟着等。
@@ -129,8 +132,8 @@ class HubRuntime:
             self._beater = threading.Thread(target=self._heartbeat_loop, name="hub-heartbeat", daemon=True)
             self._beater.start()
 
-        from . import preview_relay, central_capture
-        if central_capture.is_worker():
+        from . import preview_relay
+        if not isinstance(self.client, HubClient):
             return
 
         if not getattr(self, "_preview_thread", None):
@@ -197,7 +200,8 @@ class HubRuntime:
         self._last_refresh = now
         changed = False
         try:
-            data = self.client.config(self.version)
+            data = (self.client._request("GET","/config",params={"relay":1,"version":self.version})
+                    if getattr(self,"relay_mode",False) else self.client.config(self.version))
             self.fetched_at = time.time()
             if data.get("changed", True):
                 package = data.get("config") if isinstance(data.get("config"), dict) else None
@@ -604,6 +608,7 @@ class HubRuntime:
             "config_stale": self.config_stale,
             "stats": {
                 "relay_only": getattr(self, "relay_mode", False),
+                "fleet_relay": getattr(self, "relay_mode", False),
                 "outbox_pending": counts["outbox_pending"],
                 "outbox_dead": counts["outbox_dead"],
                 "last_push_error": self.store.kv_get("last_push_error"),

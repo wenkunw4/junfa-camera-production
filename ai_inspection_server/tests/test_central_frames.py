@@ -59,3 +59,46 @@ def test_api_pilot(client, conn, machine, monkeypatch):
     assert client.put(API+"/frames/jobs/"+jobs[0]["id"],headers=machine,content=b"frame").status_code==200
     thread.join(3)
     assert result[0].content==b"frame"
+
+def test_fleet_binding_and_relay_config(client,conn,machine,monkeypatch,tmp_path):
+    from app import central_frames as cf
+    from conftest import API
+    secret="fleet-secret"
+    monkeypatch.setenv("JUNFA_FLEET_KEY",secret)
+    monkeypatch.setenv("JUNFA_FLEET_ROOT",str(tmp_path))
+    owner=conn.raw.execute("SELECT id FROM ai_inspection_machine LIMIT 1").fetchone()[0]
+    master={"Authorization":"Bearer "+secret}
+    worker={"Authorization":"Bearer "+cf.site_token(secret,owner)}
+    assert client.get(API+"/frames/fleet",headers=machine).status_code==403
+    assert client.get(API+"/frames/fleet",headers=master).json()["sites"]==[]
+    assert client.get(API+"/config",headers=worker).status_code==409
+    assert not client.get(API+"/frames/ready",headers=machine).json()["ready"]
+    (tmp_path/"ready").touch()
+    from app import configpkg
+    original=configpkg.get
+    def with_model(*args):
+        version,pkg=original(*args)
+        return version,dict(pkg,model={"fields":{"厂商":"test","模型版本":"vision","API KEY":"dummy","接口地址":"https://example.org"}})
+    monkeypatch.setattr(configpkg,"get",with_model)
+    assert client.get(API+"/frames/ready",headers=machine).json()["ready"]
+    result=client.get(API+"/config?relay=1",headers=machine).json()["config"]
+    assert "model" not in result and "rules" not in result
+    assert all(set(p)=={"record_id","auto_no","link"} for p in result["points"])
+    beat={"stats":{"relay_only":True,"fleet_relay":True},"version":"3.0.19"}
+    assert client.post(API+"/heartbeat",headers=machine,json=beat).status_code==200
+    assert client.get(API+"/frames/fleet",headers=master).json()["sites"][0]["id"]==owner
+    assert client.get(API+"/config",headers=worker).json()["config"]["release"] is None
+    assert client.post(API+"/heartbeat",headers=worker,json=beat).status_code==403
+    queue=cf.FrameQueue.fleet(owner)
+    received=[]
+    t=threading.Thread(target=lambda:received.append(queue.capture(owner,"rec1")))
+    t.start()
+    for _ in range(80):
+        jobs=client.get(API+"/frames/jobs",headers=machine).json()["jobs"]
+        if jobs:break
+        time.sleep(.02)
+    assert client.put(API+"/frames/jobs/"+jobs[0]["id"],headers=machine,content=b"encoded").status_code==200
+    t.join(2)
+    assert received==[b"encoded"]
+    client.post(API+"/heartbeat",headers=machine,json={"stats":{}})
+    assert client.get(API+"/config",headers=worker).status_code==409

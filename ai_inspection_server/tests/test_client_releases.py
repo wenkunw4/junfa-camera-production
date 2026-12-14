@@ -185,3 +185,15 @@ def test_universal_installer_claims_only_once(client, synced, conn, ctx, monkeyp
     assert result.status_code == 200, result.text
     assert enroll.available_code(conn, result.json()["code"])["plot"] == PLOT_A
     assert client.post(url + "/claim", headers=headers, json=site).status_code == 409
+
+
+def test_fleet_publish_idempotent_and_manual_site(client, conn, ctx, machine):
+    from deploy import publish_fleet as batch
+    url="https://example.org/ai_inspection_3.0.19.zip"
+    assert batch.publish(conn,ctx.vault,url)==(1,0,0)
+    assert batch.publish(conn,ctx.vault,url)==(0,1,0)
+    relay=client.get(API+"/config?relay=1",headers=machine).json()["config"]
+    assert relay["release"]["fields"]["SHA256"]==batch.SHA
+    assert "model" not in relay
+    conn.raw.execute("UPDATE ai_inspection_machine SET plot='伊顿庄园A15',sub_plot='伊顿庄园A15'")
+    assert batch.publish(conn,ctx.vault,url)==(0,0,1)

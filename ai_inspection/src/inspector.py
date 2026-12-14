@@ -539,7 +539,7 @@ class Inspector:
                     q_out.put(None)
             return run
 
-        workers = [
+        workers = [] if getattr(self,"fleet_single",False) else [
             threading.Thread(target=_then_close(_capture_worker, q_ai_in), name="pipeline-capture", daemon=True),
             threading.Thread(target=_then_close(_ai_worker, q_write_in), name="pipeline-ai", daemon=True),
             threading.Thread(target=_write_worker, name="pipeline-write", daemon=True),
@@ -560,6 +560,10 @@ class Inspector:
                 record_mode, fields.get(FIELDS.F_POINTS_AUTO, ""), rule_auto,
             ))
         q_capture_in.put(None)
+        if not workers:
+            _then_close(_capture_worker,q_ai_in)()
+            _then_close(_ai_worker,q_write_in)()
+            _write_worker()
         for t in workers:
             t.join()
         # 中间某个线程异常退出时，排在它后面的截图没人处理：本地不存图，删掉

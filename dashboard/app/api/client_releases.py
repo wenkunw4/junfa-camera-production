@@ -1,7 +1,6 @@
 """Admin publishing and status for individually registered clients."""
 import re
 from urllib.parse import urlsplit
-from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -136,12 +135,12 @@ def save_latest_package(request: Request, response: Response, body: Package):
 
 @router.post("/clients/publish")
 def publish(request: Request, body: Publish):
-    from ai_inspection_server.app import clock, db as hub, digital_scope
-    from ai_inspection_server.app.client_releases import PREFIX, TABLE, version_tuple
+    from ai_inspection_server.app import clock, digital_scope
+    from ai_inspection_server.app.client_releases import assign_package, version_tuple
 
     require_publish(request)
     package = package_values(body)
-    version, url, sha = package["version"], package["url"], package["sha256"]
+    version = package["version"]
     now = clock.now()
     published = unchanged = skipped = 0
     with db.session(request.app.state.cfg.db) as conn:
@@ -151,20 +150,10 @@ def publish(request: Request, body: Publish):
             if version_tuple(machine["cur_version"]) >= version_tuple(version):
                 skipped += 1
                 continue
-            previous = db.one(conn, "SELECT * FROM ai_inspection_client_release WHERE machine_pk=%s", (client_id,))
-            if previous and not previous["cancelled_at"] and (
-                previous["plot"], previous["sub_plot"], previous["target_version"], previous["package_url"], previous["sha256"]
-            ) == (machine["plot"], machine["sub_plot"], version, url, sha):
-                unchanged += 1
-                continue
-            values = dict(dispatch_id=PREFIX+uuid4().hex, plot=machine["plot"], sub_plot=machine["sub_plot"],
-                          target_version=version, package_url=url, sha256=sha, published_at=now, sent_at=None,
-                          reported_at=None, cancelled_at=None, result="", error_log="")
-            if previous:
-                hub.update(conn, TABLE, values, "machine_pk=%s", (client_id,))
+            if assign_package(conn, machine, package, now):
+                published += 1
             else:
-                hub.insert(conn, TABLE, dict(values, machine_pk=client_id))
-            published += 1
+                unchanged += 1
     return {"published": published, "unchanged": unchanged, "skipped": skipped}
 
 

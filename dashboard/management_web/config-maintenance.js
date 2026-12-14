@@ -3,12 +3,15 @@ const $ = id => document.getElementById(id);
 const sections = {
   rules:["巡检规则",["场景","规则编码"],["scene","rule_code"]],
   sites:["地块与子地块",["标准地块","子地块"],["plot","sub_plot"]],
-  models:["模型与远程维护",["标准地块","子地块","模型","模型配置","推送群"],["plot","sub_plot","model_name","model_status","push_group_status"]],
+  models:["模型与远程维护",["标准地块","子地块","厂商","模型","模型配置","推送群"],["plot","sub_plot","provider","model_name","model_status","push_group_status"]],
   roster:["地块人员名册",["标准地块"],["plot"]],
   releases:["客户端版本发布",["标准地块","子地块","当前版本（飞书）","目标版本","升级结果（飞书）"],["plot","sub_plot","cur_version","target_version","upgrade_result"]],
   templates:["厂家 RTSP 模板",["厂家","路径前缀","码流后缀"],["item_key","path_prefix","stream_suffix"]]
 };
-const kind = new URLSearchParams(location.search).get("kind");
+const isLibrary=new URLSearchParams(location.search).get("kind")==="library";
+const kind = isLibrary?"models":new URLSearchParams(location.search).get("kind");
+let definitions=[];
+const postJSON=data=>({method:"POST",headers:{"Content-Type":"application/json","X-Admin-Intent":"maintain-config"},body:JSON.stringify(data)});
 const [title, headings, columns] = sections[kind];
 const hasProjects = columns.includes("plot");
 if (hasProjects) {
@@ -38,7 +41,8 @@ function render() {
     projectSelect.replaceChildren(new Option("所有项目",""),...names.map(name=>new Option(name,name)));
     projectSelect.value = names.includes(project) ? project : "";
   }
-  const matches=rows.filter(row=>(!projectSelect.value || row.project===projectSelect.value) &&
+  const selected=$("library-filter")?.value;
+  const matches=rows.filter(row=>(!selected || (selected==="manual"?!row.model_id:row.model_id===selected)) &&(!projectSelect.value || row.project===projectSelect.value) &&
     columns.some(k=>String(row[k]??"").toLowerCase().includes(query)));
   for(const row of matches) {
     const tr=body.insertRow();
@@ -46,9 +50,26 @@ function render() {
     const btn=document.createElement("button");
     btn.className="secondary"; btn.textContent=row.item_key ? "编辑" : "配置";
     btn.onclick=()=>openEditor(String(row.item_key || ""),row);
+    if(kind==="models"){
+      const pick=document.createElement("button");
+      pick.className="primary";pick.textContent="选模型";
+      pick.onclick=()=>openEditor(String(row.item_key||""),row,true);
+      tr.cells[columns.indexOf("model_name")].append(document.createElement("br"),pick);
+    }
     const actions = tr.insertCell();
     actions.append(btn);
     if (kind==="models") {
+      if(isLibrary && row.item_key && !row.model_id && row.model_name){
+        const copy=document.createElement("button");copy.className="secondary";copy.textContent="存入模型库";
+        copy.onclick=async()=>{
+          try{
+            const detail=await api("/form?key="+encodeURIComponent(row.item_key));
+            const base=detail.fields.find(f=>f.label==="接口地址")?.value||"";
+            definitionDialog({name:row.model_name,provider:row.provider,model:row.model_name,base});
+          }catch(err){$("message").textContent=err.message;}
+        };
+        actions.append(copy);
+      }
       for (const [label,field] of [["改 Key","API KEY"],["改群 ID","推送群"]]) {
         if ((field==="API KEY" && !row.item_key) || (field==="推送群" && !row.site_id)) continue;
         const quick = document.createElement("button");
@@ -120,7 +141,12 @@ async function editModelInline(tr,row,field) {
 }
 
 async function refresh() {
-  rows=await api(); render(); $("add").disabled=false;
+  rows=await api();
+  if(kind==="models"){
+    definitions=await api("/catalog");
+    if(isLibrary) drawLibrary();
+  }
+  render(); $("add").disabled=false;
 }
 const modelFields = new Set(["厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限"]);
 const modelTabs = $("model-tabs");
@@ -143,7 +169,7 @@ configForm.addEventListener("invalid", event => {
   }
 }, true);
 
-async function openEditor(key,initialSite) {
+async function openEditor(key,initialSite,choose=false) {
   const seq=++generation;
   $("caption").textContent=(key?"编辑":"新增")+title;
   $("fields").replaceChildren(); $("error").textContent=""; $("impact").textContent="正在读取配置…";
@@ -245,7 +271,8 @@ async function openEditor(key,initialSite) {
     }
     if (kind==="models") {
       modelTabs.hidden = false;
-      selectModelTab("site");
+      addPicker(initialSite);
+      selectModelTab(choose?"model":"site");
     }
     $("save").disabled=false;
   } catch(error) { $("error").textContent=error.message; }
@@ -253,7 +280,7 @@ async function openEditor(key,initialSite) {
 $("title").textContent=document.title=title;
 $("hint").textContent=kind==="templates"?"模板用于生成点位地址，现有点位在重新保存时应用。":
   kind==="rules"?"「业务判定标准」为单一真源，保存后同时作用于客户端一审（1 分钟内拉取）与中台二审（即时生效）。":
-  kind==="models"?"推送群按标准地块和子地块匹配。飞书模型配置表同步开启期间，后续同步可能覆盖后台修改。":"";
+  kind==="models"?"模型库统一维护厂商与接口。每个子地块单独使用自己的 API Key、推送群和远程信息。":"";
 for(const text of [...headings,"操作"]){const th=document.createElement("th");th.textContent=text;$("head").append(th);}
 $("add").onclick=()=>openEditor("");
 $("close").onclick=()=>{if(!saving)$("editor").close();};
@@ -265,8 +292,13 @@ configForm.onsubmit=async e=>{
   e.preventDefault(); if(saving)return;
   const changes={};
   for(const input of $("fields").querySelectorAll("input,textarea,select")) {
-    if(!input.disabled && input.value!==input.dataset.original) changes[input.name]=input.value;
+    if(input.name && !input.disabled && input.value!==input.dataset.original) changes[input.name]=input.value;
   }
+  const picked=definitions.find(d=>d.id===$("model-choice")?.value);
+  if(kind==="models" && picked && ($("model-choice").dataset.changed==="yes" || !currentKey)){
+    Object.assign(changes,{"巡检模型ID":picked.id,"厂商":picked.provider,"模型版本":picked.model,"接口地址":picked.base});
+  }
+  if(kind==="models" && !picked && $("model-choice")?.dataset.changed==="yes")changes["巡检模型ID"]="";
   if(!Object.keys(changes).length){$("error").textContent="请先修改字段";return;}
   saving=true; $("save").disabled=true; $("error").textContent="正在保存…";
   try{
@@ -275,6 +307,16 @@ configForm.onsubmit=async e=>{
   }catch(error){($("editor").open?$("error"):$("message")).textContent=error.message;}
   finally{saving=false;$("save").disabled=false;}
 };
+if(isLibrary) {
+  $("title").textContent=document.title="大模型管理";
+  $("add").textContent="新增模型";$("add").onclick=()=>definitionDialog();
+  const block=document.createElement("section");block.id="model-library";
+  $("generic-config").before(block);
+  const filter=document.createElement("label");filter.innerHTML='分配模型<select id="library-filter"></select>';
+  $("filter").before(filter);
+  $("library-filter").onchange=render;
+  $("filter").placeholder="搜索地块、厂商或模型";
+}
 if (kind!=="releases") refresh().catch(error=>{$("message").textContent=error.message;});
 
 if (kind==="releases") {
@@ -537,4 +579,75 @@ if (kind==="releases") {
   },30000);
   refreshClients();
   refreshPackage();
+}
+
+function drawLibrary(){
+  const root=$("model-library");
+  const filter=$("library-filter"),previous=filter.value;
+  filter.replaceChildren(new Option("所有模型",""),new Option("尚未关联模型库","manual"),...definitions.map(d=>new Option(d.name,d.id)));
+  if([...filter.options].some(o=>o.value===previous))filter.value=previous;
+  root.innerHTML='<h2>模型库</h2><div class="model-cards"></div><h2>地块分配</h2>';
+  const grid=root.querySelector("div");
+  if(!definitions.length)grid.textContent="尚未添加共享模型。已有地块保持原配置，可从下方选择地块继续维护。";
+  for(const d of definitions){
+    const card=document.createElement("article");card.className="panel";
+    for(const [tag,value] of [["small",d.provider],["h3",d.name],["p",d.model],["small",d.base],["p","已关联 "+rows.filter(r=>r.model_id===d.id).length+" 个地块"]]){
+      const node=document.createElement(tag);node.textContent=value;card.append(node);
+    }
+    const btn=document.createElement("button");btn.className="secondary";btn.textContent="维护模型";
+    btn.onclick=()=>definitionDialog(d);
+    const view=document.createElement("button");view.className="secondary";view.textContent="查看地块";
+    view.onclick=()=>{filter.value=d.id;filter.dispatchEvent(new Event("change",{bubbles:true}));$("generic-config").scrollIntoView({block:"nearest"});};
+    card.append(btn,view);grid.append(card);
+  }
+}
+function definitionDialog(d={}){
+  const dialog=document.createElement("dialog");dialog.className="detail-dialog";
+  dialog.innerHTML='<header><h2>视觉模型配置</h2><button class="close-button">×</button></header><form class="detail-body library-fields"><p>使用兼容 OpenAI 的视觉接口。本地部署请提供巡检机器可访问的 HTTPS 地址。修改模型版本会同步到所有关联地块。</p><label>显示名称<input name="name" required placeholder="例如 A15 本地视觉模型"></label><label>厂商标识<input name="provider" required placeholder="zhipu、tongyi、doubao 或 custom"></label><label>模型 ID<input name="model" required placeholder="填写服务端实际模型名"></label><label>接口根地址<input type="url" name="base" required placeholder="https://vision.example.com/v1"></label><output></output><footer><button type="submit" class="primary">保存模型</button><button type="button" class="secondary">删除</button></footer></form>';
+  document.body.append(dialog);
+  dialog.onclose=()=>dialog.remove();dialog.querySelector("header button").onclick=()=>dialog.close();
+  const f=dialog.querySelector("form"),del=f.querySelector(".secondary");
+  for(const input of f.querySelectorAll("input")) input.value=d[input.name]||"";
+  del.hidden=!d.id;del.onclick=()=>{if(confirm("确认删除该模型？")) persist(true);};
+  f.onsubmit=e=>{e.preventDefault();persist(false);};
+  async function persist(remove){
+    const output=f.querySelector("output");
+    try{
+      definitions=await api("/catalog",postJSON({...d,...Object.fromEntries(new FormData(f)),remove}));
+      dialog.close();await refresh();
+    }catch(err){(dialog.open?output:$("message")).textContent=err.message;}
+  }
+  dialog.showModal();
+}
+function addPicker(row){
+  const fields=$("fields"),box=document.createElement("div");
+  box.dataset.modelPanel="model";box.className="point-wide";
+  box.innerHTML='<label>从模型库选择<select id="model-choice"></select></label><small>切换地址需重新输入 Key。点击测试将从后台发送一张纯色测试图，调用一次所选模型，可能计费。</small>';
+  const select=box.querySelector("select"), el=name=>configForm.elements.namedItem(name);
+  select.add(new Option("独立配置",""));
+  for(const d of definitions)select.add(new Option(d.name+" · "+d.model,d.id));
+  select.value=row?.model_id||"";
+  const keys=["厂商","模型版本","接口地址"];
+  function apply(reset){
+    const d=definitions.find(x=>x.id===select.value);
+    keys.forEach((k,i)=>{
+      const input=el(k);input.readOnly=!!d;
+      if(reset)input.value=d?[d.provider,d.model,d.base][i]:input.dataset.original;
+    });
+    if(reset){select.dataset.changed="yes";el("API KEY").value="";result.textContent="";}
+    el("API KEY").placeholder=el("接口地址").value!==el("接口地址").dataset.original?"新地址需填写新 Key":currentKey?"留空保留原值":"请输入";
+  }
+  fields.prepend(box);
+  const check=document.createElement("div");check.dataset.modelPanel="model";check.className="point-wide";
+  const btn=document.createElement("button"),result=document.createElement("output");
+  btn.type="button";btn.className="secondary";btn.textContent="测试视觉模型";
+  check.append(btn,result); fields.append(check);
+  select.onchange=()=>apply(true);apply(false);
+  btn.onclick=async()=>{
+    btn.disabled=true;result.textContent="正在测试图片识别…";
+    try{
+      const r=await api("/catalog/probe",postJSON({base:el("接口地址").value,model:el("模型版本").value,secret:el("API KEY").value,key:currentKey}));
+      result.textContent=(r.found?"视觉测试通过，已识别蓝色":"接口可达，未按要求回答蓝色")+" · "+r.ms+" ms";
+    }catch(err){result.textContent=err.message;}finally{btn.disabled=false;}
+  };
 }

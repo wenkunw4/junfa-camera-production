@@ -1,6 +1,6 @@
 "use strict";
 (() => {
-  const selector = ".filters select, .point-filters select, #status-filter, select[id^='f-'], #machine-project, #machine-plot, #machine-sub";
+  const selector = "#model-choice, .filters select, .point-filters select, #status-filter, select[id^='f-'], #machine-project, #machine-plot, #machine-sub";
   const controls = new Map();
   const popup = document.createElement("div");
   popup.className = "select-search-popup";

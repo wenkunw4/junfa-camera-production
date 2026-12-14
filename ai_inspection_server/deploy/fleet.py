@@ -1,0 +1,226 @@
+"""One bounded scheduler per hub. All sites share the same scheduling policy."""
+import concurrent.futures as futures
+import hashlib
+import logging
+import os
+import signal
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+
+from app.central_frames import FrameQueue, fleet_root, site_token
+from main import _resolve_point_frequency
+from src.ai_provider import get_ai_provider
+from src.central_capture import CentralCapture
+from src.config import AppConfig
+from src.feishu_api import FeishuAPI
+from src.hub_client import HubClient
+from src.hub_runtime import HubRuntime
+from src.inspector import Inspector
+
+log = logging.getLogger("fleet")
+ROOT = fleet_root()
+CONFIG = Path(__file__).with_name("a15-worker.yaml")
+STOP = threading.Event()
+
+
+def limit(name, default, maximum):
+    return max(1, min(maximum, int(os.getenv("JUNFA_"+name, default))))
+
+
+CAPACITY = limit("INFLIGHT", 96, 512)
+SITE_CAP = limit("SITE_INFLIGHT", 6, 16)
+DECODERS = threading.BoundedSemaphore(limit("DECODERS", 4, 32))
+MODEL = threading.BoundedSemaphore(limit("MODEL_INFLIGHT", 48, 256))
+
+
+def next_slot(owner, point, interval, now):
+    phase = int.from_bytes(hashlib.sha256(f"{owner}/{point}".encode()).digest()[:8],"big") / 2**64
+    return now + ((phase * interval - now) % interval)
+
+
+class Site:
+    def __init__(self, row, secret):
+        self.owner = row["id"]
+        self.name = (row["plot"],row["sub_plot"])
+        self.cfg = cfg = AppConfig.load(str(CONFIG))
+        cfg.site_name, cfg.sub_plot = self.name
+        cfg.hub.token = site_token(secret,self.owner)
+        state = ROOT / str(self.owner) / "state"
+        legacy = ROOT.parent / "data"
+        if self.name == ("伊顿庄园A15","伊顿庄园A15") and (legacy/"hub.sqlite3").exists() and not state.exists():
+            state.parent.mkdir(parents=True,exist_ok=True)
+            state.symlink_to(legacy,target_is_directory=True)
+        cfg.hub.data_dir = str(state)
+        cfg.screenshot.output_dir = str(ROOT / str(self.owner) / "screenshots")
+        self.hub = HubRuntime.open(cfg, pusher=False)
+        self.hub._adopted = False
+        self.hub.version = ""
+        self.hub.client.timeout = 10
+        self.api = FeishuAPI(cfg.feishu)
+        self.api.hub = self.hub
+        self.camera = CentralCapture(cfg,self.api)
+        self.camera.local_queue = FrameQueue.fleet(self.owner)
+        self.camera.owner = self.owner
+        self.camera.decoders = DECODERS
+        with closing(self.camera.local_queue.connect()) as conn:
+            conn.execute("DELETE FROM jobs")
+        self.inspector = None
+        self.schedule = {}
+        self.busy = set()
+        self.refreshing = None
+        self.update_at = 0
+        self.valid_until = 0
+        self.model = None
+        self.version = None
+
+    def refresh(self):
+        started = time.time()
+        self.hub.refresh(force=True)
+        if self.hub.fetched_at < started or not self.hub.package:
+            raise RuntimeError("未取得有效的地块配置")
+        if self.version == self.hub.version:
+            return None
+        pkg = self.hub.package
+        if (pkg["plot"],pkg["sub_plot"]) != self.name or not pkg["enabled"]:
+            raise RuntimeError("地块停用或登记不匹配")
+        override = self.hub.model_override()
+        if not override:
+            raise RuntimeError("模型未配置")
+        model = self.cfg.local_ai_provider.with_overrides(override)
+        provider = get_ai_provider(model) if model != self.model else None
+        return self.hub.version,model,provider,self.hub.points(),self.hub.rules()
+
+    def apply(self, result, now):
+        if result:
+            version,model,provider,points,rules = result
+            if self.inspector is None:
+                self.inspector = Inspector(self.cfg,self.api,provider,self.camera)
+                self.inspector.fleet_single = True
+            if provider:
+                provider.fleet_limit = MODEL
+                self.inspector._ai = provider
+                self.cfg.ai_provider = self.model = model
+            sched = self.cfg.schedule
+            updated = {}
+            for p in points:
+                key = p["record_id"]
+                freq = _resolve_point_frequency(p,sched.default_point_freq_sec,sched.min_point_freq_sec)
+                old = self.schedule.get(key)
+                due = old[0] if old and old[1]==freq else next_slot(self.owner,key,freq,now)
+                updated[key] = [due,freq,p]
+            self.schedule,self.rules,self.version = updated,rules,version
+            log.info("地块 %s 加载 %d 路",self.name,len(updated))
+        self.valid_until = now+100
+
+    def poll(self, control, now):
+        if self.refreshing and self.refreshing.done():
+            task,self.refreshing = self.refreshing,None
+            try:
+                self.apply(task.result(),now)
+            except Exception as exc:
+                self.valid_until = 0
+                log.error("地块 %s 配置不可用 %s",self.name,type(exc).__name__)
+        if not self.refreshing and now>=self.update_at:
+            self.refreshing = control.submit(self.refresh)
+            self.update_at = now+30
+
+    def take(self, now):
+        if self.valid_until<now or len(self.busy)>=SITE_CAP:
+            return None
+        due = min((x for k,x in self.schedule.items() if x[0]<=now and k not in self.busy),
+                  key=lambda x:x[0],default=None)
+        if due is None:
+            return None
+        at,freq,point = due
+        due[0] += (int((now-at)//freq)+1)*freq
+        self.busy.add(point["record_id"])
+        return point
+
+    def close(self):
+        self.hub.stop_threads()
+        self.hub.store.close()
+
+
+def main():
+    import fcntl
+    logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
+    lock = (ROOT/"lock").open("a")
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    secret = os.environ["JUNFA_FLEET_KEY"]
+    os.environ["AI_INSPECTION_A15_WORKER_TOKEN"]="unused"
+    os.environ["JUNFA_A15_MODE"]="worker"
+    os.environ["JUNFA_A15_HISTORY"]=str(ROOT.parent/"rounds.db")
+    client = HubClient(AppConfig.load(str(CONFIG)).hub.base_url,secret,timeout=6)
+    signal.signal(signal.SIGTERM,lambda *_:STOP.set())
+    running,sites,enabled = {},{},{}
+    check = last = report = turn = 0
+    ready = ROOT/"ready"
+    try:
+        with futures.ThreadPoolExecutor(8) as control, futures.ThreadPoolExecutor(CAPACITY) as pool:
+            while not STOP.is_set():
+                now=time.time()
+                if now>=check:
+                    check = now+10
+                    try:
+                        enabled = {r["id"]:r for r in client._request("GET","/frames/fleet")["sites"]}
+                        last=now
+                        ready.touch()
+                    except Exception as exc:
+                        log.error("终端发现失败 %s",type(exc).__name__)
+                        if now-last>45:
+                            enabled={}
+                for task in list(running):
+                    if task.done():
+                        site,key=running.pop(task)
+                        site.busy.discard(key)
+                        if task.exception():
+                            log.error("巡检失败 %s %s",key,type(task.exception()).__name__)
+                for owner,site in list(sites.items()):
+                    if owner not in enabled and not site.busy and (not site.refreshing or site.refreshing.done()):
+                        site.close()
+                        del sites[owner]
+                active=[]
+                for owner,row in enabled.items():
+                    if owner not in sites:
+                        try:
+                            site=Site(row,secret)
+                            site.hub.start_pusher()
+                            sites[owner]=site
+                        except Exception:
+                            log.exception("无法初始化终端 %s",owner)
+                            continue
+                    site=sites[owner]
+                    site.poll(control,now)
+                    active.append(site)
+                if active:
+                    turn=(turn+1)%len(active)
+                    active=active[turn:]+active[:turn]
+                for _ in range(SITE_CAP):
+                    before=len(running)
+                    for site in active:
+                        if len(running)>=CAPACITY:
+                            break
+                        point=site.take(now)
+                        if point:
+                            task=pool.submit(site.inspector._inspect_point_phased,[point],site.rules)
+                            running[task]=(site,point["record_id"])
+                    if before==len(running):
+                        break
+                if now>=report:
+                    log.info("调度地块=%d 有效=%d 点位=%d 在途=%d/%d 延迟超过30秒=%d",
+                             len(active),sum(s.valid_until>=now for s in active),
+                             sum(len(s.schedule) for s in active),len(running),CAPACITY,
+                             sum(x[0]<now-30 for s in active for x in s.schedule.values()))
+                    report=now+30
+                STOP.wait(.2)
+    finally:
+        ready.unlink(missing_ok=True)
+        for site in sites.values():
+            site.close()
+
+
+if __name__=="__main__":
+    main()

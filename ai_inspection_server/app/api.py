@@ -159,7 +159,16 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     def machine_of(conn=Depends(get_conn), authorization: str = Header(default="")) -> dict:
         token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else ""
         worker_token = os.getenv("AI_INSPECTION_A15_WORKER_TOKEN")
-        if worker_token and crypto.same(token, worker_token):
+        fleet_key = os.getenv("JUNFA_FLEET_KEY")
+        if fleet_key and token.startswith("fleet."):
+            owner = token.split(".")[1]
+            if not owner.isdigit() or len(owner)>19 or not crypto.same(token,central_frames.site_token(fleet_key,owner)):
+                raise HTTPException(403,"调度凭据无效")
+            m = db.one(conn,"SELECT * FROM ai_inspection_machine WHERE id=%s AND is_enabled=1 AND revoked_at IS NULL",(owner,))
+            if not m or not central_frames.active(m,clock.now()):
+                raise HTTPException(409,"终端未处于转发模式")
+            return dict(m,central_worker=True)
+        if not fleet_key and worker_token and crypto.same(token, worker_token):
             machines = db.query(conn, "SELECT * FROM ai_inspection_machine WHERE plot=%s AND sub_plot=%s "
                                 "AND is_enabled=1 AND revoked_at IS NULL", (central_frames.SITE, central_frames.SITE))
             if (len(machines) != 1 or not central_frames.relay_ready(machines[0])
@@ -275,10 +284,17 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
 
     # ── 配置 ──
     @site.get("/config")
-    def get_config(version: str = "", m: dict = Depends(machine_of), conn=Depends(get_conn)):
+    def get_config(version: str = "", relay: bool = False, m: dict = Depends(machine_of), conn=Depends(get_conn)):
         current, package = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
         if m.get("central_worker"):
+            if version and version==current:
+                return {"changed":False,"version":current}
             return {"changed": version != current, "version": current, "config": dict(package, release=None)}
+        if relay or central_frames.relay_ready(m) and not central_frames.pilot(m):
+            points = package["points"]
+            package = {k:package[k] for k in ("plot","sub_plot","enabled") if k in package}
+            package["points"] = [{k:p.get(k) for k in ("record_id","auto_no","link")} for p in points]
+            current = "f-" + ctx.vault.digest(package)[:28]
         current, package, release = client_releases.for_machine(conn, ctx, m, current, package)
         if version and version == current:
             return {"changed": False, "version": current, "server_time": clock.to_ms(clock.now())}
@@ -316,8 +332,35 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
 
     frame_queue = central_frames.FrameQueue(cfg.image.root)
 
+    @site.get("/frames/fleet")
+    def fleet_sites(authorization: str = Header(default=""), conn=Depends(get_conn)):
+        secret = os.getenv("JUNFA_FLEET_KEY")
+        if not secret or not crypto.same(authorization,"Bearer "+secret):
+            raise HTTPException(403,"无权读取转发列表")
+        machines = db.query(conn,"SELECT id,plot,sub_plot,stats_json,last_heartbeat_at FROM ai_inspection_machine "
+                                 "WHERE is_enabled=1 AND revoked_at IS NULL")
+        from collections import Counter
+        counts = Counter((m["plot"],m["sub_plot"]) for m in machines)
+        return {"sites":[{k:m[k] for k in ("id","plot","sub_plot")} for m in machines
+                         if counts[m["plot"],m["sub_plot"]]==1
+                         and central_frames.active(m,clock.now())]}
+
+    def queue_for(m):
+        return central_frames.FrameQueue.fleet(m["id"]) if os.getenv("JUNFA_FLEET_KEY") else frame_queue
+
     @site.get("/frames/ready")
-    def pilot_ready(m: dict = Depends(machine_of)):
+    def pilot_ready(m: dict = Depends(machine_of), conn=Depends(get_conn)):
+        if os.getenv("JUNFA_FLEET_KEY") and not m.get("central_worker"):
+            peers = db.query(conn,"SELECT id FROM ai_inspection_machine WHERE plot=%s AND sub_plot=%s "
+                                  "AND is_enabled=1 AND revoked_at IS NULL",(m["plot"],m["sub_plot"]))
+            from . import cells
+            _,pkg=configpkg.get(conn,ctx,m["plot"],m["sub_plot"])
+            fields=(pkg.get("model") or {}).get("fields") or {}
+            model_ok = (cells.field(fields,"状态") in ("","有效")
+                        and cells.field(fields,"接口地址").startswith("https://")
+                        and all(cells.field(fields,k) for k in ("厂商","模型版本","API KEY")))
+            return {"ready":bool(central_frames.running() and len(peers)==1 and pkg["enabled"] and model_ok),
+                    "model_ready":bool(model_ok)}
         if not central_frames.pilot(m) or m.get("central_worker"):
             raise HTTPException(403, "非 A15 现场终端")
         return {"ready": bool(os.environ.get("AI_INSPECTION_A15_WORKER_TOKEN"))}
@@ -326,7 +369,10 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     def frame_jobs(slots: int = Query(2, ge=1, le=2), m: dict = Depends(machine_of)):
         if not central_frames.relay_ready(m) or m.get("central_worker"):
             raise HTTPException(403, "该终端未启用转发")
-        return {"jobs": frame_queue.claim(m["id"], slots)}
+        queue = queue_for(m)
+        if os.getenv("JUNFA_FLEET_KEY") and not queue.path.exists():
+            return {"jobs":[]}
+        return {"jobs": queue.claim(m["id"], slots)}
 
     @site.put("/frames/jobs/{ticket}")
     async def submit_frame(ticket: str, request: Request, error: str = "", m: dict = Depends(machine_of)):
@@ -337,13 +383,13 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             if len(data)+len(chunk)>central_frames.MAX_BYTES:
                 raise HTTPException(413, "视频帧过大")
             data.extend(chunk)
-        await run_in_threadpool(frame_queue.finish, m["id"], ticket, bytes(data), error)
+        await run_in_threadpool(queue_for(m).finish, m["id"], ticket, bytes(data), error)
         return {"ok": True}
 
     @site.post("/frames/capture/{point}")
     def capture_frame(point: str, m: dict = Depends(machine_of), conn=Depends(get_conn)):
-        if not m.get("central_worker"):
-            raise HTTPException(403, "仅中台巡检进程可取帧")
+        if not m.get("central_worker") or os.getenv("JUNFA_FLEET_KEY"):
+            raise HTTPException(403, "仅旧版试点使用该接口")
         if not db.one(conn, "SELECT id FROM ai_inspection_point WHERE record_id=%s AND plot=%s "
                       "AND sub_plot=%s AND is_deleted=0", (point,m["plot"],m["sub_plot"])):
             raise HTTPException(404, "点位不属于 A15")
@@ -485,7 +531,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         if not point or (allowed is not None and point["plot"] not in allowed):
             raise HTTPException(404, "点位不可用")
         history = Path(os.getenv("JUNFA_A15_HISTORY", "/var/lib/junfa-a15/rounds.db")).resolve()
-        if not central_frames.pilot(point) or not history.is_file():
+        if not history.is_file():
             return {"rows": []}
         with closing(sqlite3.connect(history.as_uri()+"?mode=ro", uri=True)) as history_db:
             history_db.row_factory = sqlite3.Row

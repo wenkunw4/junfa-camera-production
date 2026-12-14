@@ -393,30 +393,44 @@ if (typeof document !== 'undefined') (() => {
   function renderInspectionProfile(row) {
     const section = document.createElement('section');
     section.className = 'inspection-profile';
-    const steps = [
-      ['最近巡检', row.runtime_at, row.runtime_detail || row.status_label],
-      ['最近分析成功', row.last_ai_at, row.last_ai_at ? '模型已返回结果' : '暂无成功记录'],
-      ['最近成功派单', row.last_dispatch_at, row.last_dispatch_at ? '工单已创建' : '暂无派单记录'],
-    ];
-    section.innerHTML = `<div class="profile-title"><strong>巡检动态</strong>${badge(row)}</div>
-      <p>${e(row.plot)} · ${e(row.sub_plot)} · ${e(row.scene || '场景待配置')}</p><p>巡检规则 · ${e(row.rule_code || '待配置')}</p>
-      <div class="profile-steps">${steps.map(([name,at,result])=>`<div><span>${e(name)}</span><b>${e(result)}</b><time>${at?e(time(at)):'—'}</time></div>`).join('')}</div>
-      <p>${e(latestInspection(row))}</p><div class="profile-rounds"></div>`;
+    const metric=(name,value,sub)=>`<div><span>${name}</span><b>${e(value)}</b><small>${e(sub)}</small></div>`;
+    section.innerHTML = `<div class="profile-title"><strong>${e(row.scene || '场景待配置')} · 巡检画像</strong>${badge(row)}</div>
+      <p>${e(row.plot)} · ${e(row.sub_plot)}　/　${e(row.brand)}　${e(row.ip)}　/　规则 ${e(row.rule_code || '待配置')}</p>
+      <div class="profile-steps">
+      ${metric("最近巡检",runtimeErrors[row.runtime_error] || row.analysis_status || row.status_label,time(row.runtime_at))}
+      ${metric("最近分析成功",row.last_ai_at?time(row.last_ai_at):"暂无记录",row.has_stream?"已登记取流地址":"未登记取流地址")}
+      ${metric("累计派单",row.sent_count??'—',`处理中 ${row.pending_count??'—'} · 已完成 ${row.done_count??'—'}`)}
+      ${metric("累计 AI 误判",row.ai_misjudged??'—',row.sent_count?`占派单 ${(100*row.ai_misjudged/row.sent_count).toFixed(1)}%`:'暂无派单记录')}
+      </div><div class="profile-rounds"></div>`;
     $('detail-body').prepend(section);
-    if (overviewOnly || row.plot !== '伊顿庄园A15') return;
+    if (overviewOnly) return;
     const rounds = section.querySelector('.profile-rounds');
     api('/api/manage/cameras/'+encodeURIComponent(row.id)+'/rounds').then(({rows}) => {
       if (!rows.length) { rounds.textContent='暂无中台巡检记录'; return; }
       const count = (...types) => rows.filter(r=>types.includes(r.outcome)).length;
       const completed = rows.filter(r=>!['截图失败','分析失败'].includes(r.outcome));
       const mean = completed.length ? (completed.reduce((s,r)=>s+r.capture_ms+r.analysis_ms,0)/completed.length/1000).toFixed(1)+' 秒' : '—';
-      rounds.innerHTML = `<h3>中台巡检 · 最近 ${rows.length} 轮</h3>
-        <div class="round-strip">${rows.slice().reverse().map(r=>`<i title="${e(r.outcome)}" data-state="${e(r.outcome)}"></i>`).join('')}</div>
-        <p>正常 ${count('正常')}　违规 ${count('违规')}　未判定 ${count('无法判断','无相关图像')}　失败 ${count('截图失败','分析失败')}</p>
-        <small>已返回结果的平均取图与分析耗时　${mean}</small>` + rows.map(item => `<article>
-        <b>${e(item.outcome)}</b> <time>${e(new Date(item.at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'}))}</time>
-        <p>${e(runtimeErrors[item.reason] || item.reason || '无补充说明')}</p>
-        <small>取图 ${e(item.capture_ms)} ms · ${item.outcome==='截图失败'?'未进入分析':'分析 '+e(item.analysis_ms)+' ms'}</small></article>`).join('');
+      const samples=rows.slice().reverse();
+      const peak=Math.max(1,...rows.map(x=>x.capture_ms+x.analysis_ms));
+      const tint=x=>({'正常':'#61dfbd','违规':'#ff8576','截图失败':'#f5b554','分析失败':'#f5b554'}[x]||'#9cb4d4');
+      rounds.innerHTML=`<div class="lens-head"><h3>最近 ${rows.length} 轮 · 取图与分析</h3><span>模型返回 ${completed.length}/${rows.length}　返回轮次平均 ${mean}</span></div>
+        <div class="lens-key">正常 ${count('正常')}　违规 ${count('违规')}　未判定 ${count('无法判断','无相关图像')}　截图失败 ${count('截图失败')}　分析失败 ${count('分析失败')}</div>
+        <div class="lens-bars">${samples.map(r=>{
+          const ms=r.capture_ms+r.analysis_ms;
+          return `<button type="button" aria-label="${e(time(r.at)+' '+r.outcome)}" title="${e(time(r.at)+' '+r.outcome)}" style="--tone:${tint(r.outcome)};--rise:${Math.max(4,ms*82/peak)}px">
+            <b>${(ms/1000).toFixed(1)}s</b><i></i><small>${e(time(r.at).slice(-8,-3))}</small></button>`;
+        }).join('')}</div><small>柱高为本轮取图与分析耗时 · 从左到右按时间排列 · 点击查看日志</small>
+        <div class="lens-log" aria-live="polite"></div>
+        <details><summary>全部 ${rows.length} 轮日志</summary></details>`;
+      const log=r=>`<article><b>${e(r.outcome)}</b><time>${e(time(r.at))}</time><p>${e(runtimeErrors[r.reason] || r.reason || '无补充说明')}</p>
+        <small>取图 ${e(r.capture_ms)} ms　·　${r.outcome==='截图失败'?'未进入分析':'分析 '+e(r.analysis_ms)+' ms'}</small></article>`;
+      const buttons=rounds.querySelectorAll("button");
+      buttons.forEach((button,i)=>button.onclick=()=>{
+        buttons.forEach(b=>b.setAttribute("aria-pressed",String(button===b)));
+        rounds.querySelector(".lens-log").innerHTML=log(samples[i]);
+      });
+      buttons[buttons.length-1].click();
+      rounds.querySelector("details").insertAdjacentHTML("beforeend",rows.map(log).join(""));
     }).catch(()=>{ rounds.textContent='中台巡检记录暂时无法读取'; });
   }
 

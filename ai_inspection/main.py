@@ -968,7 +968,8 @@ def _maybe_self_upgrade(inspector: Inspector) -> bool:
         return False
     with _upgrade_lock:
         now = time.monotonic()
-        if _upgrade_last_check and now - _upgrade_last_check < _UPGRADE_TTL_SEC:
+        interval = 120 if getattr(inspector,"relay_mode",False) is True else _UPGRADE_TTL_SEC
+        if _upgrade_last_check and now - _upgrade_last_check < interval:
             return False
         _upgrade_last_check = now
 
@@ -1196,7 +1197,8 @@ def _safe_global_tick(
     # 理由与热切换一模一样：要访问飞书可能耗时数秒，不该延长
     # _scheduler_rebuild_lock 的持有时间；失败绝不能让巡检停摆。
     try:
-        _maybe_self_upgrade(inspector)
+        if os.getenv("JUNFA_A15_MODE") != "worker":
+            _maybe_self_upgrade(inspector)
     except Exception as e:
         log.exception("v2.7 升级检查异常（不影响巡检）: %s", e)
     try:
@@ -1540,28 +1542,54 @@ def main() -> int:
     from src.central_capture import CentralCapture, is_worker, relay_only, serve, SITE
     if is_worker() and cfg.plot_key() != (SITE, SITE):
         raise ConfigError("中台试点限定伊顿庄园A15")
-    if getattr(args, "a15_preflight", False):
-        from src.hub_client import HubClient, HubError
-        if cfg.plot_key() != (SITE, SITE):
-            log.error("此终端不属于 A15")
-            return 1
-        try:
-            ready = HubClient(cfg.hub.base_url, cfg.hub.token, timeout=8)._request("GET", "/frames/ready")
-            if ready.get("ready") is True:
-                log.info("已确认 A15 终端与中台转发接口")
-                return 0
-        except HubError as exc:
-            log.error("中台转发接口检查失败 HTTP %s", exc.status)
-        return 1
-    if relay_only(cfg) and not args.self_check:
+    if sys.platform == "win32" or not is_worker():
         from src.hub_runtime import HubRuntime
+        from src.hub_client import HubClient, HubError
+        from src.rtsp_capture import RTSPCapture
+        from types import SimpleNamespace
+        import threading
+        if args.self_check or getattr(args,"a15_preflight",False):
+            try:
+                client = HubClient(cfg.hub.base_url,cfg.hub.token,timeout=10)
+                readiness = client._request("GET","/frames/ready")
+                if readiness.get("model_ready") is False:
+                    log.error("中台模型配置不完整，请检查状态、接口地址、模型和 Key")
+                    return NOT_READY_EXIT
+                if not RTSPCapture._find_ffmpeg() or not readiness.get("ready"):
+                    log.error("转发自检失败：检查 FFmpeg、中台调度状态及唯一终端登记")
+                    return NOT_READY_EXIT
+                package = client._request("GET","/config",params={"relay":1})["config"]
+                if (package["plot"],package["sub_plot"]) != cfg.plot_key():
+                    log.error("转发终端与中台登记地块不一致")
+                    return NOT_READY_EXIT
+                log.info("纯转发自检通过，%d 个点位",len(package["points"]))
+                return 0
+            except (HubError,KeyError,OSError) as exc:
+                log.error("转发自检失败 %s",exc)
+                return NOT_READY_EXIT
         runtime = HubRuntime.open(cfg, pusher=False)
         runtime.flush()
         if runtime.store.counts()["outbox_pending"]:
-            raise ConfigError("旧巡检仍有待上传事件，请先恢复本地巡检并排空队列")
+            log.error("仍有待上传的历史事件，本次不切换")
+            return NOT_READY_EXIT
         runtime.relay_mode = True
-        runtime.start_pusher()
+        runtime.version = ""
         runtime.refresh(force=True)
+        if not runtime.version or not runtime.package or (runtime.package.get("plot"),runtime.package.get("sub_plot")) != cfg.plot_key():
+            log.error("未取得匹配的纯转发配置，等待服务重试")
+            return NOT_READY_EXIT
+        runtime.start_pusher()
+        def upgrades():
+            adapter=SimpleNamespace(_cfg=cfg,_hub=runtime,_feishu=SimpleNamespace(hub=runtime),relay_mode=True)
+            while not runtime._stop.wait(15):
+                try:
+                    _report_pending_upgrade(adapter._feishu)
+                    if _maybe_self_upgrade(adapter):
+                        runtime._stop.wait(300)
+                except Exception:
+                    log.exception("转发终端更新检查失败")
+        threading.Thread(target=upgrades,name="relay-upgrade",daemon=True).start()
+        log.info("已进入纯转发模式，共 %d 路",len(runtime.package["points"]))
         run_id = uuid.uuid4().hex
         started = time.time()
         path = _install_dir() / "logs" / "service_health.json"

@@ -393,7 +393,9 @@ def add_page_details(conn, vault, rows):
         return
     ids = tuple(row["id"] for row in rows)
     dispatched = {row["point_record_id"]: row for row in db.query(conn,
-        "SELECT e.point_record_id, MAX(o.sent_at) AS last_dispatch_at, "
+        "SELECT e.point_record_id, MAX(o.sent_at) AS last_dispatch_at, COUNT(*) AS sent_count, "
+        "SUM(CASE WHEN o.handling_status=1 THEN 1 ELSE 0 END) AS done_count, "
+        "SUM(CASE WHEN COALESCE(o.handling_status,0)=0 THEN 1 ELSE 0 END) AS pending_count, "
         "SUM(CASE WHEN o.handling_status=2 THEN 1 ELSE 0 END) AS ai_misjudged FROM ai_inspection_order o "
         "JOIN ai_inspection_event e ON e.event_id=o.event_id "
         "WHERE o.state='created' AND o.sent_at IS NOT NULL AND e.point_record_id<>'' "
@@ -414,6 +416,8 @@ def add_page_details(conn, vault, rows):
     for row in rows:
         order = dispatched.get(row["id"], {})
         row.update(last_dispatch_at=stamp(order.get("last_dispatch_at")),
+                   sent_count=int(order.get("sent_count",0)), done_count=int(order.get("done_count",0)),
+                   pending_count=int(order.get("pending_count",0)),
                    ai_misjudged=int(order.get("ai_misjudged", 0)), error_log=errors.get(row["id"], ""))
 
 

@@ -62,12 +62,13 @@ def forward(runtime, job):
 def serve(runtime, version, health):
     runtime.app_version = version
     runtime.note_tick()
-    runtime.maybe_heartbeat(version, force=True)
+    while not runtime.maybe_heartbeat(version, force=True):
+        if runtime._stop.wait(5):
+            return
     client = HubClient(runtime.client.base, runtime.client.token, timeout=5)
     with ThreadPoolExecutor(max_workers=2) as pool:
         pending = set()
         while not runtime._stop.is_set():
-            health()
             for future in tuple(pending):
                 if future.done():
                     pending.remove(future)
@@ -77,6 +78,7 @@ def serve(runtime, version, health):
                 if len(pending)<2:
                     jobs = client._request("GET", "/frames/jobs", params={"slots": 2-len(pending)}).get("jobs", [])
                     pending.update(pool.submit(forward, runtime, job) for job in jobs)
+                health()
                 runtime.note_tick()
                 runtime.refresh()
             except HubError as exc:
@@ -94,8 +96,11 @@ class CentralCapture(RTSPCapture):
         with self.slots:
             start = time.monotonic()
             try:
-                raw = self.gateway._request("POST", "/frames/capture/" + quote(point_id, safe=""),
-                                            accept_bytes=True)
+                if hasattr(self,"local_queue"):
+                    raw = self.local_queue.capture(self.owner,point_id,lambda status,detail:HubError(status,"frame",detail))
+                else:
+                    raw = self.gateway._request("POST", "/frames/capture/" + quote(point_id, safe=""),
+                                                accept_bytes=True)
                 command = [os.getenv("AI_INSPECTION_PREVIEW_FFMPEG", "ffmpeg"), "-nostdin",
                            "-loglevel", "error", "-protocol_whitelist", "pipe", "-threads", "2",
                            "-f", "mp4", "-i", "pipe:0", "-frames:v", "1"]
@@ -104,7 +109,9 @@ class CentralCapture(RTSPCapture):
                     if width > 0 and height > 0:
                         command.extend(["-vf", f"crop={width}:{height}:{x}:{y}"])
                 command.extend(["-threads", "1", "-q:v", str(self._cfg.quality), "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"])
-                result = subprocess.run(command, input=raw, capture_output=True, timeout=8, check=True)
+                from contextlib import nullcontext
+                with getattr(self,"decoders",nullcontext()):
+                    result = subprocess.run(command, input=raw, capture_output=True, timeout=8, check=True)
                 path = self._output_dir / f"{time.time_ns()}.jpg"
                 path.write_bytes(result.stdout)
                 valid, message = self._check_output_file(str(path), result.returncode)

@@ -57,3 +57,23 @@ def note_result(conn, machine, payload):
         }, "dispatch_id=%s", (dispatch_id,))
     # A superseded or mismatched managed result must never be treated as a legacy Feishu receipt.
     return True
+
+
+def assign_package(conn, machine, package, now):
+    """Caller holds the machine row lock and has checked scope and version."""
+    from uuid import uuid4
+    client_id = machine["client_id"]
+    version, url, sha = package["version"], package["url"], package["sha256"]
+    previous = db.one(conn, "SELECT * FROM ai_inspection_client_release WHERE machine_pk=%s", (client_id,))
+    if previous and not previous["cancelled_at"] and (
+        previous["plot"], previous["sub_plot"], previous["target_version"], previous["package_url"], previous["sha256"]
+    ) == (machine["plot"], machine["sub_plot"], version, url, sha):
+        return False
+    values = dict(dispatch_id=PREFIX+uuid4().hex, plot=machine["plot"], sub_plot=machine["sub_plot"],
+                  target_version=version, package_url=url, sha256=sha, published_at=now, sent_at=None,
+                  reported_at=None, cancelled_at=None, result="", error_log="")
+    if previous:
+        db.update(conn, TABLE, values, "machine_pk=%s", (client_id,))
+    else:
+        db.insert(conn, TABLE, dict(values, machine_pk=client_id))
+    return True

@@ -1,0 +1,191 @@
+"""Shared model definitions. Site credentials remain in encrypted config rows."""
+import base64
+import io
+import json
+import os
+import re
+import time
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import requests
+from PIL import Image
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from .. import db
+from .point_maintenance import _vault
+
+router = APIRouter(prefix="/models/catalog")
+KEY = "vision-model-library-v1"
+LINK = "巡检模型ID"
+IDENTITY = ("厂商", "模型版本", "接口地址")
+
+
+def writable(request):
+    if (getattr(request.app.state, "point_preview", False)
+            or request.headers.get("X-Admin-Intent") != "maintain-config"
+            or request.headers.get("Sec-Fetch-Site") == "cross-site"):
+        raise HTTPException(403, "请从管理后台操作")
+
+
+def catalog(conn, lock=False):
+    row = db.one(conn, "SELECT v FROM ai_inspection_kv WHERE k=%s" + (" FOR UPDATE" if lock else ""), (KEY,))
+    return json.loads(row["v"]) if row else {}
+
+
+def endpoint(value):
+    url = value.strip().rstrip("/")
+    try:
+        u = urlsplit(url)
+        if (u.scheme == "https" and u.hostname and not u.username and not u.password
+                and not u.query and not u.fragment and not re.search(r"[\s\\@?#]",url)
+                and not url.endswith("/chat/completions") and u.port != 0):
+            return url
+    except ValueError:
+        pass
+    raise HTTPException(422, "请填写 HTTPS 接口根地址，不含凭据、参数或 /chat/completions")
+
+
+class Definition(BaseModel):
+    id: str = ""
+    version: str = ""
+    name: str = Field(min_length=1,max_length=64)
+    provider: str = Field(min_length=1,max_length=64)
+    model: str = Field(min_length=1,max_length=160)
+    base: str = Field(min_length=1,max_length=400)
+    remove: bool = False
+
+
+def public(items):
+    return [{"id":k, **v} for k,v in items.items()]
+
+
+@router.get("")
+def library(request: Request):
+    with db.session(request.app.state.cfg.db,autocommit=True) as conn:
+        return public(catalog(conn))
+
+
+@router.post("")
+def maintain(body: Definition, request: Request):
+    from ai_inspection_server.app import runtime, sync, db as hub, clock, digital_scope
+    writable(request)
+    vault = _vault()
+    value = dict(name=body.name.strip(), provider=body.provider.strip(), model=body.model.strip(),
+                 base=endpoint(body.base), version=uuid4().hex)
+    if not all(value.values()):
+        raise HTTPException(422, "请填写完整模型信息")
+    with db.session(request.app.state.cfg.db) as conn:
+        items = catalog(conn, True)
+        key = body.id or uuid4().hex
+        old = items.get(key)
+        if body.id and (not old or old["version"] != body.version):
+            raise HTTPException(409,"模型已变更，请刷新")
+        if not body.remove and any(v["name"]==value["name"] and k!=key for k,v in items.items()):
+            raise HTTPException(409,"模型名称重复")
+        if old:
+            allowed = digital_scope.plots(conn)
+            rows = db.query(conn,"SELECT id,plot,sub_plot,fields_enc FROM ai_inspection_config_row "
+                            "WHERE table_key='models' AND is_deleted=0 FOR UPDATE")
+            for row in rows:
+                fields = vault.open(row["fields_enc"])
+                if fields.get(LINK) != key:
+                    continue
+                if body.remove or value["base"] != old["base"] or value["provider"] != old["provider"]:
+                    raise HTTPException(409,"已有地块使用。更换厂商或地址请新增模型并为地块重新填写 Key")
+                if allowed is not None and row["plot"] not in allowed:
+                    raise HTTPException(409,"存在范围外关联地块")
+                if value["model"] != old["model"]:
+                    fields["模型版本"] = value["model"]
+                    hub.update(conn,"ai_inspection_config_row",dict(fields_enc=vault.seal(fields),
+                               content_hash=vault.digest(sync._stable("models",fields)),synced_at=clock.now()),
+                               "id=%s",(row["id"],))
+                    sync.bump_site(conn,row["plot"],row["sub_plot"])
+        if body.remove:
+            items.pop(key,None)
+        else:
+            items[key] = value
+        encoded = json.dumps(items,ensure_ascii=False)
+        if len(encoded.encode()) > 64000:
+            raise HTTPException(422,"模型库已满")
+        runtime.kv_set(conn,KEY,encoded)
+    return public(items)
+
+
+def bind(fields, changes, items, previous):
+    from ai_inspection_server.app.cells import text
+    key = changes.get(LINK)
+    if key:
+        item = items.get(key)
+        if not item or any(changes.get(k) != item[v] for k,v in zip(IDENTITY,("provider","model","base"))):
+            raise HTTPException(409,"模型已变更，请刷新后重新选择")
+        if not text(fields.get("API KEY")):
+            raise HTTPException(422,"请填写地块 API Key")
+    elif LINK in changes or any(k in changes for k in IDENTITY):
+        fields.pop(LINK,None)
+    if "接口地址" in changes:
+        address = endpoint(changes["接口地址"])
+        fields["接口地址"] = address
+        if address != previous.rstrip("/") and not changes.get("API KEY","").strip():
+            raise HTTPException(422,"更换接口地址时请重新输入 API Key")
+
+
+class Probe(BaseModel):
+    base: str = Field(max_length=400)
+    model: str = Field(min_length=1,max_length=160)
+    secret: str = Field(default="",max_length=1024)
+    key: str = ""
+
+
+@router.post("/probe")
+def probe(body: Probe, request: Request):
+    from ai_inspection_server.app import digital_scope
+    from ai_inspection_server.app.cells import field
+    writable(request)
+    address = endpoint(body.base)
+    allowed = os.getenv("DASH_MODEL_TEST_BASES","https://open.bigmodel.cn/api/paas/v4")
+    if address not in {v.strip().rstrip("/") for v in allowed.split(",")}:
+        raise HTTPException(422,"测试地址未授权，请将完整 HTTPS 根地址加入后台 DASH_MODEL_TEST_BASES，多个地址用逗号分隔")
+    secret = body.secret.strip()
+    if not secret and body.key:
+        with db.session(request.app.state.cfg.db,autocommit=True) as conn:
+            row = db.one(conn,"SELECT plot,fields_enc FROM ai_inspection_config_row WHERE table_key='models' "
+                         "AND record_id=%s AND is_deleted=0",(body.key,))
+            scope = digital_scope.plots(conn)
+            if row and (scope is None or row["plot"] in scope):
+                fields = _vault().open(row["fields_enc"])
+                if field(fields,"接口地址").rstrip("/") == address:
+                    secret = field(fields,"API KEY").strip()
+    if not secret or re.search(r"[\s,，;；]",secret) or not secret.isascii():
+        raise HTTPException(422,"请填写一个用于测试的 API Key")
+    image = io.BytesIO()
+    Image.new("RGB",(256,256),(0,0,255)).save(image,"PNG")
+    uri = "data:image/png;base64,"+base64.b64encode(image.getvalue()).decode("ascii")
+    payload = {"model":body.model,"messages":[{"role":"user","content":[
+        {"type":"image_url","image_url":{"url":uri}},
+        {"type":"text","text":"图中主要颜色是什么？仅回答中文颜色名称。"}]}],"max_tokens":256}
+    start = time.monotonic()
+    try:
+        with requests.post(address+"/chat/completions",json=payload,
+                           headers={"Authorization":"Bearer "+secret},
+                           allow_redirects=False, timeout=(5,45),stream=True) as response:
+            raw=bytearray()
+            for chunk in response.iter_content(8192):
+                raw.extend(chunk)
+                if len(raw)>1048576:
+                    raise HTTPException(502,"响应超过 1 MB")
+            if response.status_code != 200:
+                reason={401:"鉴权失败",403:"未获授权",404:"请核对接口地址或模型名称",
+                        429:"请求受限"}.get(response.status_code,"请检查接口和视觉能力")
+                if response.status_code==429:
+                    code=str(json.loads(raw)["error"]["code"])
+                    reason={"1302":"账户速率限制（1302）","1305":"模型访问量过大（1305）"}.get(code,reason)
+                raise HTTPException(422,f"HTTP {response.status_code} · {reason}")
+            answer=json.loads(raw)["choices"][0]["message"]["content"]
+            if not isinstance(answer,str) or not answer.strip():
+                raise ValueError()
+    except (requests.RequestException,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError):
+        raise HTTPException(422,"无法取得视觉结果，请检查网络、证书和接口格式") from None
+    return {"found":answer.strip().strip("。.!！").lower() in ("蓝","蓝色","blue","纯蓝色"),
+            "ms":round((time.monotonic()-start)*1000)}

@@ -1,4 +1,4 @@
-"""A15 one-shot encoded frame handoff, shared by API workers."""
+"""Site-scoped one-shot encoded frame handoff, shared by API workers."""
 import json
 import secrets
 import sqlite3
@@ -6,7 +6,35 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from fastapi import HTTPException
+import hashlib
+import hmac
+import os
+
+
+def HTTPException(status, detail):
+    from fastapi import HTTPException as Error
+    return Error(status, detail)
+
+
+def fleet_root():
+    return Path(os.getenv("JUNFA_FLEET_ROOT", "/var/lib/junfa-a15/fleet"))
+
+
+def site_token(secret, owner):
+    return f"fleet.{owner}." + hmac.new(secret.encode(), str(owner).encode(), hashlib.sha256).hexdigest()
+
+
+def running():
+    try:
+        return 0 <= time.time() - (fleet_root() / "ready").stat().st_mtime < 60
+    except OSError:
+        return False
+
+
+def active(m, now):
+    return (relay_ready(m) and m.get("last_heartbeat_at") and
+            -60 <= (now-m["last_heartbeat_at"]).total_seconds() < 900)
+
 
 SITE = "伊顿庄园A15"
 MAX_BYTES = 5 * 1024 * 1024
@@ -18,7 +46,8 @@ def pilot(machine):
 
 def relay_ready(machine):
     try:
-        return pilot(machine) and json.loads(machine.get("stats_json") or "{}").get("relay_only") is True
+        stats = json.loads(machine.get("stats_json") or "{}")
+        return stats.get("relay_only") is True and (pilot(machine) or stats.get("fleet_relay") is True)
     except (ValueError, TypeError, AttributeError):
         return False
 
@@ -26,6 +55,12 @@ def relay_ready(machine):
 class FrameQueue:
     def __init__(self, root):
         self.path = Path(root) / "_a15_frames" / "jobs.db"
+
+    @classmethod
+    def fleet(cls, owner):
+        queue = cls(fleet_root())
+        queue.path = fleet_root() / str(int(owner)) / "jobs.db"
+        return queue
 
     def connect(self):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -35,7 +70,7 @@ class FrameQueue:
                      "expires REAL, claimed INTEGER DEFAULT 0, result BLOB, error TEXT)")
         return conn
 
-    def capture(self, owner, point):
+    def capture(self, owner, point, error_type=HTTPException):
         ticket = secrets.token_hex(16)
         with closing(self.connect()) as conn:
             conn.execute("DELETE FROM jobs WHERE expires<=?", (time.time(),))
@@ -48,11 +83,11 @@ class FrameQueue:
                     if not row:
                         break
                     if row["error"]:
-                        raise HTTPException(502, row["error"])
+                        raise error_type(502, row["error"])
                     if row["result"]:
                         return row["result"]
                     time.sleep(0.15)
-                raise HTTPException(504, "终端未及时返回视频帧")
+                raise error_type(504, "终端未及时返回视频帧")
             finally:
                 conn.execute("DELETE FROM jobs WHERE id=?", (ticket,))
 

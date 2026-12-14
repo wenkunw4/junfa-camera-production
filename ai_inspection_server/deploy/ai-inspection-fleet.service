@@ -1,0 +1,22 @@
+[Unit]
+Description=Junfa central camera fleet
+After=network-online.target ai-inspection-api.service
+Wants=network-online.target
+Conflicts=ai-inspection-a15.service
+
+[Service]
+User=junfa-a15
+WorkingDirectory=/var/lib/junfa-a15
+EnvironmentFile=/opt/ai-inspection/fleet.env
+Environment=PYTHONUTF8=1 TZ=Asia/Shanghai PATH=/usr/local/bin:/usr/bin:/bin PYTHONPATH=/opt/ai-inspection/src:/opt/ai-inspection/src/ai_inspection
+ExecStart=/opt/ai-inspection/a15-venv/bin/python /opt/ai-inspection/src/deploy/fleet.py
+Restart=always
+RestartSec=10
+TimeoutStopSec=90
+LimitNOFILE=16384
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -9,12 +9,14 @@ from pydantic import BaseModel, Field
 from pymysql.err import IntegrityError
 
 from .. import db
+from . import model_library as library
 from .client_releases import router as client_releases_router
 from .management import require_management_admin
 from .point_maintenance import _vault
 
 router = APIRouter(prefix="/api/manage/config", dependencies=[Depends(require_management_admin)])
 router.include_router(client_releases_router)
+router.include_router(library.router)
 PLOT, SUB = "标准地块", "子地块"
 PUSH_GROUP = "推送群"
 SITE_SCOPED = {"models", "releases", "roster"}
@@ -106,8 +108,11 @@ def records(kind: str, request: Request):
                 provider, model, key = (field(fields, label) for label in ("厂商","模型版本","API KEY"))
                 status = field(fields, "状态")
                 row["model_name"] = model
+                row["provider"] = provider
+                row["model_id"] = fields.get(library.LINK,"")
+                address = field(fields,"接口地址")
                 row["model_status"] = ("已停用" if status and status != "有效" else
-                                       "已配置" if provider and model and key else
+                                       "已配置" if provider and model and key and address.startswith("https://") else
                                        "配置不完整" if provider or model or key else "未配置")
                 count = len(push_group_ids(row.pop("push_group_json")))
                 row["push_group_status"] = f"已配置 {count} 个群" if count else "未配置"
@@ -211,6 +216,7 @@ def save(kind: str, body: Edit, request: Request):
     vault = _vault()
     with db.session(request.app.state.cfg.db) as conn:
         site = None
+        presets = library.catalog(conn, True) if kind=="models" and library.LINK in body.changes else {}
         if kind == "models" and body.key:
             current_site = db.one(conn, f"SELECT plot,sub_plot FROM {table} WHERE {condition} AND {ident}=%s",
                                   args+(body.key,))
@@ -235,6 +241,9 @@ def save(kind: str, body: Edit, request: Request):
             sample=db.one(conn,f"SELECT fields_enc FROM {table} WHERE {condition} ORDER BY id LIMIT 1",args)
             if sample:
                 permitted.update(labels(kind,fields_for(kind,sample,vault)))
+        if kind=="models":
+            permitted.add(library.LINK)
+            previous = text(fields.get("接口地址"))
         model_groups = None
         for label,value in body.changes.items():
             if label not in permitted or (row and label in (PLOT,SUB,"规则编码","摄像头厂家")):
@@ -250,6 +259,8 @@ def save(kind: str, body: Edit, request: Request):
                 except ValueError:
                     raise HTTPException(422,f"{label} 需要包含 id 的 JSON 数组") from None
             fields[label]=value
+        if kind=="models":
+            library.bind(fields,body.changes,presets,previous)
         if kind == "releases" and text(fields.get("是否升级")) == "是":
             url = urlsplit(text(fields.get("安装包URL")))
             if not (url.scheme in ("http","https") and url.hostname and text(fields.get("目标版本"))

@@ -504,6 +504,11 @@ class BaseAIProvider(AIProvider):
         WHY: 智谱 / 通义 / 豆包 / 文心 都暴露 /chat/completions 端点
              且都接受 base64 编码的图片 url。协议相同，参数相同。
         """
+        from contextlib import nullcontext
+        with getattr(self, "fleet_limit", nullcontext()):
+            return self._send_vision(image_b64, prompt, timeout)
+
+    def _send_vision(self, image_b64, prompt, timeout):
         try:
             resp = self._client.chat.completions.create(
                 model=self._cfg.model,
