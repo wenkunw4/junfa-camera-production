@@ -278,3 +278,8 @@
 .model-cards button+button{margin-left:6px}
 .model-cards article{animation:none;opacity:1}
 #model-library + #generic-config td button{margin:3px 4px 3px 0}
+#module-host.dark-module{background:#030916}
+#module-host.dark-module iframe{height:calc(100dvh - 76px);min-height:540px}
+.sidebar nav .nav-item[data-module="command-screen"] span{padding:2px 6px;border-radius:4px;background:rgba(56,212,245,.16);color:#78e4ff;font-weight:600;letter-spacing:.4px}
+.sidebar nav .nav-item[data-module="command-screen"].active span{background:#122e32;color:#a8f2ff}
+@media(max-width:760px){#module-host.dark-module iframe{height:calc(100dvh - 140px);min-height:460px}}

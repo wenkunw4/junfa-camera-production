@@ -6,8 +6,10 @@ import re
 
 import requests
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
+from .. import db
+from ..config import ROOT
 from .auth import CurrentUser, load_user, require_admin
 
 router = APIRouter(prefix="/api/manage", tags=["management"])
@@ -17,6 +19,13 @@ log = logging.getLogger("management.audit")
 def require_management_admin(user: CurrentUser = Depends(require_admin)):
     if user.source not in ("local", "camera_feishu"):
         raise HTTPException(403, "请使用管理端账号登录")
+    return user
+
+
+def require_management_viewer(user: CurrentUser = Depends(load_user)):
+    if not ((user.source == "local" and user.is_admin)
+            or (user.source == "camera_feishu" and user.role in ("admin", "overview"))):
+        raise HTTPException(403, "没有态势大屏查看权限")
     return user
 
 
@@ -128,3 +137,61 @@ def camera_rounds(record_id: str, request: Request, user: CurrentUser = Depends(
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", record_id):
         raise HTTPException(422, "点位标识无效")
     return JSONResponse(call_hub(request, f"cameras/{record_id}/rounds"), headers={"Cache-Control": "no-store"})
+
+
+@router.get("/map-geo")
+def map_geo(user: CurrentUser = Depends(require_management_viewer)):
+    path = ROOT / "web" / "data" / "kunming.geojson"
+    if not path.is_file():
+        raise HTTPException(404, "地图底图文件不存在")
+    return FileResponse(path, media_type="application/geo+json",
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+def _read_map_meta(db_cfg) -> dict:
+    coords: dict[str, dict] = {}
+    if db_cfg is None or not getattr(db_cfg, "host", ""):
+        return {"coords": coords}
+    with db.session(db_cfg, autocommit=True) as conn:
+        try:
+            geo_rows = db.query(
+                conn,
+                "SELECT std_site, MAX(NULLIF(TRIM(district), '')) AS district, "
+                "MAX(NULLIF(TRIM(project), '')) AS project, "
+                "AVG(lng) AS lng, AVG(lat) AS lat "
+                "FROM dash_site WHERE lng IS NOT NULL AND lat IS NOT NULL "
+                "AND TRIM(COALESCE(std_site, '')) <> '' GROUP BY std_site",
+            )
+        except Exception:  # noqa: BLE001
+            geo_rows = []
+        for row in geo_rows:
+            plot = (row.get("std_site") or "").strip()
+            if not plot:
+                continue
+            coords[plot] = {
+                "lng": round(float(row["lng"]), 6),
+                "lat": round(float(row["lat"]), 6),
+                "district": (row.get("district") or "").strip(),
+                "project": (row.get("project") or "").strip(),
+            }
+        try:
+            proj_rows = db.query(conn, "SELECT plot, project FROM ai_inspection_plot_project")
+        except Exception:  # noqa: BLE001
+            proj_rows = []
+        for row in proj_rows:
+            plot = (row.get("plot") or "").strip()
+            project = (row.get("project") or "").strip()
+            if plot and project and plot in coords:
+                coords[plot]["project"] = project
+    return {"coords": coords}
+
+
+@router.get("/map-meta")
+def map_meta(request: Request, user: CurrentUser = Depends(require_management_viewer)):
+    db_cfg = getattr(getattr(request.app.state, "cfg", None), "db", None)
+    try:
+        payload = _read_map_meta(db_cfg)
+    except Exception:  # noqa: BLE001
+        log.warning("map_meta_read_failed")
+        payload = {"coords": {}}
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})

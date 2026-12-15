@@ -239,12 +239,27 @@ if (typeof document !== 'undefined') (() => {
     $('sync-time').textContent=data.sync?`飞书最近同步成功 ${time(data.sync.last_ok)}${data.sync.errors?' · 连续同步失败 '+data.sync.errors+' 次':''}`:'暂无同步记录';
     if(data.sync?.errors) message('飞书同步近期失败，当前展示上次成功同步的数据，请检查中台同步任务。');
   }
+  function setSelectValue(id, val) {
+    const sel = $(id);
+    if (!val) { sel.value = ''; return; }
+    if (sel.options && !Array.from(sel.options).some(o => o.value === val)) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = val;
+      sel.appendChild(opt);
+    }
+    sel.value = val;
+  }
   function showModule(button) {
-    if ($('system-menu').hidden) return;
+    if ($('system-menu').hidden && button.dataset.publicModule !== '1') return;
     const host = $('module-host');
     if (host.dataset.current === button.dataset.module) return;
     const frame = document.createElement('iframe');
-    frame.title = button.childNodes[1].textContent;
+    frame.title = button.childNodes?.[1]?.textContent?.trim() || button.textContent?.trim() || button.dataset.module;
+    if (button.dataset.module === 'command-screen') {
+      frame.allowFullscreen = true;
+      frame.setAttribute('allow', 'fullscreen');
+    }
     if (button.dataset.hubSection) {
       frame.src = './hub-maintenance.html?section=' + encodeURIComponent(button.dataset.hubSection);
     } else {
@@ -255,11 +270,13 @@ if (typeof document !== 'undefined') (() => {
     });
     host.replaceChildren(frame);
     host.dataset.current = button.dataset.module;
+    host.classList.toggle('dark-module', button.dataset.module === 'command-screen');
     host.hidden = false;
     $('report-workspace').hidden = true;
     document.querySelector('.top-meta .pill').hidden = true;
-    const group = button.closest('details')?.querySelector('summary');
-    $('breadcrumb').textContent = group.childNodes[1].textContent.trim() + ' / ' + frame.title;
+    const group = button.closest?.('details')?.querySelector('summary');
+    const groupLabel = group?.childNodes?.[1]?.textContent?.trim();
+    $('breadcrumb').textContent = groupLabel ? (groupLabel + ' / ' + frame.title) : frame.title;
     document.querySelectorAll('.sidebar .active').forEach(item => item.classList.remove('active'));
     button.classList.add('active');
   }
@@ -271,10 +288,33 @@ if (typeof document !== 'undefined') (() => {
     }
     host.replaceChildren();
     delete host.dataset.current;
+    host.classList.toggle('dark-module', false);
     host.hidden = true;
     $('report-workspace').hidden = false;
     document.querySelector('.top-meta .pill').hidden = false;
     document.querySelectorAll('[data-module].active').forEach(item => item.classList.remove('active'));
+  }
+  async function navigateFromCommandScreen({ plot = '', status = '', cameraId = '' } = {}) {
+    closeModule();
+    $('project').value = '';
+    $('sub-plot').value = '';
+    $('brand').value = '';
+    $('scene').value = '';
+    setSelectValue('plot', plot);
+    $('search').value = cameraId || '';
+    view = 'cameras';
+    page = 1;
+    $('status-filter').value = cameraId ? '' : (status || '');
+    $('page-title').textContent = titles[view];
+    $('breadcrumb').textContent = titles[view];
+    document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+    $('misjudge-panel').hidden = true;
+    $('inventory-panel').hidden = false;
+    $('overview-panels').hidden = true;
+    $('sites-panel').hidden = true;
+    $('page-subtitle').textContent = '集中查询飞书同步的设备资料与客户端上报状态。';
+    await load();
+    if (cameraId && data?.rows?.some(r => r.id === cameraId)) showDetail(cameraId);
   }
   function switchView(next) {
     if (overviewOnly && !['overview','cameras','sites','quality'].includes(next)) return;
@@ -478,7 +518,21 @@ if (typeof document !== 'undefined') (() => {
     $('auth').hidden=true;
     $('startup').hidden=true;
     $('shell').hidden=false;
-    switchView('overview');
+    const initParams = new URLSearchParams(location.search);
+    const initView = initParams.get('view');
+    if (initView === 'cameras' && (initParams.get('plot') || initParams.get('status') || initParams.get('camera'))) {
+      navigateFromCommandScreen({
+        plot: initParams.get('plot') || '',
+        status: initParams.get('status') || '',
+        cameraId: initParams.get('camera') || '',
+      });
+    } else if (initView === 'command-screen') {
+      const btn = document.querySelector('[data-module="command-screen"]');
+      if (btn && btn.dataset?.module) showModule(btn);
+      else switchView('overview');
+    } else {
+      switchView('overview');
+    }
   }
   async function start() {
     $('startup-status').textContent='正在验证登录状态…';
@@ -504,6 +558,19 @@ if (typeof document !== 'undefined') (() => {
     if(b.dataset.site!==undefined) { const s=data.sites[Number(b.dataset.site)]; $('plot').value=s.plot; $('sub-plot').value=''; switchView('cameras'); }
     if(b.dataset.detail) showDetail(b.dataset.detail);
   });
+  if (typeof window !== 'undefined' && window.addEventListener) {
+    window.addEventListener('message', event => {
+      if (location.origin && event.origin !== location.origin) return;
+      const msg = event.data;
+      if (msg && msg.type === 'command-screen:navigate' && msg.view === 'cameras') {
+        navigateFromCommandScreen({
+          plot: typeof msg.plot === 'string' ? msg.plot : '',
+          status: typeof msg.status === 'string' ? msg.status : '',
+          cameraId: typeof msg.cameraId === 'string' ? msg.cameraId : '',
+        });
+      }
+    });
+  }
   for(const id of ['project','plot','sub-plot','brand','scene','status-filter']) $(id).onchange=()=>{ if(id==='project') $('plot').value=''; if(id==='plot' || id==='project') $('sub-plot').value=''; page=1; load(); };
   $('search').maxLength=200; $('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=1;load();},300);};
   $('misjudge-panel').addEventListener('click', event => {

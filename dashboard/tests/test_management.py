@@ -58,6 +58,8 @@ def test_static_entry_keeps_existing_dashboard():
     assert '正在验证登录状态…' in page.text
     assert page.headers['cache-control'] == 'no-store'
     assert client.get('/manage/admin.js').status_code == 200
+    assert client.get('/manage/command-screen.html').status_code == 200
+    assert client.get('/manage/command-screen-3d.js').status_code == 200
     root = client.get('/')
     assert root.status_code == 200 and 'id="health-donut"' not in root.text
 
@@ -97,3 +99,58 @@ def test_functional_department_can_read_details_but_cannot_manage(management):
     assert client.post("/api/manage/cameras/P1/credentials", headers={"X-Admin-Intent": "reveal"}).status_code == 403
     assert client.get("/api/manage/department-plots/roles").status_code == 403
     assert client.post("/api/manage/department-plots/roles", json={"department_id": "od-test", "grant": True}).status_code == 403
+
+
+def test_map_geo_and_meta_permissions_and_aggregation(management, monkeypatch):
+    from contextlib import contextmanager
+
+    app, client, _, _ = management
+    geo = client.get("/api/manage/map-geo")
+    assert geo.status_code == 200
+    payload = geo.json()
+    assert payload["type"] == "FeatureCollection"
+    names = {f["properties"]["name"] for f in payload["features"]}
+    assert "五华区" in names and "官渡区" in names
+
+    # No DB configured -> graceful empty coords
+    empty_meta = client.get("/api/manage/map-meta")
+    assert empty_meta.status_code == 200
+    assert empty_meta.headers["cache-control"] == "no-store"
+    assert empty_meta.json() == {"coords": {}}
+
+    # DB configured -> aggregates dash_site coords and prefers ai_inspection_plot_project
+    app.state.cfg.db = SimpleNamespace(host="127.0.0.1")
+
+    @contextmanager
+    def fake_session(_cfg, autocommit=True):
+        yield object()
+
+    def fake_query(_conn, sql, params=None):
+        if "FROM dash_site" in sql:
+            return [
+                {"std_site": "俊发城", "district": "盘龙区", "project": "旧项目", "lng": 102.7523456, "lat": 25.1289123},
+                {"std_site": "滨江俊园", "district": "盘龙区", "project": "滨江片区", "lng": 102.731, "lat": 25.069},
+            ]
+        if "FROM ai_inspection_plot_project" in sql:
+            return [{"plot": "俊发城", "project": "俊发城大盘"}]
+        return []
+
+    monkeypatch.setattr(m.db, "session", fake_session)
+    monkeypatch.setattr(m.db, "query", fake_query)
+
+    meta = client.get("/api/manage/map-meta")
+    assert meta.status_code == 200
+    coords = meta.json()["coords"]
+    assert coords["俊发城"] == {"lng": 102.752346, "lat": 25.128912, "district": "盘龙区", "project": "俊发城大盘"}
+    assert coords["滨江俊园"] == {"lng": 102.731, "lat": 25.069, "district": "盘龙区", "project": "滨江片区"}
+
+    # Overview role (camera_feishu) is allowed
+    app.dependency_overrides[load_user] = lambda: CurrentUser(
+        2, "reader", "overview", False, [], source="camera_feishu")
+    assert client.get("/api/manage/map-geo").status_code == 200
+    assert client.get("/api/manage/map-meta").status_code == 200
+
+    # Unprivileged viewer role is rejected
+    app.dependency_overrides[load_user] = lambda: CurrentUser(3, "viewer", "viewer", False, [])
+    assert client.get("/api/manage/map-geo").status_code == 403
+    assert client.get("/api/manage/map-meta").status_code == 403
