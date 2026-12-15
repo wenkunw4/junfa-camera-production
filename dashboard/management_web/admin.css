@@ -278,8 +278,98 @@
 .model-cards button+button{margin-left:6px}
 .model-cards article{animation:none;opacity:1}
 #model-library + #generic-config td button{margin:3px 4px 3px 0}
-#module-host.dark-module{background:#030916}
+#module-host.dark-module{background:var(--bg)}
 #module-host.dark-module iframe{height:calc(100dvh - 76px);min-height:540px}
-.sidebar nav .nav-item[data-module="command-screen"] span{padding:2px 6px;border-radius:4px;background:rgba(56,212,245,.16);color:#78e4ff;font-weight:600;letter-spacing:.4px}
-.sidebar nav .nav-item[data-module="command-screen"].active span{background:#122e32;color:#a8f2ff}
 @media(max-width:760px){#module-host.dark-module iframe{height:calc(100dvh - 140px);min-height:460px}}
+
+.ov3d-panel{margin-bottom:24px;display:flex;flex-direction:column}
+.ov3d-panel:fullscreen{margin:0;border-radius:0;border:0;height:100vh;width:100vw;background:#fff}
+.ov3d-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 16px;padding:16px 22px;border-bottom:1px solid var(--line);background:#fbfdfc}
+.ov3d-title-group{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.ov3d-title-group h2{font-size:16px;font-weight:650;color:var(--ink);margin:0;display:flex;align-items:center;gap:8px}
+.ov3d-title-group h2::before{content:"";width:4px;height:15px;border-radius:2px;background:var(--green)}
+.ov3d-scope-badge{font-size:11px;color:#466960;background:#edf6f2;border:1px solid #d5e8df;border-radius:999px;padding:3px 10px;font-variant-numeric:tabular-nums}
+.ov3d-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.ov3d-chips,.ov3d-btns{display:inline-flex;align-items:center;gap:3px;padding:3px;border-radius:8px;background:#eef4f1;border:1px solid var(--line)}
+.ov3d-chips button,.ov3d-btns button{border:0;background:transparent;color:#526b66;font-size:12px;padding:5px 10px;border-radius:6px;white-space:nowrap;transition:background .15s,color .15s}
+.ov3d-chips button:hover,.ov3d-btns button:hover{background:#e1ede7;color:var(--ink)}
+.ov3d-chips button.active,.ov3d-btns button.active{background:var(--nav);color:#eff8f4;font-weight:500}
+.ov3d-btns button.ov3d-btn-primary{background:var(--green);color:#fff;font-weight:500}
+.ov3d-btns button.ov3d-btn-primary:hover{background:#0d715d;color:#fff}
+.ov3d-body{display:grid;grid-template-columns:minmax(0,1fr) 326px;height:548px;min-height:460px}
+.ov3d-panel:fullscreen .ov3d-body{flex:1;height:auto;min-height:0}
+.ov3d-stage-wrap{position:relative;overflow:hidden;background:#eaf3ef;min-width:0;min-height:0}
+#ov3d-canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}
+#ov3d-canvas.grabbing{cursor:grabbing}
+.ov3d-loading{position:absolute;inset:0;display:grid;place-items:center;background:rgba(243,248,246,.82);color:#466660;font-size:13px;z-index:3}
+.ov3d-tooltip{position:absolute;z-index:6;pointer-events:none;min-width:214px;padding:11px 13px;border-radius:10px;background:rgba(255,255,255,.96);border:1px solid #cde0d8;box-shadow:0 12px 32px rgba(18,46,50,.15);backdrop-filter:blur(8px);color:var(--ink)}
+.ov3d-tip-title{font-size:13px;font-weight:650;color:var(--ink)}
+.ov3d-tip-sub{font-size:11px;color:var(--muted);margin-top:2px}
+.ov3d-tip-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.ov3d-tip-grid div{text-align:center}
+.ov3d-tip-grid span{display:block;font-size:10px;color:var(--muted)}
+.ov3d-tip-grid b{font-size:13px;font-variant-numeric:tabular-nums}
+.ov3d-tip-foot{font-size:10px;color:#52766d;margin-top:7px}
+.ov3d-stage-hud{position:absolute;left:50%;transform:translateX(-50%);bottom:12px;z-index:4;display:flex;align-items:center;flex-wrap:wrap;justify-content:center;gap:10px;padding:7px 14px;border-radius:999px;background:rgba(255,255,255,.9);border:1px solid #d7e6e0;box-shadow:0 4px 16px rgba(18,46,50,.08);backdrop-filter:blur(8px);font-size:11px;color:#4f6863;width:max-content;max-width:calc(100% - 24px)}
+.ov3d-legend{display:flex;align-items:center;gap:10px}
+.ov3d-legend span{display:inline-flex;align-items:center;gap:5px}
+.ov3d-legend i{width:8px;height:8px;border-radius:2px;display:inline-block}
+.ov3d-zoom{display:inline-flex;gap:4px;padding-left:8px;border-left:1px solid #dbe6e2}
+.ov3d-zoom button{width:22px;height:22px;border-radius:50%;border:1px solid #cddcd6;background:#fff;color:var(--ink);font-size:13px;line-height:1;display:grid;place-items:center;padding:0}
+.ov3d-zoom button:hover{border-color:var(--green);background:#eef7f3;color:var(--green)}
+.ov3d-hint{padding-left:8px;border-left:1px solid #dbe6e2;color:var(--muted);font-size:11px}
+.ov3d-rail{border-left:1px solid var(--line);background:#fbfdfc;display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.ov3d-rail-view{display:flex;flex-direction:column;height:100%;min-height:0;padding:14px 15px;gap:10px}
+.ov3d-rail-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-shrink:0}
+.ov3d-rail-head h3{margin:0;font-size:14px;font-weight:650;color:var(--ink)}
+.ov3d-rail-head p{margin:3px 0 0}
+.ov3d-back-btn{padding:5px 10px;font-size:11px;flex-shrink:0}
+.ov3d-rail-tools{display:grid;grid-template-columns:1fr auto;gap:6px;flex-shrink:0}
+.ov3d-rail-tools input{border:1px solid #dce6e2;border-radius:6px;padding:7px 9px;font-size:12px;background:#fff;color:var(--ink);min-width:0}
+.ov3d-rail-tools input:focus{outline:none;border-color:var(--green)}
+.ov3d-rail-tools select{padding:7px 22px 7px 8px;font-size:12px}
+.ov3d-scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:7px;padding-right:2px}
+.ov3d-plot-row{border:1px solid #e4ece8;background:#fff;border-radius:8px;padding:9px 10px;text-align:left;width:100%;transition:border-color .15s,background .15s}
+.ov3d-plot-row:hover{border-color:#93c9b0;background:#f7fbf9}
+.ov3d-plot-row.active{border-color:var(--green);background:#ebf6f1;box-shadow:inset 3px 0 0 var(--green)}
+.ov3d-plot-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.ov3d-plot-name{font-size:12px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov3d-plot-nums{font-size:11px;color:#526b66;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ov3d-plot-sub{display:flex;justify-content:space-between;gap:6px;margin-top:4px;font-size:11px;color:var(--muted)}
+.ov3d-mini-bar,.ov3d-stack-bar{height:5px;border-radius:999px;background:#e8f0ec;overflow:hidden;display:flex;margin-top:6px}
+.ov3d-stack-bar{height:7px}
+.ov3d-mini-bar span,.ov3d-stack-bar span{height:100%;display:block}
+.ov3d-t-healthy{color:var(--green)}
+.ov3d-t-offline{color:var(--red)}
+.ov3d-t-incomplete{color:var(--amber)}
+.ov3d-t-unlaunched{color:var(--blue)}
+.ov3d-dstats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;flex-shrink:0}
+.ov3d-dstat{background:#fff;border:1px solid var(--line);border-radius:8px;padding:8px 4px;text-align:center}
+.ov3d-dstat b{display:block;font-size:16px;font-weight:650;font-variant-numeric:tabular-nums}
+.ov3d-dstat span{font-size:10px;color:var(--muted)}
+.ov3d-rate-box{background:#fff;border:1px solid var(--line);border-radius:8px;padding:9px 10px;flex-shrink:0}
+.ov3d-rate-box>div:first-child{display:flex;justify-content:space-between;font-size:11px;color:#526b66}
+.ov3d-rate-box strong{color:var(--green);font-variant-numeric:tabular-nums}
+.ov3d-machines-box{flex-shrink:0}
+.ov3d-machines{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px;max-height:66px;overflow-y:auto}
+.ov3d-term-pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:3px 8px;border-radius:999px;border:1px solid var(--line);background:#fff;color:#47615c}
+.ov3d-term-pill i{width:6px;height:6px;border-radius:50%;display:inline-block}
+.ov3d-term-pill.on i{background:var(--green)}
+.ov3d-term-pill.off{border-color:#efd2cc;background:#fdf4f2;color:#a5483c}
+.ov3d-term-pill.off i{background:var(--red)}
+.ov3d-cam-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:600;color:var(--ink);flex-shrink:0}
+.ov3d-cam-head select{padding:4px 20px 4px 8px;font-size:11px}
+.ov3d-cam-item{background:#fff;border:1px solid #e5ece9;border-radius:8px;padding:8px 10px}
+.ov3d-cam-top{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.ov3d-cam-name{font-size:12px;font-weight:500;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov3d-cam-meta{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:5px;font-size:11px;color:var(--muted)}
+.ov3d-mini-btn{border:1px solid #cfe0d8;background:#f4faf7;color:#1f6454;border-radius:5px;padding:2px 8px;font-size:11px;white-space:nowrap}
+.ov3d-mini-btn:hover{background:#e0f1e9;border-color:var(--green)}
+.ov3d-ledger-btn{width:100%;flex-shrink:0;padding:9px 12px}
+.ov3d-empty{font-size:12px;color:var(--muted);text-align:center;margin:14px 0}
+@media(max-width:1180px){
+  .ov3d-body{grid-template-columns:1fr;height:auto}
+  .ov3d-stage-wrap{height:440px}
+  .ov3d-rail{border-left:0;border-top:1px solid var(--line);max-height:360px}
+  .ov3d-hint{display:none}
+}

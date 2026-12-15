@@ -15,11 +15,101 @@
   const HEX_ANGLES = Array.from({ length: 6 }, (_, i) => (i * Math.PI) / 3 + Math.PI / 6);
   const HEX_UNIT = HEX_ANGLES.map(a => [Math.cos(a), Math.sin(a)]);
 
-  const PALETTE = {
-    healthy:    { base: [22, 224, 180],  hex: '#16e0b4', glow: 'rgba(22, 224, 180, 0.55)',  label: '在线' },
-    offline:    { base: [255, 86, 107],  hex: '#ff566b', glow: 'rgba(255, 86, 107, 0.62)',  label: '离线' },
-    incomplete: { base: [247, 183, 66],  hex: '#f7b742', glow: 'rgba(247, 183, 66, 0.52)',  label: '信息缺失' },
-    unlaunched: { base: [104, 146, 188], hex: '#6892bc', glow: 'rgba(104, 146, 188, 0.42)', label: '未上线' },
+  const PALETTES = {
+    light: {
+      healthy:    { base: [19, 148, 122],  hex: '#138770', glow: 'rgba(19, 135, 112, 0.45)',  label: '在线' },
+      offline:    { base: [212, 92, 77],   hex: '#cf6658', glow: 'rgba(207, 102, 88, 0.50)',  label: '离线' },
+      incomplete: { base: [204, 146, 46],  hex: '#bb8b37', glow: 'rgba(187, 139, 55, 0.45)',  label: '信息缺失' },
+      unlaunched: { base: [104, 138, 173], hex: '#6086ad', glow: 'rgba(96, 134, 173, 0.40)',  label: '未上线' },
+    },
+    dark: {
+      healthy:    { base: [22, 224, 180],  hex: '#16e0b4', glow: 'rgba(22, 224, 180, 0.55)',  label: '在线' },
+      offline:    { base: [255, 86, 107],  hex: '#ff566b', glow: 'rgba(255, 86, 107, 0.62)',  label: '离线' },
+      incomplete: { base: [247, 183, 66],  hex: '#f7b742', glow: 'rgba(247, 183, 66, 0.52)',  label: '信息缺失' },
+      unlaunched: { base: [104, 146, 188], hex: '#6892bc', glow: 'rgba(104, 146, 188, 0.42)', label: '未上线' },
+    },
+  };
+  const PALETTE = PALETTES.light;
+
+  const THEMES = {
+    light: {
+      name: 'light',
+      palette: PALETTES.light,
+      bgStops: ['#f7fbf9', '#eaf3ef', '#dceae4'],
+      gridStroke: 'rgba(18, 46, 50, 0.065)',
+      radarStroke: 'rgba(19, 135, 112, 0.13)',
+      radarMidStroke: 'rgba(19, 135, 112, 0.22)',
+      sweepStops: ['rgba(19, 135, 112, 0.10)', 'rgba(19, 135, 112, 0)'],
+      shadowFill: 'rgba(18, 46, 50, 0.19)',
+      shadowSoftFill: 'rgba(18, 46, 50, 0.08)',
+      wallRgb: (shade) => [
+        Math.round(16 + shade * 36),
+        Math.round(48 + shade * 74),
+        Math.round(52 + shade * 64),
+      ],
+      wallStroke: (shade) => `rgba(217, 242, 232, ${(0.18 + shade * 0.22).toFixed(2)})`,
+      wallRim: (shade) => `rgba(18, 46, 50, ${(0.28 + shade * 0.20).toFixed(2)})`,
+      distFill: ['rgba(255, 255, 255, 0.97)', 'rgba(226, 240, 234, 0.96)'],
+      distActiveFill: ['rgba(213, 242, 230, 0.99)', 'rgba(176, 227, 207, 0.98)'],
+      distGlowStroke: 'rgba(19, 135, 112, 0.16)',
+      distActiveGlowStroke: 'rgba(19, 135, 112, 0.34)',
+      distBorderStroke: 'rgba(26, 118, 99, 0.62)',
+      distActiveBorderStroke: '#0d7560',
+      distLabelFill: 'rgba(28, 66, 68, 0.78)',
+      distLabelHalo: 'rgba(255, 255, 255, 0.94)',
+      tetherStroke: 'rgba(19, 135, 112, 0.55)',
+      capStroke: 'rgba(255, 255, 255, 0.80)',
+      crownFill: '#ffffff',
+      crownStroke: '#122e32',
+      pillBg: 'rgba(255, 255, 255, 0.93)',
+      pillActiveBg: 'rgba(18, 46, 50, 0.95)',
+      pillText: '#172f36',
+      pillActiveText: '#f4fbf8',
+      pillShadow: 'rgba(18, 46, 50, 0.14)',
+      particleRgb: '19, 135, 112',
+      particleMaxAlpha: 0.22,
+      pillarBaseAlpha: 0.93,
+      pillarLightBias: 0.70,
+    },
+    dark: {
+      name: 'dark',
+      palette: PALETTES.dark,
+      bgStops: ['#0c2344', '#071429', '#020712'],
+      gridStroke: 'rgba(42, 165, 224, 0.09)',
+      radarStroke: 'rgba(56, 212, 245, 0.09)',
+      radarMidStroke: 'rgba(56, 212, 245, 0.16)',
+      sweepStops: ['rgba(34, 211, 238, 0.12)', 'rgba(34, 211, 238, 0)'],
+      shadowFill: 'rgba(0, 4, 14, 0.62)',
+      shadowSoftFill: null,
+      wallRgb: (shade) => [
+        Math.round(12 + shade * 26),
+        Math.round(38 + shade * 74),
+        Math.round(78 + shade * 104),
+      ],
+      wallStroke: (shade) => `rgba(82, 208, 248, ${(0.12 + shade * 0.16).toFixed(2)})`,
+      wallRim: (shade) => `rgba(56, 212, 245, ${(0.16 + shade * 0.24).toFixed(2)})`,
+      distFill: ['rgba(18, 56, 102, 0.88)', 'rgba(9, 28, 56, 0.94)'],
+      distActiveFill: ['rgba(30, 96, 152, 0.90)', 'rgba(14, 48, 86, 0.92)'],
+      distGlowStroke: 'rgba(64, 196, 238, 0.25)',
+      distActiveGlowStroke: 'rgba(90, 232, 255, 0.45)',
+      distBorderStroke: 'rgba(116, 218, 248, 0.78)',
+      distActiveBorderStroke: '#8ef5ff',
+      distLabelFill: 'rgba(246, 224, 174, 0.72)',
+      distLabelHalo: 'rgba(4, 13, 28, 0.85)',
+      tetherStroke: 'rgba(126, 232, 255, 0.6)',
+      capStroke: 'rgba(255, 255, 255, 0.65)',
+      crownFill: '#ffffff',
+      crownStroke: null,
+      pillBg: 'rgba(5, 16, 34, 0.76)',
+      pillActiveBg: 'rgba(6, 22, 46, 0.94)',
+      pillText: '#cfe5f8',
+      pillActiveText: '#f0f8ff',
+      pillShadow: null,
+      particleRgb: '116, 224, 255',
+      particleMaxAlpha: 0.36,
+      pillarBaseAlpha: 0.86,
+      pillarLightBias: 0.62,
+    },
   };
 
   function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
@@ -257,14 +347,14 @@
     return { project, unprojectGround, cosY, sinY, cosP, sinP, camDirX, camDirY, cx, cy, fov };
   }
 
-  function pillarMetrics(site) {
+  function pillarMetrics(site, palette = PALETTE) {
     const total = Math.max(0, Number(site.total) || 0);
     const healthy = Math.max(0, Number(site.healthy) || 0);
     const offline = Math.max(0, Number(site.offline) || 0);
     const incomplete = Math.max(0, Number(site.incomplete) || 0);
     const unlaunched = Math.max(0, Number(site.unlaunched) || 0);
-    const height = total > 0 ? clamp(10 + Math.sqrt(total) * 3.45, 11, 68) : 8;
-    const radius = clamp(2.1 + Math.sqrt(total) * 0.14, 2.2, 4.4);
+    const height = total > 0 ? clamp(12 + Math.sqrt(total) * 3.85, 13, 74) : 9;
+    const radius = clamp(2.4 + Math.sqrt(total) * 0.16, 2.5, 4.8);
     const hasOfflineTerminal = Array.isArray(site.machines) &&
       site.machines.some(m => m.heartbeat && !m.online);
 
@@ -280,11 +370,11 @@
     for (const [kind, count] of order) {
       if (!count) continue;
       const h = (count / sum) * height;
-      segments.push({ kind, count, z0, z1: z0 + h, color: PALETTE[kind] });
+      segments.push({ kind, count, z0, z1: z0 + h, color: palette[kind] || PALETTE[kind] });
       z0 += h;
     }
     if (!segments.length) {
-      segments.push({ kind: 'unlaunched', count: 0, z0: 0, z1: height, color: PALETTE.unlaunched });
+      segments.push({ kind: 'unlaunched', count: 0, z0: 0, z1: height, color: palette.unlaunched || PALETTE.unlaunched });
     }
 
     let primary = 'healthy';
@@ -306,24 +396,27 @@
       this.canvas = canvas;
       this.ctx = canvas.getContext('2d');
       this.cb = callbacks;
+      this.theme = THEMES[callbacks.theme] || THEMES.light;
+      this.zoomBoost = Number(callbacks.zoomBoost) || 1;
       this.world = null;
       this.plots = [];
       this.selectedPlot = null;
       this.hoveredPlot = null;
       this.hoveredDistrict = null;
       this.autoOrbit = false;
+      this.paused = false;
       this.cam = createCamera();
       this.homeCam = createCamera();
       this.flyTarget = null;
       this.velYaw = 0;
       this.velPitch = 0;
       this.hitBoxes = [];
-      this.particles = Array.from({ length: 48 }, (_, i) => ({
+      this.particles = Array.from({ length: 42 }, (_, i) => ({
         x: ((Math.sin(i * 78.233) * 43758.5453) % 1 + 1) % 1 * 420 - 210,
         y: ((Math.sin(i * 39.425) * 21345.1234) % 1 + 1) % 1 * 420 - 210,
         z: 10 + ((i * 19) % 75),
-        speed: 0.25 + (i % 5) * 0.12,
-        size: 0.8 + (i % 3) * 0.55,
+        speed: 0.22 + (i % 5) * 0.1,
+        size: 0.85 + (i % 3) * 0.55,
       }));
       this._raf = null;
       this._destroyed = false;
@@ -333,12 +426,30 @@
       this._moved = false;
       this._lastPinchDist = 0;
       this._dpr = Math.min(window.devicePixelRatio || 1, 2);
-      this._w = 1280;
-      this._h = 720;
+      this._w = 960;
+      this._h = 560;
       this._bindEvents();
       this.resize();
       this._loop = this._loop.bind(this);
       this._raf = requestAnimationFrame(this._loop);
+    }
+
+    setTheme(name) {
+      this.theme = THEMES[name] || THEMES.light;
+      this._recomputePlotPositions();
+    }
+
+    setPaused(paused) {
+      this.paused = !!paused;
+      if (this.paused) {
+        if (this._raf) {
+          cancelAnimationFrame(this._raf);
+          this._raf = null;
+        }
+      } else if (!this._destroyed && !this._raf) {
+        this.resize();
+        this._raf = requestAnimationFrame(this._loop);
+      }
     }
 
     setGeography(geo) {
@@ -367,7 +478,7 @@
           project: meta.project || '',
           wx,
           wy,
-          metrics: pillarMetrics(s),
+          metrics: pillarMetrics(s, this.theme.palette),
         });
       }
       this.plots = declusterPlots(placed, 6.8);
@@ -396,10 +507,10 @@
       const cx = sx / this.plots.length;
       const cy = sy / this.plots.length;
       const span = Math.max(55, maxX - minX, maxY - minY);
-      const fitZoom = clamp(178 / span, 0.86, 1.85);
+      const fitZoom = clamp((178 / span) * this.zoomBoost, 0.86, 2.45);
       this.homeCam = createCamera({
         yaw: -0.24,
-        pitch: 0.72,
+        pitch: 0.70,
         zoom: fitZoom,
         targetX: cx * 0.65,
         targetY: cy * 0.65,
@@ -479,6 +590,7 @@
       this._destroyed = true;
       if (this._raf) cancelAnimationFrame(this._raf);
       window.removeEventListener('resize', this._onResize);
+      if (this._ro) this._ro.disconnect();
     }
 
     _hitTestPlot(sx, sy) {
@@ -495,6 +607,10 @@
     _bindEvents() {
       this._onResize = () => this.resize();
       window.addEventListener('resize', this._onResize);
+      if (typeof ResizeObserver !== 'undefined' && this.canvas.parentElement) {
+        this._ro = new ResizeObserver(() => this.resize());
+        this._ro.observe(this.canvas.parentElement);
+      }
 
       const el = this.canvas;
       el.addEventListener('contextmenu', e => e.preventDefault());
@@ -644,7 +760,10 @@
     }
 
     _loop(now) {
-      if (this._destroyed) return;
+      if (this._destroyed || this.paused) {
+        this._raf = null;
+        return;
+      }
       this._stepPhysics();
       this._render(now * 0.001);
       this._raf = requestAnimationFrame(this._loop);
@@ -653,20 +772,21 @@
     _render(timeSec) {
       const ctx = this.ctx;
       const W = this._w, H = this._h;
+      const th = this.theme;
       ctx.save();
       ctx.scale(this._dpr, this._dpr);
 
-      // 1. Deep space-navy command backdrop
+      // 1. Atmospheric backdrop matching active theme
       const bg = ctx.createRadialGradient(W * 0.5, H * 0.44, 30, W * 0.5, H * 0.5, Math.max(W, H) * 0.78);
-      bg.addColorStop(0, '#0c2344');
-      bg.addColorStop(0.45, '#071429');
-      bg.addColorStop(1, '#020712');
+      bg.addColorStop(0, th.bgStops[0]);
+      bg.addColorStop(0.48, th.bgStops[1]);
+      bg.addColorStop(1, th.bgStops[2]);
       ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
 
       const proj = makeProjector(this.cam, W, H);
 
-      // 2. 3D Perspective tactical grid & radar rings underneath terrain
+      // 2. 3D Perspective drafting/tactical grid & radar rings underneath terrain
       this._drawBaseGrid(ctx, proj, timeSec);
 
       // 3. True 3D Extruded Kunming Terrain Slab
@@ -684,10 +804,11 @@
     }
 
     _drawBaseGrid(ctx, proj, timeSec) {
+      const th = this.theme;
       const z = -SLAB_DEPTH - 2;
       ctx.save();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = 'rgba(42, 165, 224, 0.09)';
+      ctx.strokeStyle = th.gridStroke;
       const extent = 260, step = 32;
       ctx.beginPath();
       for (let v = -extent; v <= extent; v += step) {
@@ -700,7 +821,7 @@
       }
       ctx.stroke();
 
-      // Concentric glowing radar circles centered on home focus
+      // Concentric radar circles centered on home focus
       const fx = this.homeCam.targetX, fy = this.homeCam.targetY;
       for (const rad of [65, 130, 200]) {
         ctx.beginPath();
@@ -710,14 +831,14 @@
           if (i === 0) ctx.moveTo(pt.x, pt.y);
           else ctx.lineTo(pt.x, pt.y);
         }
-        ctx.strokeStyle = rad === 130 ? 'rgba(56, 212, 245, 0.16)' : 'rgba(56, 212, 245, 0.09)';
+        ctx.strokeStyle = rad === 130 ? th.radarMidStroke : th.radarStroke;
         ctx.setLineDash(rad === 200 ? [5, 8] : []);
         ctx.stroke();
       }
       ctx.setLineDash([]);
 
       // Subtle animated radar sweep wedge
-      const sweepAng = timeSec * 0.32;
+      const sweepAng = timeSec * 0.30;
       const centerPt = proj.project(fx, fy, z + 0.2);
       ctx.beginPath();
       ctx.moveTo(centerPt.x, centerPt.y);
@@ -728,33 +849,40 @@
       }
       ctx.closePath();
       const sw = ctx.createRadialGradient(centerPt.x, centerPt.y, 4, centerPt.x, centerPt.y, 260);
-      sw.addColorStop(0, 'rgba(34, 211, 238, 0.12)');
-      sw.addColorStop(1, 'rgba(34, 211, 238, 0)');
+      sw.addColorStop(0, th.sweepStops[0]);
+      sw.addColorStop(1, th.sweepStops[1]);
       ctx.fillStyle = sw;
       ctx.fill();
       ctx.restore();
     }
 
     _drawExtrudedTerrain(ctx, proj) {
+      const th = this.theme;
       const districts = this.world.districts;
+
       // 3a. Floating drop-shadow under entire Kunming landmass
-      ctx.save();
-      ctx.fillStyle = 'rgba(0, 4, 14, 0.62)';
-      for (const dist of districts) {
-        ctx.beginPath();
-        for (const poly of dist.polygons) {
-          for (const ring of poly) {
-            for (let i = 0; i < ring.length; i++) {
-              const pt = proj.project(ring[i][0], ring[i][1], -SLAB_DEPTH - 1.5);
-              if (i === 0) ctx.moveTo(pt.x, pt.y);
-              else ctx.lineTo(pt.x, pt.y);
+      const shadowLayers = th.shadowSoftFill
+        ? [[th.shadowSoftFill, -SLAB_DEPTH - 5, 4], [th.shadowFill, -SLAB_DEPTH - 1.5, 0]]
+        : [[th.shadowFill, -SLAB_DEPTH - 1.5, 0]];
+      for (const [fill, zOff, xyOff] of shadowLayers) {
+        ctx.save();
+        ctx.fillStyle = fill;
+        for (const dist of districts) {
+          ctx.beginPath();
+          for (const poly of dist.polygons) {
+            for (const ring of poly) {
+              for (let i = 0; i < ring.length; i++) {
+                const pt = proj.project(ring[i][0] + xyOff, ring[i][1] - xyOff, zOff);
+                if (i === 0) ctx.moveTo(pt.x, pt.y);
+                else ctx.lineTo(pt.x, pt.y);
+              }
+              ctx.closePath();
             }
-            ctx.closePath();
           }
+          ctx.fill('evenodd');
         }
-        ctx.fill('evenodd');
+        ctx.restore();
       }
-      ctx.restore();
 
       // 3b. True 3D extruded vertical side walls with directional lighting
       const lightX = -0.58, lightY = 0.81;
@@ -762,7 +890,6 @@
       for (const dist of districts) {
         for (const w of dist.walls) {
           const midTop = proj.project(w.mx, w.my, 0);
-          // Back-face culling in ground plane + depth sorting
           const facing = w.nx * proj.camDirX + w.ny * proj.camDirY;
           if (facing < -0.18) continue;
           const aTop = proj.project(w.ax, w.ay, 0);
@@ -782,20 +909,17 @@
         ctx.lineTo(w.bBot.x, w.bBot.y);
         ctx.lineTo(w.aBot.x, w.aBot.y);
         ctx.closePath();
-        const r = Math.round(12 + w.shade * 26);
-        const g = Math.round(38 + w.shade * 74);
-        const b = Math.round(78 + w.shade * 104);
+        const [r, g, b] = th.wallRgb(w.shade);
         ctx.fillStyle = `rgb(${r},${g},${b})`;
         ctx.fill();
-        ctx.strokeStyle = `rgba(82, 208, 248, ${(0.12 + w.shade * 0.16).toFixed(2)})`;
+        ctx.strokeStyle = th.wallStroke(w.shade);
         ctx.lineWidth = 0.65;
         ctx.stroke();
 
-        // Crisp luminous bottom rim edge on front-facing cliff walls
         ctx.beginPath();
         ctx.moveTo(w.aBot.x, w.aBot.y);
         ctx.lineTo(w.bBot.x, w.bBot.y);
-        ctx.strokeStyle = `rgba(56, 212, 245, ${(0.16 + w.shade * 0.24).toFixed(2)})`;
+        ctx.strokeStyle = th.wallRim(w.shade);
         ctx.lineWidth = 0.9;
         ctx.stroke();
       }
@@ -821,23 +945,18 @@
         }
         const cPt = proj.project(dist.centroid[0], dist.centroid[1], 0);
         const grad = ctx.createRadialGradient(cPt.x, cPt.y, 6, cPt.x, cPt.y, 260 * this.cam.zoom);
-        if (isActive) {
-          grad.addColorStop(0, 'rgba(30, 96, 152, 0.90)');
-          grad.addColorStop(1, 'rgba(14, 48, 86, 0.92)');
-        } else {
-          grad.addColorStop(0, 'rgba(18, 56, 102, 0.88)');
-          grad.addColorStop(1, 'rgba(9, 28, 56, 0.94)');
-        }
+        const stops = isActive ? th.distActiveFill : th.distFill;
+        grad.addColorStop(0, stops[0]);
+        grad.addColorStop(1, stops[1]);
         ctx.fillStyle = grad;
         ctx.fill('evenodd');
 
-        // Luminous outer glow stroke + crisp neon core
-        ctx.strokeStyle = isActive ? 'rgba(90, 232, 255, 0.45)' : 'rgba(64, 196, 238, 0.25)';
-        ctx.lineWidth = isActive ? 4.2 : 2.8;
+        ctx.strokeStyle = isActive ? th.distActiveGlowStroke : th.distGlowStroke;
+        ctx.lineWidth = isActive ? 4.0 : 2.6;
         ctx.stroke();
 
-        ctx.strokeStyle = isActive ? '#8ef5ff' : 'rgba(116, 218, 248, 0.78)';
-        ctx.lineWidth = isActive ? 1.5 : 1.05;
+        ctx.strokeStyle = isActive ? th.distActiveBorderStroke : th.distBorderStroke;
+        ctx.lineWidth = isActive ? 1.65 : 1.1;
         ctx.stroke();
         ctx.restore();
       }
@@ -850,10 +969,10 @@
       for (const dist of districts) {
         const pt = proj.project(dist.centroid[0], dist.centroid[1], 1.2);
         if (pt.x < -40 || pt.x > this._w + 40 || pt.y < -20 || pt.y > this._h + 20) continue;
-        ctx.lineWidth = 3.2;
-        ctx.strokeStyle = 'rgba(4, 13, 28, 0.85)';
+        ctx.lineWidth = 3.4;
+        ctx.strokeStyle = th.distLabelHalo;
         ctx.strokeText(dist.shortName, pt.x, pt.y);
-        ctx.fillStyle = 'rgba(246, 224, 174, 0.72)';
+        ctx.fillStyle = th.distLabelFill;
         ctx.fillText(dist.shortName, pt.x, pt.y);
       }
       ctx.restore();
@@ -862,6 +981,8 @@
     _drawPlotPillars(ctx, proj, timeSec) {
       this.hitBoxes = [];
       if (!this.plots.length) return;
+      const th = this.theme;
+      const pal = th.palette;
 
       // Sort strictly back-to-front by camera-space depth
       const sorted = this.plots.map(p => {
@@ -878,7 +999,7 @@
         const m = p.metrics;
         const isSel = p.plot === this.selectedPlot;
         const isHov = p.plot === this.hoveredPlot;
-        const primaryPal = PALETTE[m.primary] || PALETTE.healthy;
+        const primaryPal = pal[m.primary] || pal.healthy;
         const r = m.radius * (isSel ? 1.22 : isHov ? 1.12 : 1.0);
         const hScale = isSel ? 1.12 : isHov ? 1.06 : 1.0;
 
@@ -889,7 +1010,7 @@
           ctx.beginPath();
           ctx.moveTo(orig.x, orig.y);
           ctx.lineTo(base.x, base.y);
-          ctx.strokeStyle = 'rgba(126, 232, 255, 0.6)';
+          ctx.strokeStyle = th.tetherStroke;
           ctx.lineWidth = 1.2;
           ctx.setLineDash([3, 3]);
           ctx.stroke();
@@ -897,9 +1018,9 @@
         }
 
         // Animated ground radar ring
-        const pulseSpeed = m.primary === 'offline' ? 1.45 : 0.72;
+        const pulseSpeed = m.primary === 'offline' ? 1.35 : 0.68;
         const phase = (timeSec * pulseSpeed + (p._idx * 0.17)) % 1;
-        const ringRad = r * (1.25 + phase * (isSel ? 2.8 : 1.9));
+        const ringRad = r * (1.25 + phase * (isSel ? 2.8 : 1.85));
         ctx.save();
         ctx.beginPath();
         for (let i = 0; i <= 20; i++) {
@@ -908,11 +1029,11 @@
           if (i === 0) ctx.moveTo(rp.x, rp.y);
           else ctx.lineTo(rp.x, rp.y);
         }
-        ctx.strokeStyle = shadeRgb(primaryPal.base, 1.05, (1 - phase) * (isSel ? 0.85 : 0.45));
+        ctx.strokeStyle = shadeRgb(primaryPal.base, 1.0, (1 - phase) * (isSel ? 0.8 : 0.45));
         ctx.lineWidth = isSel ? 1.8 : 1.1;
         ctx.stroke();
 
-        // Solid glowing ground pedestal ring
+        // Solid ground pedestal ring
         ctx.beginPath();
         for (let i = 0; i < 6; i++) {
           const hp = proj.project(p.wx + HEX_UNIT[i][0] * r * 1.35, p.wy + HEX_UNIT[i][1] * r * 1.35, 0.25);
@@ -920,7 +1041,7 @@
           else ctx.lineTo(hp.x, hp.y);
         }
         ctx.closePath();
-        ctx.fillStyle = shadeRgb(primaryPal.base, 0.8, isSel ? 0.38 : 0.2);
+        ctx.fillStyle = shadeRgb(primaryPal.base, 0.9, isSel ? 0.34 : 0.18);
         ctx.fill();
         ctx.restore();
 
@@ -934,7 +1055,6 @@
           const botRing = HEX_UNIT.map(([ux, uy]) => proj.project(p.wx + ux * r, p.wy + uy * r, z0));
           const topRing = HEX_UNIT.map(([ux, uy]) => proj.project(p.wx + ux * r, p.wy + uy * r, z1));
 
-          // Collect and draw front-facing faces of this hex prism segment
           const faces = [];
           for (let i = 0; i < 6; i++) {
             const j = (i + 1) % 6;
@@ -942,10 +1062,9 @@
             const ny = (HEX_UNIT[i][1] + HEX_UNIT[j][1]) * 0.5;
             const nLen = Math.hypot(nx, ny) || 1;
             const unx = nx / nLen, uny = ny / nLen;
-            // Face faces camera if dot(normal, camDir) > -0.05
             const facing = unx * proj.camDirX + uny * proj.camDirY;
             if (facing < -0.05) continue;
-            const light = clamp(0.62 + (unx * lightDir[0] + uny * lightDir[1]) * 0.34 + (isSel ? 0.16 : isHov ? 0.1 : 0), 0.45, 1.25);
+            const light = clamp(th.pillarLightBias + (unx * lightDir[0] + uny * lightDir[1]) * 0.32 + (isSel ? 0.12 : isHov ? 0.08 : 0), 0.48, 1.24);
             const fz = (botRing[i].z + botRing[j].z) * 0.5;
             faces.push({ i, j, light, fz });
           }
@@ -965,14 +1084,13 @@
             ctx.lineTo(b1.x, b1.y);
             ctx.lineTo(a1.x, a1.y);
             ctx.closePath();
-            ctx.fillStyle = shadeRgb(seg.color.base, f.light, isSel || isHov ? 0.96 : 0.86);
+            ctx.fillStyle = shadeRgb(seg.color.base, f.light, isSel || isHov ? 0.98 : th.pillarBaseAlpha);
             ctx.fill();
-            ctx.strokeStyle = shadeRgb(seg.color.base, f.light * 1.25, 0.35);
+            ctx.strokeStyle = shadeRgb(seg.color.base, f.light * 1.18, 0.32);
             ctx.lineWidth = 0.65;
             ctx.stroke();
           }
 
-          // Top cap of the highest segment
           if (seg === m.segments[m.segments.length - 1]) {
             ctx.beginPath();
             topRing.forEach((pt, idx) => {
@@ -980,10 +1098,10 @@
               else ctx.lineTo(pt.x, pt.y);
             });
             ctx.closePath();
-            ctx.fillStyle = shadeRgb(seg.color.base, 1.25, 0.96);
+            ctx.fillStyle = shadeRgb(seg.color.base, 1.22, 0.98);
             ctx.fill();
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
-            ctx.lineWidth = isSel ? 1.4 : 0.8;
+            ctx.strokeStyle = th.capStroke;
+            ctx.lineWidth = isSel ? 1.4 : 0.85;
             ctx.stroke();
           }
         }
@@ -991,34 +1109,39 @@
         // Floating energy beam & diamond crown for selected / alert plots
         const topCenter = proj.project(p.wx, p.wy, topZ);
         if (isSel || isHov || m.primary === 'offline') {
-          const beamTop = proj.project(p.wx, p.wy, topZ + (isSel ? 26 : 13));
+          const beamTop = proj.project(p.wx, p.wy, topZ + (isSel ? 24 : 12));
           const beamGrad = ctx.createLinearGradient(topCenter.x, topCenter.y, beamTop.x, beamTop.y);
-          beamGrad.addColorStop(0, shadeRgb(primaryPal.base, 1.2, isSel ? 0.9 : 0.55));
-          beamGrad.addColorStop(1, shadeRgb(primaryPal.base, 1.2, 0));
+          beamGrad.addColorStop(0, shadeRgb(primaryPal.base, 1.05, isSel ? 0.85 : 0.48));
+          beamGrad.addColorStop(1, shadeRgb(primaryPal.base, 1.05, 0));
           ctx.beginPath();
           ctx.moveTo(topCenter.x, topCenter.y);
           ctx.lineTo(beamTop.x, beamTop.y);
           ctx.strokeStyle = beamGrad;
-          ctx.lineWidth = isSel ? 2.4 : 1.3;
+          ctx.lineWidth = isSel ? 2.2 : 1.25;
           ctx.stroke();
 
           if (isSel || isHov) {
-            const floatZ = topZ + 11 + Math.sin(timeSec * 3.5) * 2.2;
+            const floatZ = topZ + 10 + Math.sin(timeSec * 3.5) * 2.0;
             const dPt = proj.project(p.wx, p.wy, floatZ);
             ctx.save();
             ctx.translate(dPt.x, dPt.y);
             ctx.beginPath();
             ctx.moveTo(0, -6); ctx.lineTo(5, 0); ctx.lineTo(0, 6); ctx.lineTo(-5, 0);
             ctx.closePath();
-            ctx.fillStyle = '#ffffff';
+            ctx.fillStyle = th.crownFill;
             ctx.shadowColor = primaryPal.hex;
-            ctx.shadowBlur = 14;
+            ctx.shadowBlur = 12;
             ctx.fill();
+            if (th.crownStroke) {
+              ctx.shadowBlur = 0;
+              ctx.strokeStyle = th.crownStroke;
+              ctx.lineWidth = 1.2;
+              ctx.stroke();
+            }
             ctx.restore();
           }
         }
 
-        // Generous clickable hit box around the 3D pillar
         const pad = 7;
         this.hitBoxes.push({
           plot: p.plot,
@@ -1031,11 +1154,11 @@
         labelCandidates.push({ p, topCenter, isSel, isHov, primaryPal });
       }
 
-      // 4b. Smart collision-avoided floating labels
       this._drawPlotLabels(ctx, labelCandidates);
     }
 
     _drawPlotLabels(ctx, candidates) {
+      const th = this.theme;
       const ordered = [...candidates].sort((a, b) =>
         Number(b.isSel) - Number(a.isSel) ||
         Number(b.isHov) - Number(a.isHov) ||
@@ -1062,7 +1185,7 @@
         const bx = topCenter.x - bw * 0.5;
         const by = topCenter.y - (isSel || isHov ? 38 : 26) - bh * 0.5;
 
-        if (bx < 8 || bx + bw > this._w - 8 || by < 60 || by + bh > this._h - 16) continue;
+        if (bx < 8 || bx + bw > this._w - 8 || by < 14 || by + bh > this._h - 14) continue;
         const collides = placed.some(b =>
           !(bx + bw + 6 < b[0] || bx - 6 > b[2] || by + bh + 4 < b[1] || by - 4 > b[3])
         );
@@ -1070,15 +1193,15 @@
 
         placed.push([bx, by, bx + bw, by + bh]);
 
-        // Thin luminous stem connecting pillar cap to floating label pill
+        // Thin leader stem connecting pillar cap to floating label pill
         ctx.beginPath();
         ctx.moveTo(topCenter.x, topCenter.y - 3);
         ctx.lineTo(topCenter.x, by + bh);
-        ctx.strokeStyle = shadeRgb(primaryPal.base, 1.1, isSel || isHov ? 0.85 : 0.45);
+        ctx.strokeStyle = shadeRgb(primaryPal.base, 1.0, isSel || isHov ? 0.85 : 0.45);
         ctx.lineWidth = isSel || isHov ? 1.4 : 0.9;
         ctx.stroke();
 
-        // Glass pill tag
+        // Rounded pill tag
         ctx.beginPath();
         const rad = 6;
         ctx.moveTo(bx + rad, by);
@@ -1092,19 +1215,26 @@
         ctx.quadraticCurveTo(bx, by, bx + rad, by);
         ctx.closePath();
 
-        ctx.fillStyle = isSel || isHov ? 'rgba(6, 22, 46, 0.94)' : 'rgba(5, 16, 34, 0.76)';
+        ctx.save();
+        if (th.pillShadow) {
+          ctx.shadowColor = th.pillShadow;
+          ctx.shadowBlur = isSel || isHov ? 12 : 6;
+          ctx.shadowOffsetY = 2;
+        }
+        ctx.fillStyle = isSel || isHov ? th.pillActiveBg : th.pillBg;
         ctx.fill();
-        ctx.strokeStyle = isSel || isHov ? primaryPal.hex : shadeRgb(primaryPal.base, 0.9, 0.45);
-        ctx.lineWidth = isSel || isHov ? 1.4 : 0.9;
+        ctx.restore();
+
+        ctx.strokeStyle = isSel || isHov ? primaryPal.hex : shadeRgb(primaryPal.base, 0.9, 0.42);
+        ctx.lineWidth = isSel || isHov ? 1.4 : 0.95;
         ctx.stroke();
 
-        // Status dot + text
         ctx.fillStyle = primaryPal.hex;
         ctx.beginPath();
-        ctx.arc(bx + 7, by + bh * 0.5, 2.5, 0, Math.PI * 2);
+        ctx.arc(bx + 7, by + bh * 0.5, 2.7, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.fillStyle = isSel || isHov ? '#f0f8ff' : '#cfe5f8';
+        ctx.fillStyle = isSel || isHov ? th.pillActiveText : th.pillText;
         ctx.textAlign = 'left';
         ctx.fillText(text, bx + 13, by + bh * 0.5 + 0.5);
       }
@@ -1112,14 +1242,15 @@
     }
 
     _drawParticles(ctx, proj, timeSec) {
+      const th = this.theme;
       ctx.save();
       for (const pt of this.particles) {
         const z = (pt.z + timeSec * pt.speed * 8) % 90;
         const p = proj.project(pt.x, pt.y, z);
         if (p.x < 0 || p.x > this._w || p.y < 0 || p.y > this._h) continue;
-        const alpha = Math.sin((z / 90) * Math.PI) * 0.36;
-        if (alpha <= 0.02) continue;
-        ctx.fillStyle = `rgba(116, 224, 255, ${alpha.toFixed(2)})`;
+        const alpha = Math.sin((z / 90) * Math.PI) * th.particleMaxAlpha;
+        if (alpha <= 0.015) continue;
+        ctx.fillStyle = `rgba(${th.particleRgb}, ${alpha.toFixed(2)})`;
         ctx.beginPath();
         ctx.arc(p.x, p.y, pt.size, 0, Math.PI * 2);
         ctx.fill();
@@ -1130,6 +1261,8 @@
 
   return {
     PALETTE,
+    PALETTES,
+    THEMES,
     HIDDEN_DISTRICTS,
     filterGeography,
     buildWorldGeo,

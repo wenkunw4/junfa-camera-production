@@ -58,6 +58,7 @@ def test_static_entry_keeps_existing_dashboard():
     assert '正在验证登录状态…' in page.text
     assert page.headers['cache-control'] == 'no-store'
     assert client.get('/manage/admin.js').status_code == 200
+    assert client.get('/manage/overview-3d.js').status_code == 200
     assert client.get('/manage/command-screen.html').status_code == 200
     assert client.get('/manage/command-screen-3d.js').status_code == 200
     root = client.get('/')

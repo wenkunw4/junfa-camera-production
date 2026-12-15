@@ -77,6 +77,7 @@ if (typeof document !== 'undefined') (() => {
       data=result;
       if(page>1 && (page-1)*25>=data.total) { page=Math.max(1,Math.ceil(data.total/25)); return load(); }
       render(); $('content').hidden=false;
+      if(view==='overview' && typeof Overview3D!=='undefined') Overview3D.setVisible(true);
     } catch(err) { if(current===sequence) { message(err.message); if(err.status===401) showAuth('登录已过期，请重新登录'); } }
     finally { if(current===sequence) { $('loading').hidden=true; $('refresh').disabled=false; $('export').disabled=!data || $('content').hidden; $('export').hidden=overviewOnly || view==='misjudge'; } }
   }
@@ -238,6 +239,9 @@ if (typeof document !== 'undefined') (() => {
     options('plot',data.options.plots,'全部标准地块'); options('sub-plot',data.options.sub_plots,'全部子地块'); options('brand',data.options.brands,'全部品牌'); options('scene',data.options.scenes,'全部场景');
     $('sync-time').textContent=data.sync?`飞书最近同步成功 ${time(data.sync.last_ok)}${data.sync.errors?' · 连续同步失败 '+data.sync.errors+' 次':''}`:'暂无同步记录';
     if(data.sync?.errors) message('飞书同步近期失败，当前展示上次成功同步的数据，请检查中台同步任务。');
+    if(view==='overview' && typeof Overview3D!=='undefined') {
+      Overview3D.update(data, {canManage:!overviewOnly, selectedPlot:$('plot').value});
+    }
   }
   function setSelectValue(id, val) {
     const sel = $(id);
@@ -273,6 +277,7 @@ if (typeof document !== 'undefined') (() => {
     host.classList.toggle('dark-module', button.dataset.module === 'command-screen');
     host.hidden = false;
     $('report-workspace').hidden = true;
+    if (typeof Overview3D !== 'undefined') Overview3D.setVisible(false);
     document.querySelector('.top-meta .pill').hidden = true;
     const group = button.closest?.('details')?.querySelector('summary');
     const groupLabel = group?.childNodes?.[1]?.textContent?.trim();
@@ -311,7 +316,9 @@ if (typeof document !== 'undefined') (() => {
     $('misjudge-panel').hidden = true;
     $('inventory-panel').hidden = false;
     $('overview-panels').hidden = true;
+    $('overview-3d-panel').hidden = true;
     $('sites-panel').hidden = true;
+    if (typeof Overview3D !== 'undefined') Overview3D.setVisible(false);
     $('page-subtitle').textContent = '集中查询飞书同步的设备资料与客户端上报状态。';
     await load();
     if (cameraId && data?.rows?.some(r => r.id === cameraId)) showDetail(cameraId);
@@ -321,7 +328,8 @@ if (typeof document !== 'undefined') (() => {
     closeModule();
     view=next; page=1; $('status-filter').value=''; $('page-title').textContent=titles[view]; $('breadcrumb').textContent=titles[view];
     document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
-    $('misjudge-panel').hidden=view!=='misjudge'; $('inventory-panel').hidden=view==='misjudge'; $('overview-panels').hidden=view!=='overview'; $('sites-panel').hidden=view!=='sites';
+    $('misjudge-panel').hidden=view!=='misjudge'; $('inventory-panel').hidden=view==='misjudge'; $('overview-panels').hidden=view!=='overview'; $('overview-3d-panel').hidden=view!=='overview'; $('sites-panel').hidden=view!=='sites';
+    if (typeof Overview3D !== 'undefined') Overview3D.setVisible(view==='overview');
     $('page-subtitle').textContent=view==='misjudge'?'按标准地块和子地块查看高发点位、误判率及天问反馈。':view==='quality'?'标准地块、子地块、品牌、IP、账号、密码及摄像头链接均需齐全；请在「基础数据 → 摄像头点位维护」补全。':'集中查询飞书同步的设备资料与客户端上报状态。';
     load();
   }
@@ -505,7 +513,7 @@ if (typeof document !== 'undefined') (() => {
   }
   $('auth-switch').onclick=()=>selectAdminLogin($('admin-sign-in').hidden);
   if(new URLSearchParams(location.search).get('login')==='admin') selectAdminLogin(true);
-  function showAuth(error='') { statsKey=null; statsPromise=null; closeModule(); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); $('plot-status-dialog').close(); $('unlaunched-dialog').close(); data=null; $('shell').hidden=true; $('startup').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
+  function showAuth(error='') { statsKey=null; statsPromise=null; closeModule(); if (typeof Overview3D !== 'undefined') Overview3D.setVisible(false); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); $('plot-status-dialog').close(); $('unlaunched-dialog').close(); data=null; $('shell').hidden=true; $('startup').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
   function showWorkspace(user) {
     if(!user.can_manage && !user.can_overview) return showAuth();
     overviewOnly=!!user.can_overview;
@@ -702,5 +710,8 @@ if (typeof document !== 'undefined') (() => {
     $('feishu-login').setAttribute('aria-disabled', String(!o.point_feishu));
     $('feishu-unavailable').hidden=!!o.point_feishu;
   }).catch(()=>$('feishu-unavailable').hidden=false);
+  if (typeof Overview3D !== 'undefined') {
+    Overview3D.init({ onNavigateToCameras: navigateFromCommandScreen });
+  }
   start();
 })();

@@ -680,6 +680,7 @@
 
       if (!stage) {
         stage = new window.CommandScreen3D.Kunming3DStage($('stage-canvas'), {
+          theme: 'dark',
           onHover: (plot, x, y) => renderTooltip(plot, x, y),
           onSelect: plot => selectPlot(plot, { fly: true }),
           onAutoOrbitChange: on => $('btn-orbit').classList.toggle('active', on),
