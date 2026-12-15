@@ -487,8 +487,8 @@ if (typeof document !== 'undefined') (() => {
     }).catch(()=>{ rounds.textContent='中台巡检记录暂时无法读取'; });
   }
 
-  function showDetail(id) {
-    const r=data.rows.find(r=>r.id===id); if(!r) return;
+  function showDetail(id, r=data.rows.find(r=>r.id===id)) {
+    if(!r) return;
     stopPreview(); clearSecret(); detailId=id; $('detail-title').textContent=r.name || '未命名摄像头';
     const fields=[['所属地块',(r.plot || '未登记标准地块')+(r.sub_plot?' / '+r.sub_plot:'')],['编号',r.code || r.id],['品牌',r.brand],['IP 地址',r.ip],['端口',r.port],['通道',r.channel],['场景',r.scene],['飞书配置状态',r.configured_status],['最近摄像头心跳时间',r.heartbeat_at?time(r.heartbeat_at):'无'],['最近正常心跳时间',r.last_ok?time(r.last_ok):'无'],['最近报错心跳时间',r.last_fail?time(r.last_fail):'无'],['最近巡检上报',r.runtime_at?time(r.runtime_at):'无'],['最近 AI 分析成功',r.last_ai_at?time(r.last_ai_at):'无'],['最近一次派单时间',r.last_dispatch_at?time(r.last_dispatch_at):'无'],['AI 误判工单数',String(r.ai_misjudged ?? 0)],['最近巡检结果',latestInspection(r)],['运行错误类别',runtimeErrors[r.runtime_error] || (r.runtime_at?'无':'待上报')],['点位配置状态',r.validity],['资料同步',time(r.synced_at)],['缺失字段',r.missing.map(k=>missingLabels[k]).join('、') || '无']];
     $('detail-body').innerHTML=`<div class="detail-body"><div class="detail-notice">${badge(r)}<p>已上线地块优先展示最近巡检结果。客户端心跳超时单独标记，模型分析结果与取流状态分别展示。派单时间取该摄像头已确认建单成功的工单发送时间；未成功或结果未确认的推送不计入。无记录显示无。最近巡检结果取客户端上报时间和结果。</p></div><section class="detail-section"><h3>连接与资产信息</h3><dl class="detail-grid">${fields.map(([k,v])=>`<div><dt>${e(k)}</dt><dd>${e(v || '未登记')}</dd></div>`).join('')}</dl></section><section class="detail-section"><h3>登录凭据</h3><p>仅管理员按需查看，30 秒后自动隐藏；不写入浏览器存储或导出文件。</p><button id="reveal" class="secondary">查看账号与密码</button><button id="hide-secret" class="text-button">隐藏</button><div id="secret-values" aria-live="polite"></div></section><section class="detail-section"><h3>所在客户端</h3>${r.machines.map(m=>`<p>${e(m.id)} · ${m.online?'心跳在线':m.heartbeat?'心跳离线':'尚未上报心跳'} · ${e(m.version || '版本未知')}<br><small>最近心跳 ${e(time(m.heartbeat))}</small></p>`).join('') || '<p>尚无已启用的关联客户端</p>'}</section><p class="muted">点位配置可在「基础数据 → 摄像头点位维护」查看和维护。</p></div>`;
@@ -728,7 +728,7 @@ if (typeof document !== 'undefined') (() => {
     $('feishu-unavailable').hidden=!!o.point_feishu;
   }).catch(()=>$('feishu-unavailable').hidden=false);
   if (typeof Overview3D !== 'undefined') {
-    Overview3D.init({ onNavigateToCameras: navigateFromCommandScreen });
+    Overview3D.init({ onInspect: row=>showDetail(row.id,row), onNavigateToCameras: navigateFromCommandScreen });
   }
   start();
 })();

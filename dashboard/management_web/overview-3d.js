@@ -294,6 +294,8 @@
       if (!globalBox || !detailBox) return;
 
       if (!state.selectedPlot) {
+        window.EstateView?.close();
+        stage?.setPaused(!visible);
         detailBox.hidden = true;
         globalBox.hidden = false;
         return;
@@ -336,7 +338,10 @@
         `).join('')
         : '<span class="muted">尚未接入现场终端</span>';
 
-      await loadPlotCameras();
+      if (window.EstateView && visible) {
+        stage?.setPaused(true);
+        await window.EstateView.open(s, fetchJson, () => selectPlot(null), callbacks, !changed);
+      } else await loadPlotCameras();
     }
 
     async function ensureGeography() {
@@ -366,7 +371,7 @@
             onSelect: plot => selectPlot(plot, { fly: true }),
             onAutoOrbitChange: on => $('ov3d-orbit')?.classList.toggle('active', on),
           });
-          stage.setPaused(!visible);
+          stage.setPaused(!visible || !!state.selectedPlot);
         }
         stage.setGeography(geo);
         syncStageData();
@@ -486,7 +491,8 @@
 
     function setVisible(nextVisible) {
       visible = !!nextVisible;
-      stage?.setPaused(!visible);
+      if (!visible) window.EstateView?.close();
+      stage?.setPaused(!visible || !!state.selectedPlot);
       if (visible) {
         ensureGeography();
         setTimeout(() => stage?.resize(), 30);

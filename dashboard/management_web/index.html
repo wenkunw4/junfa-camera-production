@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>俊巡 · 设备管理中心</title><link rel="stylesheet" href="./admin.css"><link rel="stylesheet" href="./searchable-select.css"><script src="./searchable-select.js" defer></script></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>俊巡 · 设备管理中心</title><link rel="stylesheet" href="./admin.css"><link rel="stylesheet" href="./searchable-select.css"><script src="./searchable-select.js" defer></script><link rel="stylesheet" href="./estate.css"></head>
 <body>
 <svg class="icon-defs" aria-hidden="true"><defs>
 <symbol id="i-camera" viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="11" rx="3"/><path d="m16 11 5-3v9l-5-3M7 7l1-3h4l1 3"/></symbol>
@@ -106,6 +106,7 @@
      <span><i style="background:#f26c5c"></i>离线</span>
      <span><i style="background:#f2b64a"></i>信息缺失</span>
      <span><i style="background:#7ea8c6"></i>未上线</span>
+     <span><i style="background:#9883db"></i>待确认</span>
     </div>
     <div class="ov3d-zoom">
      <button type="button" id="ov3d-zin" aria-label="放大" title="放大">+</button>
@@ -204,7 +205,7 @@
  <header><div><h2 id="terminal-title"></h2><p id="terminal-scope" class="muted"></p></div><button id="close-terminals" class="close-button" aria-label="关闭终端明细">×</button></header>
  <div class="table-scroll"><table><thead><tr><th>终端编号</th><th>标准地块</th><th>子地块</th><th>客户端版本</th><th>最近心跳</th></tr></thead><tbody id="terminal-rows"></tbody></table></div>
 </dialog>
-<script src="./runtime-filters.js" defer></script><script src="./command-screen-3d.js" defer></script><script src="./overview-3d.js" defer></script><script src="./admin.js" defer></script><dialog id="password-dialog">
+<script src="./runtime-filters.js" defer></script><script src="./command-screen-3d.js" defer></script><script src="./estate.js" defer></script><script src="./overview-3d.js" defer></script><script src="./admin.js" defer></script><dialog id="password-dialog">
  <form id="password-form" class="detail-body">
   <h2>修改管理员密码</h2>
   <p><label>当前密码 <input name="current_password" type="password" required maxlength="256" autocomplete="current-password"></label></p>
