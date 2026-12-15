@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>俊巡 · 昆明 AI 视频巡检 3D 态势大屏</title>
+<link rel="stylesheet" href="./command-screen.css">
+</head>
+<body>
+<div id="stage-wrap">
+  <canvas id="stage-canvas" aria-label="昆明 3D 地块设备态势地图"></canvas>
+</div>
+<div class="hud-frame" aria-hidden="true"></div>
+
+<header class="cmd-header">
+  <div class="cmd-brand">
+    <span class="live-pulse" aria-hidden="true"></span>
+    <h1 class="cmd-title">俊巡 · 3D 实时设备态势大屏</h1>
+    <span class="cmd-meta" id="sync-badge">加载中…</span>
+  </div>
+
+  <div class="cmd-filters">
+    <select id="filter-project" class="cmd-select" aria-label="按项目筛选">
+      <option value="">全部项目</option>
+    </select>
+    <div class="chip-group" id="status-chips" role="group" aria-label="状态筛选">
+      <button type="button" class="chip active" data-filter="all">全部地块</button>
+      <button type="button" class="chip" data-filter="offline">离线告警</button>
+      <button type="button" class="chip" data-filter="incomplete">信息缺失</button>
+      <button type="button" class="chip" data-filter="unlaunched">未上线</button>
+    </div>
+  </div>
+
+  <div class="cmd-actions">
+    <button type="button" class="hud-btn active" id="btn-3d" title="3D 立体俯瞰视角">3D 立体</button>
+    <button type="button" class="hud-btn" id="btn-top" title="高空俯视视角">俯视</button>
+    <button type="button" class="hud-btn" id="btn-orbit" title="360° 自动环绕巡航">巡航</button>
+    <button type="button" class="hud-btn" id="btn-reset" title="复位默认视角">复位</button>
+    <button type="button" class="hud-btn" id="btn-refresh" title="立即刷新实时态势">刷新</button>
+    <button type="button" class="hud-btn primary" id="btn-fullscreen" title="一键全屏投屏">全屏投屏</button>
+    <a class="hud-btn" id="btn-popout" href="./command-screen.html" target="_blank" rel="noopener" title="在新标签页打开独立大屏">独立窗口</a>
+  </div>
+</header>
+
+<aside id="panel-left" class="hud-panel left" aria-label="设备与地块态势">
+  <section class="card">
+    <div class="card-head">
+      <h2>设备运行态势</h2>
+      <span class="card-sub" id="scope-count">—</span>
+    </div>
+    <div class="kpi-grid" id="kpi-grid"></div>
+    <div class="rate-bar-wrap">
+      <div class="rate-bar-meta">
+        <span>全局摄像头在线率</span>
+        <strong id="overall-rate">—</strong>
+      </div>
+      <div class="stack-bar" id="overall-stack" aria-hidden="true"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>离线原因分布</h2>
+      <span class="card-sub" id="offline-total-sub">—</span>
+    </div>
+    <div class="bar-list" id="offline-reasons"></div>
+  </section>
+
+  <section class="card grow">
+    <div class="card-head">
+      <h2>地块实时态势榜</h2>
+      <span class="card-sub" id="plot-list-count">0 个</span>
+    </div>
+    <div class="list-tools">
+      <input id="plot-search" class="cmd-input" type="search" placeholder="搜索地块或行政区…" aria-label="搜索地块">
+      <select id="plot-sort" class="cmd-select" aria-label="排序方式">
+        <option value="offline">离线最多</option>
+        <option value="total">设备最多</option>
+        <option value="rate_asc">在线率低</option>
+        <option value="incomplete">缺失最多</option>
+      </select>
+    </div>
+    <div class="scroll-list" id="plot-list"></div>
+  </section>
+</aside>
+<button type="button" id="toggle-left" class="panel-toggle left" aria-label="收起或展开左侧面板" title="收起/展开左侧面板">‹</button>
+
+<aside id="panel-right" class="hud-panel right" aria-label="终端状态与地块明细">
+  <div id="right-global" style="display:flex;flex-direction:column;gap:10px;height:100%;min-height:0">
+    <section class="card">
+      <div class="card-head">
+        <h2>终端心跳健康</h2>
+        <span class="card-sub" id="terminal-ratio-sub">—</span>
+      </div>
+      <div class="donut-row">
+        <div class="term-donut" id="term-donut">
+          <div class="term-donut-inner">
+            <strong id="term-rate">—</strong>
+            <span>终端在线</span>
+          </div>
+        </div>
+        <div class="term-stats" id="term-stats"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>AI 巡检分析态势</h2>
+        <span class="card-sub">在线点位实时反馈</span>
+      </div>
+      <div class="ai-mini-grid" id="ai-mini-grid"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>设备品牌分布</h2>
+        <span class="card-sub">TOP 5</span>
+      </div>
+      <div class="bar-list" id="brand-bars"></div>
+    </section>
+
+    <section class="card grow">
+      <div class="card-head">
+        <h2>离线终端速览</h2>
+        <span class="card-sub" id="offline-term-count">0 台</span>
+      </div>
+      <div class="scroll-list" id="offline-term-list"></div>
+    </section>
+  </div>
+
+  <div id="right-detail" hidden style="display:flex;flex-direction:column;gap:10px;height:100%;min-height:0">
+    <section class="card">
+      <div class="drawer-header">
+        <div>
+          <h3 id="detail-plot-name">—</h3>
+          <p class="drawer-sub" id="detail-plot-sub">—</p>
+        </div>
+        <button type="button" class="mini-btn" id="detail-close">返回全局</button>
+      </div>
+      <div class="drawer-4stats" id="detail-4stats"></div>
+      <div class="rate-bar-wrap">
+        <div class="rate-bar-meta">
+          <span>该地块摄像头在线率</span>
+          <strong id="detail-rate">—</strong>
+        </div>
+        <div class="stack-bar" id="detail-stack" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>所属终端心跳</h2>
+        <span class="card-sub" id="detail-term-count">0 台</span>
+      </div>
+      <div id="detail-machines" style="display:flex;flex-direction:column;gap:5px;max-height:110px;overflow-y:auto"></div>
+    </section>
+
+    <section class="card grow">
+      <div class="card-head">
+        <h2>点位实时明细</h2>
+        <select id="detail-cam-filter" class="cmd-select" style="height:24px;font-size:11px;padding:0 6px" aria-label="筛选点位状态">
+          <option value="">全部状态</option>
+          <option value="offline">仅看离线</option>
+          <option value="healthy">仅看在线</option>
+          <option value="incomplete">信息缺失</option>
+          <option value="unlaunched">未上线</option>
+        </select>
+      </div>
+      <div class="scroll-list" id="detail-cam-list"></div>
+      <div class="drawer-footer">
+        <button type="button" class="hud-btn primary" id="btn-open-ledger">进入摄像头台账 →</button>
+      </div>
+    </section>
+  </div>
+</aside>
+<button type="button" id="toggle-right" class="panel-toggle right" aria-label="收起或展开右侧面板" title="收起/展开右侧面板">›</button>
+
+<div class="bottom-hud" aria-label="图例与视角控制">
+  <div class="legend-group">
+    <span class="legend-item"><i style="background:#16e0b4"></i>在线</span>
+    <span class="legend-item"><i style="background:#ff566b"></i>离线</span>
+    <span class="legend-item"><i style="background:#f7b742"></i>信息缺失</span>
+    <span class="legend-item"><i style="background:#6892bc"></i>未上线</span>
+  </div>
+  <div class="zoom-group">
+    <button type="button" class="zoom-btn" id="btn-zin" title="放大">＋</button>
+    <button type="button" class="zoom-btn" id="btn-zout" title="缩小">－</button>
+  </div>
+  <span class="hint-text">左键 360° 旋转 · 右键/Shift 平移 · 滚轮缩放 · 点击光柱下钻</span>
+</div>
+
+<div id="map-tooltip" class="map-tooltip" hidden></div>
+<div id="toast-msg" class="toast-msg" role="status" hidden></div>
+
+<div id="loading-overlay" class="loading-overlay" role="status">
+  <p id="loading-text">正在初始化昆明 3D 实时态势大屏…</p>
+  <button type="button" class="hud-btn primary" id="loading-retry" hidden style="margin:auto">重新加载</button>
+</div>
+
+<dialog id="preview-dialog" class="preview-dialog">
+  <header class="preview-head">
+    <h3 id="preview-title">摄像头实时预览</h3>
+    <button type="button" class="hud-btn" id="preview-close">关闭预览</button>
+  </header>
+  <div class="preview-body">
+    <p id="preview-status" class="preview-status" aria-live="polite"></p>
+    <video id="preview-video" class="preview-video" controls muted playsinline hidden></video>
+  </div>
+</dialog>
+
+<script src="./command-screen-3d.js"></script>
+<script src="./command-screen.js"></script>
+</body>
+</html>
