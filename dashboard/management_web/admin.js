@@ -216,6 +216,10 @@ if (typeof document !== 'undefined') (() => {
       Object.keys(labels).map(key => ({label:labels[key], count:s[key] ?? 0, color:colors[key], cameraStatus:key})));
     renderRuntimeFilters($('runtime-tags'), $('status-filter'), s.runtime_details, $('status-filter').value, value => {
       for (const id of ['brand','scene','search']) $(id).value = '';
+      if (view === 'overview') {
+        navigateFromCommandScreen({ plot: $('plot').value, status: value });
+        return;
+      }
       $('status-filter').value = value;
       page = 1;
       load().then(() => $('inventory-panel').scrollIntoView({block:'start'}));
@@ -318,6 +322,7 @@ if (typeof document !== 'undefined') (() => {
     $('overview-panels').hidden = true;
     $('overview-3d-panel').hidden = true;
     $('sites-panel').hidden = true;
+    $('report-workspace').classList.toggle('overview-mode', false);
     if (typeof Overview3D !== 'undefined') Overview3D.setVisible(false);
     $('page-subtitle').textContent = '集中查询飞书同步的设备资料与客户端上报状态。';
     await load();
@@ -328,7 +333,8 @@ if (typeof document !== 'undefined') (() => {
     closeModule();
     view=next; page=1; $('status-filter').value=''; $('page-title').textContent=titles[view]; $('breadcrumb').textContent=titles[view];
     document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
-    $('misjudge-panel').hidden=view!=='misjudge'; $('inventory-panel').hidden=view==='misjudge'; $('overview-panels').hidden=view!=='overview'; $('overview-3d-panel').hidden=view!=='overview'; $('sites-panel').hidden=view!=='sites';
+    $('misjudge-panel').hidden=view!=='misjudge'; $('inventory-panel').hidden=view==='misjudge' || view==='overview'; $('overview-panels').hidden=view!=='overview'; $('overview-3d-panel').hidden=view!=='overview'; $('sites-panel').hidden=view!=='sites';
+    $('report-workspace').classList.toggle('overview-mode', view==='overview');
     if (typeof Overview3D !== 'undefined') Overview3D.setVisible(view==='overview');
     $('page-subtitle').textContent=view==='misjudge'?'按标准地块和子地块查看高发点位、误判率及天问反馈。':view==='quality'?'标准地块、子地块、品牌、IP、账号、密码及摄像头链接均需齐全；请在「基础数据 → 摄像头点位维护」补全。':'集中查询飞书同步的设备资料与客户端上报状态。';
     load();
@@ -560,8 +566,20 @@ if (typeof document !== 'undefined') (() => {
     const b=ev.target.closest('button'); if(!b) return;
     if(b.dataset.module) showModule(b);
     if(b.dataset.view) switchView(b.dataset.view);
-    if(b.dataset.status) { $('status-filter').value=b.dataset.status; page=1; load(); }
-    if(b.dataset.brand) { $('brand').value=b.dataset.brand; page=1; load(); }
+    if(b.dataset.status) {
+      if (view === 'overview') navigateFromCommandScreen({ plot: $('plot').value, status: b.dataset.status });
+      else { $('status-filter').value=b.dataset.status; page=1; load(); }
+    }
+    if(b.dataset.brand) {
+      $('brand').value=b.dataset.brand;
+      if (view === 'overview') {
+        const brandVal = b.dataset.brand;
+        switchView('cameras');
+        $('brand').value = brandVal;
+        page = 1;
+        load();
+      } else { page=1; load(); }
+    }
     if(b.dataset.quality) switchView('quality');
     if(b.dataset.site!==undefined) { const s=data.sites[Number(b.dataset.site)]; $('plot').value=s.plot; $('sub-plot').value=''; switchView('cameras'); }
     if(b.dataset.detail) showDetail(b.dataset.detail);

@@ -117,11 +117,12 @@ test('pillarMetrics computes stacked segments and primary alert status accuratel
   assert.equal(termOffline.primary, 'offline');
 });
 
-test('light and dark 3D themes expose consistent palettes and wall shading', () => {
-  assert.ok(Engine.THEMES.light && Engine.THEMES.dark);
+test('jade, light, and dark 3D themes expose consistent palettes and wall shading', () => {
+  assert.ok(Engine.THEMES.jade && Engine.THEMES.light && Engine.THEMES.dark);
+  assert.equal(Engine.THEMES.jade.palette.healthy.hex, '#2dd8aa');
   assert.equal(Engine.THEMES.light.palette.healthy.hex, '#138770');
   assert.equal(Engine.THEMES.light.palette.offline.hex, '#cf6658');
-  for (const theme of [Engine.THEMES.light, Engine.THEMES.dark]) {
+  for (const theme of [Engine.THEMES.jade, Engine.THEMES.light, Engine.THEMES.dark]) {
     const rgb = theme.wallRgb(0.6);
     assert.equal(rgb.length, 3);
     assert.ok(rgb.every(v => v >= 0 && v <= 255));

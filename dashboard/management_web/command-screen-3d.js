@@ -11,11 +11,17 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   const HIDDEN_DISTRICTS = new Set([530113, 530115, 530125, 530126, 530128, 530129]);
   const COS_LAT = Math.cos(25.04 * Math.PI / 180);
-  const SLAB_DEPTH = 15;
+  const SLAB_DEPTH = 19;
   const HEX_ANGLES = Array.from({ length: 6 }, (_, i) => (i * Math.PI) / 3 + Math.PI / 6);
   const HEX_UNIT = HEX_ANGLES.map(a => [Math.cos(a), Math.sin(a)]);
 
   const PALETTES = {
+    jade: {
+      healthy:    { base: [45, 216, 170],  hex: '#2dd8aa', glow: 'rgba(45, 216, 170, 0.55)',  label: '在线' },
+      offline:    { base: [242, 108, 92],  hex: '#f26c5c', glow: 'rgba(242, 108, 92, 0.62)',  label: '离线' },
+      incomplete: { base: [242, 182, 74],  hex: '#f2b64a', glow: 'rgba(242, 182, 74, 0.52)',  label: '信息缺失' },
+      unlaunched: { base: [126, 168, 198], hex: '#7ea8c6', glow: 'rgba(126, 168, 198, 0.42)', label: '未上线' },
+    },
     light: {
       healthy:    { base: [19, 148, 122],  hex: '#138770', glow: 'rgba(19, 135, 112, 0.45)',  label: '在线' },
       offline:    { base: [212, 92, 77],   hex: '#cf6658', glow: 'rgba(207, 102, 88, 0.50)',  label: '离线' },
@@ -29,9 +35,48 @@
       unlaunched: { base: [104, 146, 188], hex: '#6892bc', glow: 'rgba(104, 146, 188, 0.42)', label: '未上线' },
     },
   };
-  const PALETTE = PALETTES.light;
+  const PALETTE = PALETTES.jade;
 
   const THEMES = {
+    jade: {
+      name: 'jade',
+      palette: PALETTES.jade,
+      bgStops: ['#184746', '#0e2c30', '#07191c'],
+      gridStroke: 'rgba(124, 218, 190, 0.085)',
+      radarStroke: 'rgba(97, 223, 189, 0.13)',
+      radarMidStroke: 'rgba(97, 223, 189, 0.24)',
+      sweepStops: ['rgba(74, 218, 176, 0.14)', 'rgba(74, 218, 176, 0)'],
+      shadowFill: 'rgba(2, 10, 12, 0.60)',
+      shadowSoftFill: 'rgba(2, 12, 14, 0.30)',
+      wallRgb: (shade) => [
+        Math.round(12 + shade * 34),
+        Math.round(42 + shade * 92),
+        Math.round(44 + shade * 76),
+      ],
+      wallStroke: (shade) => `rgba(156, 240, 213, ${(0.14 + shade * 0.20).toFixed(2)})`,
+      wallRim: (shade) => `rgba(97, 223, 189, ${(0.20 + shade * 0.26).toFixed(2)})`,
+      distFill: ['rgba(30, 92, 87, 0.94)', 'rgba(15, 50, 52, 0.96)'],
+      distActiveFill: ['rgba(44, 130, 118, 0.97)', 'rgba(22, 76, 73, 0.97)'],
+      distGlowStroke: 'rgba(108, 228, 194, 0.26)',
+      distActiveGlowStroke: 'rgba(148, 246, 218, 0.48)',
+      distBorderStroke: 'rgba(146, 232, 206, 0.80)',
+      distActiveBorderStroke: '#bffae8',
+      distLabelFill: 'rgba(246, 235, 204, 0.80)',
+      distLabelHalo: 'rgba(6, 22, 24, 0.90)',
+      tetherStroke: 'rgba(141, 226, 207, 0.68)',
+      capStroke: 'rgba(255, 255, 255, 0.72)',
+      crownFill: '#ffffff',
+      crownStroke: null,
+      pillBg: 'rgba(9, 29, 32, 0.84)',
+      pillActiveBg: 'rgba(16, 56, 54, 0.96)',
+      pillText: '#dcf2ec',
+      pillActiveText: '#ffffff',
+      pillShadow: 'rgba(2, 10, 12, 0.35)',
+      particleRgb: '141, 226, 207',
+      particleMaxAlpha: 0.32,
+      pillarBaseAlpha: 0.90,
+      pillarLightBias: 0.66,
+    },
     light: {
       name: 'light',
       palette: PALETTES.light,
@@ -304,14 +349,15 @@
       zoom: opts.zoom ?? 1.45,
       targetX: opts.targetX ?? 0,
       targetY: opts.targetY ?? 0,
+      offsetX: opts.offsetX ?? 0,
       dist: opts.dist ?? 420,
       fov: opts.fov ?? 540,
     };
   }
 
   function makeProjector(cam, width, height) {
-    const cx = width * 0.5;
-    const cy = height * 0.52;
+    const cx = width * (0.5 + (cam.offsetX || 0));
+    const cy = height * 0.51;
     const cosY = Math.cos(cam.yaw), sinY = Math.sin(cam.yaw);
     const cosP = Math.cos(cam.pitch), sinP = Math.sin(cam.pitch);
     const fov = cam.fov * cam.zoom * (Math.min(width, height) / 760);
@@ -353,8 +399,8 @@
     const offline = Math.max(0, Number(site.offline) || 0);
     const incomplete = Math.max(0, Number(site.incomplete) || 0);
     const unlaunched = Math.max(0, Number(site.unlaunched) || 0);
-    const height = total > 0 ? clamp(12 + Math.sqrt(total) * 3.85, 13, 74) : 9;
-    const radius = clamp(2.4 + Math.sqrt(total) * 0.16, 2.5, 4.8);
+    const height = total > 0 ? clamp(15 + Math.sqrt(total) * 4.2, 16, 78) : 10;
+    const radius = clamp(2.8 + Math.sqrt(total) * 0.18, 3.0, 5.2);
     const hasOfflineTerminal = Array.isArray(site.machines) &&
       site.machines.some(m => m.heartbeat && !m.online);
 
@@ -396,8 +442,9 @@
       this.canvas = canvas;
       this.ctx = canvas.getContext('2d');
       this.cb = callbacks;
-      this.theme = THEMES[callbacks.theme] || THEMES.light;
+      this.theme = THEMES[callbacks.theme] || THEMES.jade;
       this.zoomBoost = Number(callbacks.zoomBoost) || 1;
+      this.defaultOffsetX = Number(callbacks.offsetX) || 0;
       this.world = null;
       this.plots = [];
       this.selectedPlot = null;
@@ -405,8 +452,8 @@
       this.hoveredDistrict = null;
       this.autoOrbit = false;
       this.paused = false;
-      this.cam = createCamera();
-      this.homeCam = createCamera();
+      this.cam = createCamera({ offsetX: this.defaultOffsetX });
+      this.homeCam = createCamera({ offsetX: this.defaultOffsetX });
       this.flyTarget = null;
       this.velYaw = 0;
       this.velPitch = 0;
@@ -435,8 +482,14 @@
     }
 
     setTheme(name) {
-      this.theme = THEMES[name] || THEMES.light;
+      this.theme = THEMES[name] || THEMES.jade;
       this._recomputePlotPositions();
+    }
+
+    setOffsetX(offsetX) {
+      this.defaultOffsetX = Number(offsetX) || 0;
+      this.homeCam.offsetX = this.defaultOffsetX;
+      this.cam.offsetX = this.defaultOffsetX;
     }
 
     setPaused(paused) {
@@ -514,6 +567,7 @@
         zoom: fitZoom,
         targetX: cx * 0.65,
         targetY: cy * 0.65,
+        offsetX: this.defaultOffsetX,
       });
     }
 

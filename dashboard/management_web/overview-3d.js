@@ -78,10 +78,10 @@
       if (!el) return;
       const denom = Math.max(1, total);
       const segs = [
-        ['#138770', counts.healthy || 0],
-        ['#cf6658', counts.offline || 0],
-        ['#bb8b37', counts.incomplete || 0],
-        ['#6086ad', counts.unlaunched || 0],
+        ['#2dd8aa', counts.healthy || 0],
+        ['#f26c5c', counts.offline || 0],
+        ['#f2b64a', counts.incomplete || 0],
+        ['#7ea8c6', counts.unlaunched || 0],
       ];
       el.innerHTML = segs
         .filter(([, c]) => c > 0)
@@ -92,11 +92,24 @@
     function renderScopeSummary() {
       const sites = filteredSites();
       const mapped = sites.filter(s => state.coords[s.plot]?.lng && state.coords[s.plot]?.lat).length;
-      const totalCams = sites.reduce((acc, s) => acc + (s.total || 0), 0);
-      const healthyCams = sites.reduce((acc, s) => acc + (s.healthy || 0), 0);
+      const s = state.snapshot?.summary || {};
       const badge = $('ov3d-scope-badge');
       if (badge) {
-        badge.textContent = `已落图 ${fmtCount(mapped)}/${fmtCount(sites.length)} 地块 · ${fmtCount(totalCams)} 台设备 · 在线率 ${fmtPct(healthyCams, totalCams)}`;
+        badge.textContent = `${fmtCount(mapped)}/${fmtCount(sites.length)} 地块已落图`;
+      }
+      const kpis = $('ov3d-kpis');
+      if (kpis && state.snapshot) {
+        const total = s.total || 0;
+        const healthy = s.healthy || 0;
+        const offline = s.offline || 0;
+        const onTerm = s.machines_online || 0;
+        const totTerm = onTerm + (s.machines_offline ?? Math.max(0, (s.machines || 0) - onTerm));
+        kpis.innerHTML = `
+          <div class="ov3d-kpi"><span>设备总数</span><b>${fmtCount(total)}</b></div>
+          <div class="ov3d-kpi"><span>在线率</span><b class="ov3d-t-healthy">${fmtPct(healthy, total)}</b></div>
+          <div class="ov3d-kpi"><span>离线告警</span><b class="ov3d-t-offline">${fmtCount(offline)}</b></div>
+          <div class="ov3d-kpi"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></div>
+        `;
       }
     }
 
@@ -126,7 +139,7 @@
         return (b.offline - a.offline) || (b.incomplete - a.incomplete) || (b.total - a.total);
       });
 
-      if (countEl) countEl.textContent = `${list.length} 个地块`;
+      if (countEl) countEl.textContent = `${list.length} 个`;
       listEl.innerHTML = list.length
         ? list.map(s => {
           const meta = state.coords[s.plot] || {};
@@ -141,7 +154,7 @@
               ? `<b class="ov3d-t-incomplete">缺失 ${s.incomplete}</b>`
               : s.unlaunched
                 ? '<span class="ov3d-t-unlaunched">未上线</span>'
-                : '<b class="ov3d-t-healthy">运行正常</b>';
+                : '<b class="ov3d-t-healthy">正常</b>';
           return `
             <button type="button" class="ov3d-plot-row${active}" data-ov3d-plot="${esc(s.plot)}">
               <div class="ov3d-plot-top">
@@ -153,10 +166,10 @@
                 <span>${statusTag}</span>
               </div>
               <div class="ov3d-mini-bar" aria-hidden="true">
-                ${s.healthy ? `<span style="width:${(s.healthy / total * 100).toFixed(1)}%;background:#138770"></span>` : ''}
-                ${s.offline ? `<span style="width:${(s.offline / total * 100).toFixed(1)}%;background:#cf6658"></span>` : ''}
-                ${s.incomplete ? `<span style="width:${(s.incomplete / total * 100).toFixed(1)}%;background:#bb8b37"></span>` : ''}
-                ${s.unlaunched ? `<span style="width:${(s.unlaunched / total * 100).toFixed(1)}%;background:#6086ad"></span>` : ''}
+                ${s.healthy ? `<span style="width:${(s.healthy / total * 100).toFixed(1)}%;background:#2dd8aa"></span>` : ''}
+                ${s.offline ? `<span style="width:${(s.offline / total * 100).toFixed(1)}%;background:#f26c5c"></span>` : ''}
+                ${s.incomplete ? `<span style="width:${(s.incomplete / total * 100).toFixed(1)}%;background:#f2b64a"></span>` : ''}
+                ${s.unlaunched ? `<span style="width:${(s.unlaunched / total * 100).toFixed(1)}%;background:#7ea8c6"></span>` : ''}
               </div>
             </button>
           `;
@@ -290,6 +303,12 @@
         return;
       }
 
+      // Ensure right rail expands when user selects a plot
+      $('ov3d-rail')?.classList.remove('collapsed');
+      const rToggle = $('ov3d-rail-toggle');
+      if (rToggle) { rToggle.classList.remove('collapsed'); rToggle.textContent = '›'; }
+      stage?.setOffsetX(-0.095);
+
       globalBox.hidden = true;
       detailBox.hidden = false;
 
@@ -337,8 +356,9 @@
         geoLoaded = true;
         if (!stage) {
           stage = new window.CommandScreen3D.Kunming3DStage(canvas, {
-            theme: 'light',
-            zoomBoost: 1.52,
+            theme: 'jade',
+            zoomBoost: 1.44,
+            offsetX: -0.095,
             onHover: (plot, x, y) => renderTooltip(plot, x, y),
             onSelect: plot => selectPlot(plot, { fly: true }),
             onAutoOrbitChange: on => $('ov3d-orbit')?.classList.toggle('active', on),
@@ -423,6 +443,16 @@
       $('ov3d-zin')?.addEventListener('click', () => stage?.zoomBy(1.22));
       $('ov3d-zout')?.addEventListener('click', () => stage?.zoomBy(1 / 1.22));
 
+      $('ov3d-rail-toggle')?.addEventListener('click', () => {
+        const collapsed = $('ov3d-rail')?.classList.toggle('collapsed');
+        const btn = $('ov3d-rail-toggle');
+        if (btn) {
+          btn.classList.toggle('collapsed', collapsed);
+          btn.textContent = collapsed ? '‹' : '›';
+        }
+        stage?.setOffsetX(collapsed ? 0 : -0.095);
+      });
+
       $('ov3d-fullscreen')?.addEventListener('click', async () => {
         const panel = $('overview-3d-panel');
         if (!panel) return;
@@ -439,7 +469,7 @@
         const panel = $('overview-3d-panel');
         const btn = $('ov3d-fullscreen');
         const isFs = document.fullscreenElement === panel;
-        if (btn) btn.textContent = isFs ? '退出全屏' : '全屏展示';
+        if (btn) btn.textContent = isFs ? '退出全屏' : '全屏';
         setTimeout(() => stage?.resize(), 80);
       });
     }

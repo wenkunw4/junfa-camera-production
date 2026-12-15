@@ -74,6 +74,8 @@ test('refresh displays session progress and opens workspace before data returns'
   assert.equal(page.element('startup').hidden,true);
   assert.equal(page.element('shell').hidden,false);
   assert.equal(page.element('loading').hidden,false);
+  assert.equal(page.element('inventory-panel').hidden,true);
+  assert.equal(page.element('overview-3d-panel').hidden,false);
   assert.equal(requests.filter(url=>url.startsWith('/api/manage/cameras')).length,1);
 });
 

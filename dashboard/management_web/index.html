@@ -67,56 +67,62 @@
  <div id="loading" class="loading" role="status">正在读取设备目录…</div>
  <div id="content" hidden>
  <div id="analysis-scope" class="analysis-scope"></div>
- <section id="metrics" class="metrics" aria-label="设备统计"></section>
  <section id="overview-3d-panel" class="panel ov3d-panel" aria-labelledby="ov3d-title">
-  <header class="ov3d-header">
-   <div class="ov3d-title-group">
-    <h2 id="ov3d-title">昆明地块 3D 实时态势</h2>
-    <span id="ov3d-scope-badge" class="ov3d-scope-badge">正在读取地块分布…</span>
-   </div>
-   <div class="ov3d-controls">
-    <div class="ov3d-chips" id="ov3d-chips" role="group" aria-label="地图状态筛选">
-     <button type="button" class="active" data-ov3d-filter="all">全部地块</button>
-     <button type="button" data-ov3d-filter="offline">离线告警</button>
-     <button type="button" data-ov3d-filter="incomplete">信息缺失</button>
-     <button type="button" data-ov3d-filter="unlaunched">未上线</button>
-    </div>
-    <div class="ov3d-btns">
-     <button type="button" id="ov3d-mode-3d" class="active" title="3D 立体视角">3D 立体</button>
-     <button type="button" id="ov3d-mode-top" title="高空俯视">俯视</button>
-     <button type="button" id="ov3d-orbit" title="360° 自动环绕">巡航</button>
-     <button type="button" id="ov3d-reset" title="复位视角">复位</button>
-     <button type="button" id="ov3d-fullscreen" class="ov3d-btn-primary" title="全屏展示 3D 态势">全屏展示</button>
-    </div>
-   </div>
-  </header>
-  <div class="ov3d-body">
-   <div class="ov3d-stage-wrap" id="ov3d-stage-wrap">
-    <canvas id="ov3d-canvas" aria-label="昆明 3D 地块设备态势地图"></canvas>
-    <div id="ov3d-loading" class="ov3d-loading" role="status">正在加载昆明 3D 立体底图…</div>
-    <div id="ov3d-tooltip" class="ov3d-tooltip" hidden></div>
-    <div class="ov3d-stage-hud">
-     <div class="ov3d-legend">
-      <span><i style="background:#138770"></i>在线</span>
-      <span><i style="background:#cf6658"></i>离线</span>
-      <span><i style="background:#bb8b37"></i>信息缺失</span>
-      <span><i style="background:#6086ad"></i>未上线</span>
+  <div class="ov3d-stage-wrap" id="ov3d-stage-wrap">
+   <canvas id="ov3d-canvas" aria-label="昆明 3D 地块设备态势地图"></canvas>
+   <div id="ov3d-loading" class="ov3d-loading" role="status">正在加载昆明 3D 立体底图…</div>
+   <div id="ov3d-tooltip" class="ov3d-tooltip" hidden></div>
+
+   <header class="ov3d-float-top">
+    <div class="ov3d-brand-strip">
+     <div class="ov3d-title-row">
+      <span class="ov3d-live-dot" aria-hidden="true"></span>
+      <h2 id="ov3d-title">昆明地块 3D 实时态势</h2>
+      <span id="ov3d-scope-badge" class="ov3d-scope-badge">加载中…</span>
      </div>
-     <div class="ov3d-zoom">
-      <button type="button" id="ov3d-zin" aria-label="放大" title="放大">+</button>
-      <button type="button" id="ov3d-zout" aria-label="缩小" title="缩小">−</button>
-     </div>
-     <span class="ov3d-hint">左键 360° 旋转 · 右键/Shift 平移 · 滚轮缩放 · 点击光柱下钻</span>
+     <div id="ov3d-kpis" class="ov3d-kpis" aria-label="核心运行指标"></div>
     </div>
+
+    <div class="ov3d-controls">
+     <div class="ov3d-chips" id="ov3d-chips" role="group" aria-label="地图状态筛选">
+      <button type="button" class="active" data-ov3d-filter="all">全部</button>
+      <button type="button" data-ov3d-filter="offline">离线</button>
+      <button type="button" data-ov3d-filter="incomplete">缺失</button>
+      <button type="button" data-ov3d-filter="unlaunched">未上线</button>
+     </div>
+     <div class="ov3d-btns">
+      <button type="button" id="ov3d-mode-3d" class="active" title="3D 立体视角">3D</button>
+      <button type="button" id="ov3d-mode-top" title="高空俯视">俯视</button>
+      <button type="button" id="ov3d-orbit" title="360° 自动环绕">巡航</button>
+      <button type="button" id="ov3d-reset" title="复位视角">复位</button>
+      <button type="button" id="ov3d-fullscreen" class="ov3d-btn-primary" title="全屏展示 3D 态势">全屏</button>
+     </div>
+    </div>
+   </header>
+
+   <div class="ov3d-stage-hud">
+    <div class="ov3d-legend">
+     <span><i style="background:#2dd8aa"></i>在线</span>
+     <span><i style="background:#f26c5c"></i>离线</span>
+     <span><i style="background:#f2b64a"></i>信息缺失</span>
+     <span><i style="background:#7ea8c6"></i>未上线</span>
+    </div>
+    <div class="ov3d-zoom">
+     <button type="button" id="ov3d-zin" aria-label="放大" title="放大">+</button>
+     <button type="button" id="ov3d-zout" aria-label="缩小" title="缩小">−</button>
+    </div>
+    <span class="ov3d-hint">左键 360° 旋转 · 右键平移 · 滚轮缩放 · 点击光柱下钻</span>
    </div>
-   <aside class="ov3d-rail" aria-label="地块列表与下钻明细">
+
+   <button type="button" id="ov3d-rail-toggle" class="ov3d-rail-toggle" aria-label="展开或收起地块列表" title="收起/展开地块面板">›</button>
+   <aside id="ov3d-rail" class="ov3d-rail" aria-label="地块列表与下钻明细">
     <div id="ov3d-rail-list" class="ov3d-rail-view">
      <div class="ov3d-rail-head">
-      <h3>地块实时态势榜</h3>
-      <span id="ov3d-plot-count" class="muted">0 个地块</span>
+      <h3>地块实时态势</h3>
+      <span id="ov3d-plot-count" class="ov3d-rail-sub">0 个</span>
      </div>
      <div class="ov3d-rail-tools">
-      <input id="ov3d-search" type="search" placeholder="搜索地块或行政区…" aria-label="搜索地图地块">
+      <input id="ov3d-search" type="search" placeholder="搜索地块或区县…" aria-label="搜索地图地块">
       <select id="ov3d-sort" aria-label="排序方式">
        <option value="offline">离线最多</option>
        <option value="total">设备最多</option>
@@ -130,9 +136,9 @@
      <div class="ov3d-rail-head">
       <div>
        <h3 id="ov3d-detail-name">—</h3>
-       <p id="ov3d-detail-sub" class="muted"></p>
+       <p id="ov3d-detail-sub" class="ov3d-rail-sub"></p>
       </div>
-      <button type="button" id="ov3d-detail-back" class="secondary ov3d-back-btn">返回榜单</button>
+      <button type="button" id="ov3d-detail-back" class="ov3d-ghost-btn">返回</button>
      </div>
      <div id="ov3d-detail-stats" class="ov3d-dstats"></div>
      <div class="ov3d-rate-box">
@@ -140,24 +146,25 @@
       <div id="ov3d-detail-stack" class="ov3d-stack-bar" aria-hidden="true"></div>
      </div>
      <div class="ov3d-machines-box">
-      <span class="muted">关联终端心跳</span>
+      <span class="ov3d-rail-sub">关联终端心跳</span>
       <div id="ov3d-detail-machines" class="ov3d-machines"></div>
      </div>
      <div class="ov3d-cam-head">
-      <span>点位实时明细</span>
+      <span>点位明细</span>
       <select id="ov3d-cam-filter" aria-label="筛选该地块点位状态">
-       <option value="">全部状态</option>
-       <option value="offline">仅看离线</option>
-       <option value="healthy">仅看在线</option>
-       <option value="incomplete">信息缺失</option>
+       <option value="">全部</option>
+       <option value="offline">离线</option>
+       <option value="healthy">在线</option>
+       <option value="incomplete">缺失</option>
       </select>
      </div>
      <div id="ov3d-cam-list" class="ov3d-scroll"></div>
-     <button type="button" id="ov3d-open-ledger" class="primary ov3d-ledger-btn">进入摄像头台账 →</button>
+     <button type="button" id="ov3d-open-ledger" class="ov3d-ledger-btn">进入摄像头台账 →</button>
     </div>
    </aside>
   </div>
  </section>
+ <section id="metrics" class="metrics" aria-label="设备统计"></section>
  <section id="overview-panels" class="overview-panels">
  <article class="panel health-panel"><div class="panel-title"><h2>设备状态分布</h2><span class="muted">仅按标准地块 / 子地块统计</span></div><div class="health-content"><div id="health-donut" class="donut"><div><strong id="health-rate">—</strong><span>摄像头在线占比</span></div></div><div id="status-legend" class="status-legend"></div></div><div class="panel-foot"><span class="small-dot"></span><span id="health-scope-summary"></span><div id="runtime-tags"></div></div></article>
  <article class="panel health-panel"><div class="panel-title"><h2>终端状态分布</h2><span class="muted">按终端心跳</span></div><div class="health-content"><div id="terminal-donut" class="donut"><div><strong id="terminal-rate">—</strong><span>终端在线占比</span></div></div><div id="terminal-legend" class="status-legend"></div></div><div class="terminal-rollout"><button type="button" id="unlaunched-link" class="text-button" aria-haspopup="dialog">未上线地块</button><strong id="unlaunched-count">—</strong></div><div class="panel-foot">在线率按已启用、未撤销且有心跳记录的终端计算。未上线地块尚无终端上报心跳。</div></article>
