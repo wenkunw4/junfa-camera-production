@@ -20,18 +20,21 @@
       healthy:    { base: [45, 216, 170],  hex: '#2dd8aa', glow: 'rgba(45, 216, 170, 0.55)',  label: '在线' },
       offline:    { base: [242, 108, 92],  hex: '#f26c5c', glow: 'rgba(242, 108, 92, 0.62)',  label: '离线' },
       incomplete: { base: [242, 182, 74],  hex: '#f2b64a', glow: 'rgba(242, 182, 74, 0.52)',  label: '信息缺失' },
+      unknown: { base: [152,131,219], hex: '#9883db', glow: 'rgba(152,131,219,0.4)', label: '待确认' },
       unlaunched: { base: [126, 168, 198], hex: '#7ea8c6', glow: 'rgba(126, 168, 198, 0.42)', label: '未上线' },
     },
     light: {
       healthy:    { base: [19, 148, 122],  hex: '#138770', glow: 'rgba(19, 135, 112, 0.45)',  label: '在线' },
       offline:    { base: [212, 92, 77],   hex: '#cf6658', glow: 'rgba(207, 102, 88, 0.50)',  label: '离线' },
       incomplete: { base: [204, 146, 46],  hex: '#bb8b37', glow: 'rgba(187, 139, 55, 0.45)',  label: '信息缺失' },
+      unknown: { base: [152,131,219], hex: '#9883db', glow: 'rgba(152,131,219,0.4)', label: '待确认' },
       unlaunched: { base: [104, 138, 173], hex: '#6086ad', glow: 'rgba(96, 134, 173, 0.40)',  label: '未上线' },
     },
     dark: {
       healthy:    { base: [22, 224, 180],  hex: '#16e0b4', glow: 'rgba(22, 224, 180, 0.55)',  label: '在线' },
       offline:    { base: [255, 86, 107],  hex: '#ff566b', glow: 'rgba(255, 86, 107, 0.62)',  label: '离线' },
       incomplete: { base: [247, 183, 66],  hex: '#f7b742', glow: 'rgba(247, 183, 66, 0.52)',  label: '信息缺失' },
+      unknown: { base: [152,131,219], hex: '#9883db', glow: 'rgba(152,131,219,0.4)', label: '待确认' },
       unlaunched: { base: [104, 146, 188], hex: '#6892bc', glow: 'rgba(104, 146, 188, 0.42)', label: '未上线' },
     },
   };
@@ -398,6 +401,7 @@
     const healthy = Math.max(0, Number(site.healthy) || 0);
     const offline = Math.max(0, Number(site.offline) || 0);
     const incomplete = Math.max(0, Number(site.incomplete) || 0);
+    const unknown = Math.max(0, Number(site.unknown) || 0);
     const unlaunched = Math.max(0, Number(site.unlaunched) || 0);
     const height = total > 0 ? clamp(15 + Math.sqrt(total) * 4.2, 16, 78) : 10;
     const radius = clamp(2.8 + Math.sqrt(total) * 0.18, 3.0, 5.2);
@@ -410,9 +414,10 @@
       ['offline', offline],
       ['incomplete', incomplete],
       ['unlaunched', unlaunched],
+      ['unknown', unknown],
     ];
     let z0 = 0;
-    const sum = Math.max(1, healthy + offline + incomplete + unlaunched);
+    const sum = Math.max(1, healthy + offline + incomplete + unlaunched + unknown);
     for (const [kind, count] of order) {
       if (!count) continue;
       const h = (count / sum) * height;
@@ -430,6 +435,7 @@
     else if (offline > 0 && offline > incomplete) primary = 'offline';
     else if (incomplete > healthy) primary = 'incomplete';
 
+    if (unknown > healthy && primary === 'healthy') primary = 'unknown';
     const onlineRate = total > 0 ? healthy / total : 0;
     return { height, radius, segments, primary, hasOfflineTerminal, onlineRate };
   }

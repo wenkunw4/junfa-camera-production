@@ -86,7 +86,7 @@
     <div class="ov3d-controls">
      <div class="ov3d-chips" id="ov3d-chips" role="group" aria-label="地图状态筛选">
       <button type="button" class="active" data-ov3d-filter="all">全部</button>
-      <button type="button" data-ov3d-filter="offline">离线</button>
+      <button type="button" data-ov3d-filter="offline">离线</button><button type="button" data-ov3d-filter="unknown">待确认</button>
       <button type="button" data-ov3d-filter="incomplete">缺失</button>
       <button type="button" data-ov3d-filter="unlaunched">未上线</button>
      </div>
@@ -153,7 +153,7 @@
       <span>点位明细</span>
       <select id="ov3d-cam-filter" aria-label="筛选该地块点位状态">
        <option value="">全部</option>
-       <option value="offline">离线</option>
+       <option value="offline_total">离线合计</option><option value="unknown">待确认</option>
        <option value="healthy">在线</option>
        <option value="incomplete">缺失</option>
       </select>

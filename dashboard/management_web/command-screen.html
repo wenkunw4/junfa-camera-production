@@ -25,7 +25,7 @@
     </select>
     <div class="chip-group" id="status-chips" role="group" aria-label="状态筛选">
       <button type="button" class="chip active" data-filter="all">全部地块</button>
-      <button type="button" class="chip" data-filter="offline">离线告警</button>
+      <button type="button" class="chip" data-filter="offline">离线告警</button><button type="button" class="chip" data-filter="unknown">待确认</button>
       <button type="button" class="chip" data-filter="incomplete">信息缺失</button>
       <button type="button" class="chip" data-filter="unlaunched">未上线</button>
     </div>
@@ -160,7 +160,7 @@
         <h2>点位实时明细</h2>
         <select id="detail-cam-filter" class="cmd-select" style="height:24px;font-size:11px;padding:0 6px" aria-label="筛选点位状态">
           <option value="">全部状态</option>
-          <option value="offline">仅看离线</option>
+          <option value="offline_total">仅看离线</option><option value="unknown">待确认</option>
           <option value="healthy">仅看在线</option>
           <option value="incomplete">信息缺失</option>
           <option value="unlaunched">未上线</option>

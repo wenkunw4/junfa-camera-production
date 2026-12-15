@@ -63,7 +63,8 @@
   function filteredSites() {
     const all = (state.snapshot?.sites || []).filter(s => s.plot);
     return all.filter(s => {
-      if (state.statusFilter === 'offline' && !(s.offline > 0 || (s.machines || []).some(m => m.heartbeat && !m.online))) return false;
+      if (state.statusFilter === 'offline' && !s.offline_total) return false;
+      if (state.statusFilter === 'unknown' && !s.unknown) return false;
       if (state.statusFilter === 'incomplete' && !(s.incomplete > 0)) return false;
       if (state.statusFilter === 'unlaunched' && !(s.unlaunched > 0)) return false;
       return true;
@@ -76,6 +77,7 @@
       ['#16e0b4', counts.healthy || 0],
       ['#ff566b', counts.offline || 0],
       ['#f7b742', counts.incomplete || 0],
+      ['#9883db', counts.unknown || 0],
       ['#6892bc', counts.unlaunched || 0],
     ];
     el.innerHTML = segs
@@ -95,9 +97,9 @@
 
     const kpis = [
       ['healthy', '在线摄像头', s.healthy || 0, 'all'],
-      ['offline', '离线摄像头', s.offline || 0, 'offline'],
-      ['incomplete', '信息缺失', s.incomplete || 0, 'incomplete'],
-      ['unlaunched', '未上线设备', s.unlaunched || 0, 'unlaunched'],
+      ['offline', '离线摄像头', s.offline_total || 0, 'offline'],
+      ['incomplete', '其中资料不全', s.incomplete || 0, 'incomplete'],
+      ['unknown', '待确认', s.unknown || 0, 'unknown'],
     ];
     $('kpi-grid').innerHTML = kpis.map(([cls, label, val, filter]) => `
       <button type="button" class="kpi-tile ${cls}" data-kpi-filter="${filter}">
@@ -114,7 +116,7 @@
       .sort((a, b) => b[1] - a[1]);
     const offSum = offItems.reduce((acc, [, c]) => acc + c, 0);
     const offMax = Math.max(1, offItems[0]?.[1] || 1);
-    $('offline-total-sub').textContent = `${fmtCount(s.offline || 0)} 台离线`;
+    $('offline-total-sub').textContent = `${fmtCount(s.offline_total || 0)} 台离线`;
     $('offline-reasons').innerHTML = offItems.length
       ? offItems.slice(0, 5).map(([name, cnt]) => `
         <div class="bar-item">
@@ -201,14 +203,14 @@
     });
 
     list.sort((a, b) => {
-      if (state.sort === 'total') return (b.total - a.total) || (b.offline - a.offline);
+      if (state.sort === 'total') return (b.total - a.total) || (b.offline_total - a.offline_total);
       if (state.sort === 'incomplete') return (b.incomplete - a.incomplete) || (b.total - a.total);
       if (state.sort === 'rate_asc') {
         const ra = a.total ? a.healthy / a.total : 1;
         const rb = b.total ? b.healthy / b.total : 1;
         return (ra - rb) || (b.total - a.total);
       }
-      return (b.offline - a.offline) || (b.incomplete - a.incomplete) || (b.total - a.total);
+      return (b.offline_total - a.offline_total) || (b.incomplete - a.incomplete) || (b.total - a.total);
     });
 
     $('plot-list-count').textContent = `${list.length} 个`;
@@ -228,12 +230,13 @@
             </div>
             <div class="plot-row-sub">
               <span>${esc(meta.district || '昆明主城')} · 终端 ${onM}/${totM}</span>
-              <span>${s.offline ? `<b style="color:#ff566b">离线 ${s.offline}</b>` : s.incomplete ? `<b style="color:#f7b742">缺失 ${s.incomplete}</b>` : s.unlaunched ? '未上线' : '<b style="color:#16e0b4">正常</b>'}</span>
+              <span>${s.offline_total ? `<b style="color:#ff566b">离线 ${s.offline_total}</b>` : s.incomplete ? `<b style="color:#f7b742">缺失 ${s.incomplete}</b>` : s.unlaunched ? '未上线' : s.unknown ? '待确认 ' + s.unknown : '<b style="color:#16e0b4">正常</b>'}</span>
             </div>
             <div class="plot-mini-bar">
               ${s.healthy ? `<span style="width:${(s.healthy / total * 100).toFixed(1)}%;background:#16e0b4"></span>` : ''}
               ${s.offline ? `<span style="width:${(s.offline / total * 100).toFixed(1)}%;background:#ff566b"></span>` : ''}
               ${s.incomplete ? `<span style="width:${(s.incomplete / total * 100).toFixed(1)}%;background:#f7b742"></span>` : ''}
+              ${s.unknown ? `<span style="width:${(s.unknown / total * 100).toFixed(1)}%;background:#9883db"></span>` : ''}
               ${s.unlaunched ? `<span style="width:${(s.unlaunched / total * 100).toFixed(1)}%;background:#6892bc"></span>` : ''}
             </div>
           </button>
@@ -263,9 +266,9 @@
       <div class="tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')} · 终端 ${onM}/${totM} 在线</div>
       <div class="tip-grid">
         <div><span>在线</span><b style="color:#16e0b4">${fmtCount(s.healthy)}</b></div>
-        <div><span>离线</span><b style="color:#ff566b">${fmtCount(s.offline)}</b></div>
-        <div><span>缺失</span><b style="color:#f7b742">${fmtCount(s.incomplete)}</b></div>
-        <div><span>未上线</span><b style="color:#8cb5df">${fmtCount(s.unlaunched)}</b></div>
+        <div><span>离线</span><b style="color:#ff566b">${fmtCount(s.offline_total)}</b></div>
+        <div><span>其中缺失</span><b style="color:#f7b742">${fmtCount(s.incomplete)}</b></div>
+        <div><span>待确认</span><b style="color:#8cb5df">${fmtCount(s.unknown || 0)}</b></div>
       </div>
       <div class="tip-foot">在线率 ${fmtPct(s.healthy, s.total)} · 点击飞镜查看明细</div>
     `;
@@ -309,9 +312,9 @@
     renderStackBar($('detail-stack'), s, s.total);
     $('detail-4stats').innerHTML = `
       <div class="d-stat"><b style="color:#16e0b4">${s.healthy}</b><span>在线</span></div>
-      <div class="d-stat"><b style="color:#ff566b">${s.offline}</b><span>离线</span></div>
-      <div class="d-stat"><b style="color:#f7b742">${s.incomplete}</b><span>缺失</span></div>
-      <div class="d-stat"><b style="color:#8cb5df">${s.unlaunched}</b><span>未上线</span></div>
+      <div class="d-stat"><b style="color:#ff566b">${s.offline_total}</b><span>离线</span></div>
+      <div class="d-stat"><b style="color:#f7b742">${s.incomplete}</b><span>其中缺失</span></div>
+      <div class="d-stat"><b style="color:#8cb5df">${s.unknown || 0}</b><span>待确认</span></div>
     `;
 
     const machines = s.machines || [];
@@ -357,7 +360,7 @@
       return;
     }
     const items = rows.map(r => {
-      const detail = r.status === 'offline'
+      const detail = r.status === 'unknown' ? r.runtime_detail : r.status === 'offline'
         ? (r.offline_reason || runtimeErrors[r.runtime_error] || '离线')
         : r.status === 'healthy'
           ? (r.analysis_status || '在线')
