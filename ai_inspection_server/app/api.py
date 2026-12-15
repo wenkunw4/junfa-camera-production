@@ -313,6 +313,23 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         if body.version:
             values["cur_version"] = body.version[:32]
         sig = tick_sig(body.stats)
+        # Only the hub can attest to the preceding heartbeat and its receipt time.
+        stats = dict(body.stats)
+        stats.pop("_previous_relay_at", None)
+        previous = m.get("last_heartbeat_at")
+        if (previous and body.version and body.version == m.get("cur_version")
+                and not body.config_stale and not m.get("config_stale")
+                and central_frames.relay_ready(m) and body.stats.get("fleet_relay") is True
+                and body.stats.get("relay_only") is True and sig):
+            try:
+                before = json.loads(m["stats_json"])
+                if (before.get("started_at") == stats["started_at"]
+                        and int(before["last_tick_at"]) < int(stats["last_tick_at"])
+                        and 60 <= (now-previous).total_seconds() <= 900):
+                    stats["_previous_relay_at"] = previous.isoformat()
+            except (KeyError, ValueError, TypeError, OverflowError):
+                pass
+        values["stats_json"] = json.dumps(stats, ensure_ascii=False)[:20000]
         was_offline = (m.get("last_heartbeat_at") is None
                        or (now - m["last_heartbeat_at"]).total_seconds() > runtime_settings.offline_minutes(conn, cfg.api.heartbeat_offline_min) * 60)
         if "tick_sig" in m and (sig != (m.get("tick_sig") or "") or was_offline):

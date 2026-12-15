@@ -345,10 +345,17 @@ if (kind==="releases") {
   const cards=document.querySelectorAll("#progress [data-group]");
   let group="", requestId=0;
   function groupOf(row) {
-    if (["版本已确认","已超过目标版本"].includes(row.status)) return "已完成";
-    if (["升级失败","版本与失败回执冲突"].includes(row.status)) return "升级失败";
-    if (["待客户端领取","配置已下发","待接入中台","已回报，待确认版本","目标版本已上报，待升级回执"].includes(row.status)) return "进行中";
+    if (["版本已确认","版本已确认（心跳复核）","已超过目标版本"].includes(row.status)) return "已完成";
+    if (row.status==="升级失败") return "升级失败";
+    if (["目标版本已上报，待心跳复核","版本与失败回执冲突","待客户端领取","配置已下发","待接入中台","已回报，待确认版本","目标版本已上报，待升级回执"].includes(row.status)) return "进行中";
     return "";
+  }
+  function receipt(cell,row) {
+    if(!row.receipt_history)return;
+    const info=document.createElement("details"), title=document.createElement("summary");
+    title.textContent="历史失败回执 · "+when(row.reported_at);
+    info.append(title,document.createTextNode([row.result,row.error_log].filter(Boolean).join(" · ")));
+    cell.append(info);
   }
   function drawProgress() {
     const scoped=clients.filter(row=>row.target_version===versions.value);
@@ -364,8 +371,9 @@ if (kind==="releases") {
     for (const row of subset) {
       const tr=body.insertRow();
       for (const value of [row.machine_id,[row.plot,row.sub_plot].filter(Boolean).join(" / "),row.cur_version,row.status,
-                           [row.result,row.error_log].filter(Boolean).join("\n"),when(row.reported_at)])
+                           row.receipt_history?"最近心跳 "+when(row.last_heartbeat_at):[row.result,row.error_log].filter(Boolean).join("\n"),when(row.reported_at)])
         tr.insertCell().textContent=value || "—";
+      receipt(tr.cells[4],row);
     }
     if (!subset.length) {
       const cell=body.insertRow().insertCell();
@@ -466,7 +474,8 @@ if (kind==="releases") {
         row.cur_version || "待上报",row.target_version,row.status || "未发布",when(row.last_heartbeat_at)]) {
         tr.insertCell().textContent=value || "—";
       }
-      for (const value of [row.result,row.error_log,row.reported_at && ("结果上报 "+when(row.reported_at))]) {
+      receipt(tr.cells[5],row);
+      if(!row.receipt_history) for (const value of [row.result,row.error_log,row.reported_at && ("结果上报 "+when(row.reported_at))]) {
         if (!value) continue;
         const info=document.createElement("small");
         info.textContent=value;

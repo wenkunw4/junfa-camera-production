@@ -1,4 +1,6 @@
 """Admin publishing and status for individually registered clients."""
+import datetime as dt
+import json
 import re
 from urllib.parse import urlsplit
 
@@ -37,7 +39,14 @@ def clients(request: Request):
     from ai_inspection_server.app.client_releases import version_tuple
 
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
-        rows = db.query(conn, CLIENTS + " ORDER BY m.plot,m.sub_plot,m.machine_id")
+        rows = db.query(conn, CLIENTS.replace("SELECT ", "SELECT m.stats_json, ", 1) + " ORDER BY m.plot,m.sub_plot,m.machine_id")
+        evidence = {}
+        for row in rows:
+            raw = row.pop("stats_json")
+            try:
+                evidence[row["client_id"]] = dt.datetime.fromisoformat(json.loads(raw or "{}")["_previous_relay_at"])
+            except (KeyError, TypeError, ValueError):
+                pass
         rows = digital_scope.filter_plots(rows, digital_scope.plots(conn))
         from ai_inspection_server.app.plot_projects import mapping
         projects = mapping(conn)
@@ -57,8 +66,12 @@ def clients(request: Request):
             continue
         target, current = version_tuple(release["target_version"]), version_tuple(row["cur_version"])
         failed = bool(release["error_log"] or "失败" in (release["result"] or ""))
-        if current == target and failed:
-            status = "版本与失败回执冲突"
+        if current == target and current and failed:
+            previous = evidence.get(row["client_id"])
+            recovered = bool(previous and release["reported_at"] and
+                             previous > max(release["reported_at"],release["published_at"]))
+            status = "版本已确认（心跳复核）" if recovered else "目标版本已上报，待心跳复核"
+            row["receipt_history"] = True
         elif current == target:
             status = "版本已确认" if "成功" in (release["result"] or "") else "目标版本已上报，待升级回执"
         elif current > target:

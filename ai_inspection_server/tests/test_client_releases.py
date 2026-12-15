@@ -7,7 +7,9 @@ from app import clock, db, enroll
 from conftest import API, PLOT_A
 
 
-def test_registered_clients_receive_only_their_release_and_own_result(client, conn, ctx, machine, monkeypatch):
+def test_registered_clients_receive_only_their_release_and_own_result(client, conn, ctx, machine, monkeypatch, now):
+    from ai_inspection_server.app import clock as dashboard_clock
+    monkeypatch.setattr(dashboard_clock,"now",now.now)
     from app.api import register_machine
     from dashboard.app.api import client_releases, config_maintenance
     from dashboard.app.api.auth import CurrentUser, load_user
@@ -83,6 +85,14 @@ def test_registered_clients_receive_only_their_release_and_own_result(client, co
     heartbeat(machine, "3.0.1", {"record_id":first, "result":"失败", "err_log":"SHA256 校验失败"})
     assert clients()["gyh-01"]["error_log"] == "SHA256 校验失败"
     assert clients()["gyh-01"]["status"] == "升级失败"
+    for i,expected in [(1,"目标版本已上报，待心跳复核"),(2,"版本已确认（心跳复核）")]:
+        now.tick(minutes=5)
+        stats=dict(relay_only=True,fleet_relay=True,started_at=11,last_tick_at=100*i)
+        assert client.post(API+"/heartbeat",headers=machine,json=dict(version=data["version"],stats=stats)).status_code==200
+        state=clients()["gyh-01"]
+        assert state["status"]==expected and state["receipt_history"] and "stats_json" not in state
+    heartbeat(machine,"3.0.1")
+    assert clients()["gyh-01"]["status"]=="升级失败"
     assert db.scalar(conn, "SELECT SUM(upgrade_pending) FROM ai_inspection_machine") == 0
 
     next_release = {**data, "client_ids":list(ids.values()), "version":"3.0.3"}
