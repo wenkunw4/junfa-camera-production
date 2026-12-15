@@ -29,3 +29,19 @@ def test_decode_copied_frame(codec,tmp_path,monkeypatch):
     db=sqlite3.connect("rounds.db")
     assert db.execute("SELECT outcome FROM rounds").fetchone()==("正常",)
     db.close()
+
+
+@pytest.mark.parametrize("connected, expected", [(True, "capture_connected"), (False, "stream_unreachable")])
+def test_ambiguous_frame_failure_checks_local_connection(monkeypatch, connected, expected):
+    from unittest.mock import MagicMock
+    runtime = MagicMock()
+    runtime.package = {"points":[{"record_id":"p","link":"rtsp://camera:8554/401"}]}
+    probe = MagicMock()
+    if not connected:
+        probe.side_effect = TimeoutError()
+    monkeypatch.setattr(central.socket, "create_connection", probe)
+    monkeypatch.setattr(central.RTSPCapture, "_find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 1, b"", b"rtsp://camera:8554/401 I/O error"))
+    central.forward(runtime, {"point":"p","id":"t"})
+    probe.assert_called_once_with(("camera",8554), timeout=1)
+    assert runtime.client._request.call_args.kwargs["params"]["error"] == expected

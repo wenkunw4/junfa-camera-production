@@ -29,9 +29,9 @@ def test_ai_failure_never_claims_completed(site,failure,code):
 
 
 @pytest.mark.parametrize('error,status,code',[
-    ('ffmpeg 截图超时','offline','stream_timeout'),
+    ('ffmpeg 截图超时','error','stream_timeout'),
     ('RTSP 鉴权失败','offline','stream_auth'),
-    ('RTSP 路径不存在','offline','stream_path'),
+    ('RTSP 路径不存在','error','stream_path'),
     ('RTSP 连接失败','offline','stream_unreachable'),
     ('找不到 ffmpeg','error','capture_error')])
 def test_capture_failure_is_separate_from_ai(site,monkeypatch,error,status,code):

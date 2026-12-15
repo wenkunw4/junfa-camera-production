@@ -6,11 +6,11 @@ window.renderRuntimeFilters = function (container, select, groups, active, onSel
     const group = document.createElement("div");
     group.className = "runtime-tags";
     const title = document.createElement("b");
-    title.textContent = parent === "healthy" ? "在线分析" : "离线原因";
+    title.textContent = ({healthy:"在线巡检",offline:"离线原因",unknown:"待确认"})[parent];
     group.append(title);
     for (const [label, count] of Object.entries(counts)) {
-      if (!count && active !== label && !["分析成功","分析失败","取流连接失败","账号或密码校验失败"].includes(label)) continue;
-      const caption = label === "客户端离线" ? "终端心跳超时" : label;
+      if (!count && active !== label && parent !== "offline" && !["分析成功","分析失败","在线截图失败"].includes(label)) continue;
+      const caption = label;
       const option = new Option(caption, label);
       option.dataset.runtimeOption = "";
       select.add(option);

@@ -11,7 +11,9 @@ from pymysql import MySQLError
 
 from . import cells, clock, db, digital_scope, point_runtime, runtime_settings
 
-LABELS = {"healthy": "在线", "offline": "离线", "incomplete": "信息缺失", "unlaunched": "未上线"}
+from .capture_status import AUTH, NETWORK, CAPTURE, capture_status
+
+LABELS = {"unknown": "待确认", "healthy": "在线", "offline": "离线", "incomplete": "信息缺失", "unlaunched": "未上线"}
 
 
 def value(fields, *names):
@@ -106,43 +108,37 @@ def classify(point, hosts=None, now=None):
 
 
 def runtime_labels(state, sample, hosts):
-    runtime_error = sample['error_code'] if sample else ''
-    phase = sample['run_status'] if sample else ''
-    analysis = '待上报'
-    reason = ''
-    if state not in ('incomplete', 'unlaunched'):
-        if any(h['heartbeat'] for h in hosts) and not any(h['online'] for h in hosts):
-            state, reason = 'offline', '客户端离线'
-        elif phase == 'offline':
-            state = 'offline'
-            reason = {'stream_auth': '账号或密码校验失败', 'stream_path': '取流路径不存在',
-                      'stream_timeout': '取流超时', 'stream_unreachable': '取流连接失败'}.get(runtime_error, '原因待上报')
-        elif phase == 'online' or runtime_error.startswith('ai_'):
-            state = 'healthy'
-            analysis = ('等待分析结果' if runtime_error == 'ai_pending' else
-                        '分析失败' if runtime_error else '分析成功' if sample['last_ai_at'] else '待上报')
-        elif runtime_error == 'capture_error':
-            analysis = '截图失败，本轮未分析'
-        elif phase == 'checking':
-            analysis = '等待截图结果'
-        if state == 'offline' and not reason:
-            reason = '截图处理失败' if runtime_error == 'capture_error' else '原因待上报'
-    return state, reason, analysis, runtime_error
+    code = sample["error_code"] if sample else ""
+    phase = sample["run_status"] if sample else ""
+    if state in ("incomplete", "unlaunched"):
+        return state, "", "待上报", code
+    if hosts and not any(h["heartbeat"] for h in hosts):
+        return "unlaunched", "", "待上报", code
+    if hosts and not any(h["online"] for h in hosts):
+        return "offline", "客户端离线", "待上报", code
+    if not sample:
+        return ("unknown" if hosts else "unlaunched"), "", "待上报", ""
+    if code.startswith("stream_") or code == "capture_error":
+        state, label = capture_status(code, sample.get("error_detail") or "")
+        if state == "offline":
+            return state, label, "待上报", code
+        return state, "", label, code
+    if phase == "online" or code.startswith("ai_"):
+        analysis = ("等待分析结果" if code == "ai_pending" else
+                    "分析失败" if code else "分析成功" if sample["last_ai_at"] else "等待分析结果")
+        return "healthy", "", analysis, code
+    return "unknown", "", "等待截图结果" if phase == "checking" else "待上报", code
 
 
-# 二级筛选沿用 runtime_labels 的判定，保持卡片、分页明细和点位维护一致。
 RUNTIME_DETAILS = {
-    "healthy": ("分析成功", "分析失败", "等待分析结果", "等待截图结果", "截图失败，本轮未分析", "待上报"),
-    "offline": ("取流连接失败", "账号或密码校验失败", "客户端离线", "取流超时", "取流路径不存在", "截图处理失败", "原因待上报"),
+    "healthy": ("分析成功", "分析失败", "等待分析结果", CAPTURE, "取流路径不存在"),
+    "offline": (NETWORK, AUTH, "资料不全", "客户端离线", "客户端未上线"),
+    "unknown": ("取帧失败，连接待确认", "中台未收到视频帧", "取流超时，连接待确认", "等待截图结果", "待上报"),
 }
 
 
 def runtime_detail(state, reason, analysis):
-    if state == "healthy":
-        return analysis
-    if state == "offline":
-        return reason
-    return ""
+    return {"incomplete": "资料不全", "unlaunched": "客户端未上线", "offline": reason}.get(state, analysis)
 
 
 def safe_error(message, credentials):
@@ -256,7 +252,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
     rows = [r for r in all_rows if (not plot or r["plot"] == plot)
             and (sub_plot is None or r["sub_plot"] == sub_plot)
             and (not brand or r["brand"] == brand) and (not scene or r["scene"] == scene)
-            and (not status or r["status"] == status or r["runtime_detail"] == status)
+            and (not status or r["status"] == status or r["runtime_detail"] == status or (status == "offline_total" and r["status"] in ("offline","incomplete","unlaunched")))
             and (not incomplete or r["status"] == "incomplete")
             and (not needle or needle in " ".join(str(r[k]) for k in ("name", "code", "id", "ip", "plot", "sub_plot", "brand")).casefold())]
     page_rows = rows[(page - 1) * size:page * size]
@@ -271,7 +267,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         for r in scope_rows:
             key = r["plot"]
             group = groups.setdefault(key, {"plot": key, "sub_plot": "", "total": 0,
-                "healthy": 0, "offline": 0, "incomplete": 0, "unlaunched": 0,
+                "unknown": 0, "healthy": 0, "offline": 0, "incomplete": 0, "unlaunched": 0,
                 "missing": 0, "machines": [], "sub_plots": []})
             ids = {m["id"] for m in group["machines"]}
             group["machines"].extend(m for m in r["machines"] if m["id"] not in ids)
@@ -280,7 +276,9 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             group["total"] += 1
             group[r["status"]] += 1
             group["missing"] += bool(r["missing"])
-        sites = sorted(groups.values(), key=lambda g: (-g["offline"], -g["total"], g["plot"], g["sub_plot"]))
+        for group in groups.values():
+            group["offline_total"] = group["offline"] + group["incomplete"] + group["unlaunched"]
+        sites = sorted(groups.values(), key=lambda g: (-g["offline_total"], -g["total"], g["plot"], g["sub_plot"]))
         distinct_hosts = {
             m["id"]: dict(m, plot=site_plot, sub_plot=site_sub_plot)
             for (site_plot, site_sub_plot), hosts in by_site.items()
@@ -299,7 +297,8 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         selected["runtime_details"] = {parent: {label: detail_counts[label] for label in labels}
                                        for parent, labels in RUNTIME_DETAILS.items()}
         selected.update(total=len(scope_rows), sites=len(rollout_sites) if track_rollout else sum(bool(g['plot']) for g in sites),
-                        eligible=counts['healthy']+counts['offline'],
+                        eligible=counts['healthy']+counts['offline']+counts['unknown'],
+                        offline_total=counts['offline']+counts['incomplete']+counts['unlaunched'],
                         runtime_reported=sum(bool(r['runtime_at']) for r in scope_rows),
                         missing_plot=sum(not r["plot"] for r in scope_rows), machines=len(distinct_hosts), machines_online=sum(m["online"] for m in distinct_hosts.values()),
                         machines_offline=offline_count, unlaunched_plots=len(unlaunched_plots))

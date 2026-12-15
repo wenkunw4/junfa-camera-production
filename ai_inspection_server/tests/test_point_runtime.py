@@ -55,7 +55,7 @@ def test_last_analysis_and_offline_reason_are_independent():
     assert runtime_labels('healthy', sample, hosts)[:2] == ('offline', '客户端离线')
     hosts[0]['online'] = True
     sample.update(run_status='offline', error_code='stream_path')
-    assert runtime_labels('healthy', sample, hosts)[:2] == ('offline', '取流路径不存在')
+    assert runtime_labels('healthy', sample, hosts)[:3] == ('healthy', '', '取流路径不存在')
     assert runtime_labels('unlaunched', None, [])[:2] == ('unlaunched', '')
 
 
@@ -63,13 +63,15 @@ def test_runtime_tags_filter_same_points_as_summary(client, machine, now, conn, 
     fields = {"摄像头品牌": "测试", "link": "rtsp://demo:demo@192.0.2.1/a"}
     db.execute(conn, "UPDATE ai_inspection_point SET sub_plot='甲', status='有效',fields_enc=%s WHERE record_id='recP1'",
                (ctx.vault.seal(fields),))
-    db.execute(conn, "UPDATE ai_inspection_machine SET sub_plot='甲' WHERE machine_id='gyh-01'")
+    db.execute(conn, "UPDATE ai_inspection_machine SET sub_plot='甲',last_heartbeat_at=%s WHERE machine_id='gyh-01'", (now.now(),))
     for phase, code, parent, label in [
+        ('error', 'capture_error', 'unknown', '取帧失败，连接待确认'),
+        ('offline', 'stream_path', 'healthy', '取流路径不存在'),
         ('online', '', 'healthy', '分析成功'),
         ('error', 'ai_rate_limit', 'healthy', '分析失败'),
         ('offline', 'stream_auth', 'offline', '账号或密码校验失败'),
-        ('offline', 'stream_unreachable', 'offline', '取流连接失败'),
-        ('offline', 'stream_timeout', 'offline', '取流超时'),
+        ('offline', 'stream_unreachable', 'offline', '摄像头 IP 或端口不通'),
+        ('offline', 'stream_timeout', 'unknown', '取流超时，连接待确认'),
     ]:
         now.tick(minutes=1)
         at = clock.to_ms(now.now())
@@ -80,6 +82,10 @@ def test_runtime_tags_filter_same_points_as_summary(client, machine, now, conn, 
         result = client.get(API+'/admin/cameras', headers=ADMIN, params={'status':label,'sub_plot':'甲'}).json()
         assert result['summary']['runtime_details'][parent][label] == result['total'] == 1
         assert [row['id'] for row in result['rows']] == ['recP1']
+        summary = result['summary']
+        assert summary['healthy'] + summary['offline_total'] + summary['unknown'] == summary['total']
+        assert sum(summary['runtime_details']['offline'].values()) == summary['offline_total']
+        assert sum(sum(counts.values()) for counts in summary['runtime_details'].values()) == summary['total']
 
 
 def test_current_failure_detail_replaces_previous_detail_and_clears_on_success(client, machine, now, conn):
@@ -94,3 +100,21 @@ def test_current_failure_detail_replaces_previous_detail_and_clears_on_success(c
     assert client.post(url, headers=machine, json={'items': [success]}).json()['accepted'] == 1
     client.post(url, headers=machine, json={'items': [report]})
     assert stored_detail() == ''
+
+
+def test_capture_evidence_overrides_configuration():
+    from app.camera_inventory import runtime_labels
+    from app.capture_status import round_outcome
+    hosts = [dict(heartbeat=True, online=True)]
+    for detail, expected, outcome in [
+        ('现场取帧失败', 'unknown', '连接待确认'),
+        ('中台未收到终端视频帧', 'unknown', '连接待确认'),
+        ('中台视频帧解码或写入失败', 'healthy', '截图失败'),
+        ('已连接摄像头，现场取帧失败', 'healthy', '截图失败'),
+        ('RTSP 连接失败', 'offline', '离线'),
+        ('RTSP 鉴权失败', 'offline', '离线'),
+    ]:
+        sample = dict(run_status='error', error_code='capture_error', error_detail=detail)
+        for base in ('healthy', 'offline'):
+            assert runtime_labels(base, sample, hosts)[0] == expected
+        assert round_outcome('截图失败', detail) == outcome

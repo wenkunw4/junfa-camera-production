@@ -110,7 +110,7 @@ def test_runtime_eligibility_requires_all_fields_and_active_status(client, synce
     db.execute(conn, "UPDATE ai_inspection_point SET fields_enc=%s, sub_plot='子地块', fs_status='有效' WHERE record_id='recP1'", (ctx.vault.seal(fields),))
     def row():
         return next(r for r in client.get(API,headers=ADMIN).json()['rows'] if r['id']=='recP1')
-    assert row()['eligible'] and row()['status']=='healthy'
+    assert row()['eligible'] and row()['status']=='unlaunched'
     for field in ('plot','sub_plot'):
         old=row()[field]
         db.execute(conn, f"UPDATE ai_inspection_point SET {field}='' WHERE record_id='recP1'")
@@ -118,7 +118,7 @@ def test_runtime_eligibility_requires_all_fields_and_active_status(client, synce
         assert row()['status']=='incomplete'
         db.execute(conn, f"UPDATE ai_inspection_point SET {field}=%s WHERE record_id='recP1'", (old,))
     db.execute(conn, "UPDATE ai_inspection_point SET status='无效', fs_status='无效' WHERE record_id='recP1'")
-    assert row()['status']=='offline' and not row()['missing']
+    assert row()['status']=='unlaunched' and not row()['missing']
     db.execute(conn, "UPDATE ai_inspection_point SET status='', fs_status='' WHERE record_id='recP1'")
     assert not row()['eligible']
     fields.pop('link')
@@ -132,10 +132,13 @@ def test_offline_error_log_is_redacted(client, synced, conn, ctx):
     db.execute(conn, "UPDATE ai_inspection_point SET fields_enc=%s, sub_plot='子地块', status='无效', err_log=%s WHERE record_id='recP1'", (ctx.vault.seal(fields),'timeout rtsp://admin:secret@192.0.2.1/a password=secret'))
     data=client.get(API,headers=ADMIN).json()
     row=next(r for r in data['rows'] if r['id']=='recP1')
-    assert row['status']=='offline'
-    assert 'timeout' in row['error_log']
+    assert row['status']=='unlaunched'
+    assert not row['error_log']
+    from app.camera_inventory import safe_error
+    redacted = safe_error('timeout rtsp://admin:secret@192.0.2.1/a password=secret', fields)
+    assert 'timeout' in redacted and 'secret' not in redacted and 'rtsp://' not in redacted
     assert 'secret' not in row['error_log'] and 'rtsp://' not in row['error_log']
-    assert data['summary']['total']==sum(data['summary'][k] for k in ('healthy','offline','incomplete'))
+    assert data['summary']['total']==sum(data['summary'][k] for k in ('healthy','offline','incomplete','unknown','unlaunched'))
 
 
 def test_heartbeat_uses_latest_existing_status_time(client,synced,conn):

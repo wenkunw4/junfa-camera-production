@@ -5,7 +5,9 @@ import subprocess
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
+import socket
+import re
 
 from .hub_client import HubClient, HubError
 from .rtsp_capture import RTSPCapture, CaptureResult
@@ -21,6 +23,20 @@ def is_worker():
 
 def relay_only(cfg):
     return (Path(__file__).resolve().parents[1] / "A15_RELAY_ONLY").is_file() and cfg.plot_key() == (SITE, SITE)
+
+
+def _connection_evidence(url, fallback):
+    # Only on ambiguous failures. Never send credentials or start a second stream.
+    try:
+        target = urlsplit(url)
+        if not target.hostname:
+            return fallback
+        with socket.create_connection((target.hostname, target.port or (322 if target.scheme == "rtsps" else 554)), timeout=1):
+            return "capture_connected"
+    except (TimeoutError, ConnectionRefusedError):
+        return "stream_unreachable"
+    except (ValueError, OSError):
+        return fallback
 
 
 def forward(runtime, job):
@@ -40,16 +56,20 @@ def forward(runtime, job):
         ], capture_output=True, timeout=11, **RTSPCapture._win_popen_kwargs())
         if result.returncode or not result.stdout:
             message = result.stderr.lower()
-            error = next((code for marker, code in (
-                (b"401", "stream_auth"), (b"404", "stream_path"), (b"timed out", "stream_timeout"),
-                (b"connection refused", "stream_unreachable"), (b"no route", "stream_unreachable"))
-                          if marker in message), "capture_error")
+            if re.search(rb"401 +unauthorized|method [a-z]+ failed: 401", message):
+                error = "stream_auth"
+            elif re.search(rb"404 +not found|method [a-z]+ failed: 404", message):
+                error = "stream_path"
+            elif any(marker in message for marker in (b"connection refused", b"no route", b"network is unreachable")):
+                error = "stream_unreachable"
+            else:
+                error = _connection_evidence(url, "stream_timeout" if b"timed out" in message else "capture_error")
         elif len(result.stdout) <= 5*1024*1024:
             data = result.stdout
         else:
-            error = "capture_error"
+            error = "capture_connected"
     except subprocess.TimeoutExpired:
-        error = "stream_timeout"
+        error = _connection_evidence(url, "stream_timeout")
     except (OSError, ValueError):
         error = "capture_error"
     try:
@@ -123,6 +143,7 @@ class CentralCapture(RTSPCapture):
             except HubError as exc:
                 reason = {"stream_auth":"RTSP 鉴权失败","stream_path":"RTSP 路径不存在",
                           "stream_timeout":"RTSP 取流超时","stream_unreachable":"RTSP 连接失败",
+                          "capture_connected":"已连接摄像头，现场取帧失败",
                           "capture_error":"现场取帧失败"}.get(str(exc), "中台未收到终端视频帧")
                 return CaptureResult(False, None, reason, int((time.monotonic()-start)*1000))
             except (OSError, subprocess.SubprocessError):

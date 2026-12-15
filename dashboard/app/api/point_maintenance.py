@@ -189,7 +189,7 @@ def inventory(request: Request, plot: str = "", project: str = "", member=Depend
         rules = active_rules(conn)
         scenes = []
         templates = db.query(conn, "SELECT brand,path_prefix,stream_suffix FROM ai_inspection_rtsp_template ORDER BY brand")
-        rows = db.query(conn, "SELECT record_id,plot,name,auto_no,sub_plot,scene,rule_code,status,content_hash,"
+        rows = db.query(conn, "SELECT record_id,plot,name,auto_no,sub_plot,scene,rule_code,status,fs_status,content_hash,"
                               f"last_ok_at,last_fail_at,fields_enc FROM ai_inspection_point WHERE plot IN ({marks}) AND is_deleted=0 "
                               "ORDER BY plot,sub_plot,name,record_id", scope)
         photos_by_point = {row["record_id"]: [] for row in rows}
@@ -222,15 +222,13 @@ def inventory(request: Request, plot: str = "", project: str = "", member=Depend
             row["photo_ids"] = photos_by_point[row["record_id"]]
             row.update(inventory_fields(vault, row.pop("fields_enc")))
             missing = not all(row[key] for key in ("sub_plot", "brand", "ip", "username", "has_password", "has_stream"))
-            if heartbeat_pairs is not None and (row["plot"],row["sub_plot"]) not in heartbeat_pairs:
-                row["display_status"] = "未上线"
-            else:
-                row["display_status"] = "信息缺失" if missing else {"有效":"在线","无效":"离线"}.get(row["status"], "信息缺失")
+            base = ("unlaunched" if heartbeat_pairs is not None and (row["plot"],row["sub_plot"]) not in heartbeat_pairs
+                    else camera_inventory.classify(dict(row, missing=missing)))
+            row.pop("fs_status", None)
             group = hosts.get((row["plot"],row["sub_plot"]), [])
             sample = samples.get(row["record_id"])
             if sample and not any(h["id"] == sample["machine_id"] for h in group):
                 sample = None
-            base = {"在线":"healthy", "离线":"offline", "未上线":"unlaunched", "信息缺失":"incomplete"}[row["display_status"]]
             state, reason, analysis, error = camera_inventory.runtime_labels(base, sample, group)
             if reason == "客户端离线":
                 row["offline_hosts"] = [{"id": h["id"], "heartbeat": h["heartbeat"]} for h in group if h["heartbeat"]]

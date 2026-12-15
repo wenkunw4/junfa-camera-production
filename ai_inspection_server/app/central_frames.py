@@ -101,7 +101,7 @@ class FrameQueue:
             return [dict(row) for row in rows]
 
     def finish(self, owner, ticket, data, error):
-        if error not in ("", "stream_auth", "stream_timeout", "stream_path", "capture_error", "stream_unreachable"):
+        if error not in ("", "stream_auth", "stream_timeout", "stream_path", "capture_error", "capture_connected", "stream_unreachable"):
             raise HTTPException(422, "无效的错误类别")
         if not error and (not data or len(data)>MAX_BYTES):
             raise HTTPException(422, "无效的视频帧")

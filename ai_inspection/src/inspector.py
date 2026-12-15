@@ -443,7 +443,7 @@ class Inspector:
                         code = 'capture_error'
                     detail = re.sub(r"(?i)(?:rtsps?|https?)://[^\s]+", "[连接地址已隐藏]", str(cap.error or ""))
                     detail = re.sub(r"(?i)((?:password|passwd|pwd|secret|token|密码)\s*[:=]\s*)[^\s,;]+", r"\1***", detail)
-                    _report_runtime(point_id, 'error' if code == 'capture_error' else 'offline', code, detail=detail[:512])
+                    _report_runtime(point_id, 'offline' if code in ('stream_auth', 'stream_unreachable') else 'error', code, detail=detail[:512])
                     record_round(point_id, "截图失败", detail, cap.duration_ms, 0)
                     # 截图失败在飞书上是完全无痕的，本地日志是唯一线索
                     log.warning("点位 %s(%s) 截图失败, 跳过 AI/写飞书: %s",

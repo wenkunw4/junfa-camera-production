@@ -244,12 +244,15 @@
     const rules = new Map(data.rules.map(rule => [rule.rule_code, rule.name]));
     const inScope = data.rows.filter(row => (!sub || row.sub_plot===sub) &&
       [row.name,row.auto_no,row.ip,row.rule_code,rules.get(row.rule_code)].some(value => String(value || '').toLowerCase().includes(query)));
-    const rows = inScope.filter(row => !state || row.display_status===state || row.runtime_detail===state);
+    const matches = (row, value) => value === '离线合计'
+      ? ['离线','未上线','信息缺失'].includes(row.display_status)
+      : row.display_status===value || row.runtime_detail===value;
+    const rows = inScope.filter(row => !state || matches(row,state));
     filteredRows=rows;
     $('point-export').disabled=!rows.length;
-    $('point-metrics').innerHTML = ['全部点位','在线','离线','未上线','信息缺失'].map((label,i) => {
+    $('point-metrics').innerHTML = ['全部点位','在线','离线合计','待确认'].map((label,i) => {
       const value = i ? label : '';
-      const total = i ? inScope.filter(row=>row.display_status===value).length : inScope.length;
+      const total = i ? inScope.filter(row=>matches(row,value)).length : inScope.length;
       const tone = i===1 ? 'highlight' : i===2 ? 'alert' : '';
       return `<button type="button" class="metric point-status-card ${tone}" data-point-status="${value}" aria-pressed="${state===value}" aria-controls="point-rows"><span class="metric-top">${label}</span><strong>${total}</strong></button>`;
     }).join('');
@@ -258,7 +261,7 @@
       details[parent] = Object.fromEntries(labels.map(label => [label, 0]));
     }
     for (const row of inScope) {
-      const group = details[row.display_status === '在线' ? 'healthy' : 'offline'];
+      const group = details[row.display_status === '在线' ? 'healthy' : row.display_status==='待确认' ? 'unknown' : 'offline'];
       if (group && Object.hasOwn(group, row.runtime_detail)) group[row.runtime_detail]++;
     }
     renderRuntimeFilters($('point-runtime-tags'), $('point-state'), details, state, value => {
@@ -282,13 +285,13 @@
     };
     $('point-rows').innerHTML = visible.map(row => {
       const heartbeat = [row.runtime_at,row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1);
-      const tone = {'在线':'healthy','离线':'offline','信息缺失':'incomplete','未上线':'unlaunched'}[row.display_status];
+      const tone = {'待确认':'unknown','在线':'healthy','离线':'offline','信息缺失':'incomplete','未上线':'unlaunched'}[row.display_status];
       const photos = row.photo_ids || [];
       const thumbnail = photos.length ? `<button type="button" class="point-row-photo" data-photo-point="${escape(row.record_id)}" aria-label="预览 ${escape(row.name || '该点位')} 的 ${photos.length} 张照片"><img src="${escape(photoUrl(row,photos[0]))}?thumbnail=true" loading="lazy" width="72" height="50" alt="">${photos.length>1 ? `<span aria-hidden="true">${photos.length}</span>` : ''}</button>` : '<span class="muted">暂无照片</span>';
       const hostEvidence = (row.offline_hosts || []).map(host =>
         `<small>${escape(host.id)} · 终端最后心跳 ${escape(String(host.heartbeat).replace('T',' '))}</small>`
       ).join('');
-      return `<tr><td><input type="checkbox" aria-label="选择点位" data-select="${escape(row.record_id)}" ${selected.has(row.record_id)?"checked":""} ${data.writable?"":"disabled"}></td><td><strong>${escape(row.name || '未命名')}</strong><small>${escape(row.auto_no || row.record_id)}</small></td><td>${thumbnail}</td><td>${!data.plot ? '<strong>'+escape(row.plot)+'</strong><small>'+escape(row.sub_plot || '未登记')+'</small>' : escape(row.sub_plot || '未登记')}</td><td class="point-connection">品牌：${escape(row.brand || '未登记')}<small>IP：${escape(row.ip || '未登记')}</small><small>账号：${escape(row.username || '未登记')}</small>${data.writable && row.has_password ? `<small data-point-password="${escape(row.record_id)}">密码：读取中…</small>` : `<small>密码：${row.has_password?'已设置':'未登记'}</small>`}</td><td>${escape(row.scene || '未登记')}</td><td>${escape(rules.get(row.rule_code) || row.rule_code || '未登记')}</td><td><span class="badge ${tone}">${escape(row.display_status)}</span><small>${escape(row.offline_reason==='客户端离线'?'所属子地块终端心跳超时，摄像头状态待确认':row.offline_reason || (row.display_status==="在线"?row.analysis_status:""))}</small>${row.runtime_error_detail ? `<small>${escape(row.runtime_error_detail)}</small>` : ""}${hostEvidence}<small>${escape(heartbeat?.replace('T',' ') || '无')}</small></td><td><button class="detail-link" data-point="${escape(row.record_id)}">${data.writable?'编辑':'查看'}</button></td></tr>`;
+      return `<tr><td><input type="checkbox" aria-label="选择点位" data-select="${escape(row.record_id)}" ${selected.has(row.record_id)?"checked":""} ${data.writable?"":"disabled"}></td><td><strong>${escape(row.name || '未命名')}</strong><small>${escape(row.auto_no || row.record_id)}</small></td><td>${thumbnail}</td><td>${!data.plot ? '<strong>'+escape(row.plot)+'</strong><small>'+escape(row.sub_plot || '未登记')+'</small>' : escape(row.sub_plot || '未登记')}</td><td class="point-connection">品牌：${escape(row.brand || '未登记')}<small>IP：${escape(row.ip || '未登记')}</small><small>账号：${escape(row.username || '未登记')}</small>${data.writable && row.has_password ? `<small data-point-password="${escape(row.record_id)}">密码：读取中…</small>` : `<small>密码：${row.has_password?'已设置':'未登记'}</small>`}</td><td>${escape(row.scene || '未登记')}</td><td>${escape(rules.get(row.rule_code) || row.rule_code || '未登记')}</td><td><span class="badge ${tone}">${escape(row.display_status)}</span><small>${escape(row.offline_reason==='客户端离线'?'所属子地块终端心跳超时，摄像头状态待确认':row.offline_reason || row.runtime_detail)}</small>${row.runtime_error_detail ? `<small>${escape(row.runtime_error_detail)}</small>` : ""}${hostEvidence}<small>${escape(heartbeat?.replace('T',' ') || '无')}</small></td><td><button class="detail-link" data-point="${escape(row.record_id)}">${data.writable?'编辑':'查看'}</button></td></tr>`;
     }).join('') || '<tr><td colspan="9">没有符合条件的点位</td></tr>';
     loadPasswords(visible);
   }
