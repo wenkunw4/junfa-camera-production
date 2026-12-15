@@ -737,7 +737,7 @@
         }
 
         if (this._dragMode === 'orbit') {
-          const dYaw = -dx * 0.0062;
+          const dYaw = dx * 0.0062;
           const dPitch = dy * 0.0052;
           this.cam.yaw += dYaw;
           this.cam.pitch = clamp(this.cam.pitch + dPitch, 0.34, 1.42);

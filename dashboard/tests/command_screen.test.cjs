@@ -70,6 +70,9 @@ test('makeProjector and unprojectGround round-trip accurately across camera angl
   // With yaw=0, North (+Y) projects visually above South (-Y)
   const northProj = Engine.makeProjector(Engine.createCamera({ yaw: 0, pitch: 0.75 }), 1280, 720);
   assert.ok(northProj.project(0, 50, 0).y < northProj.project(0, -50, 0).y);
+  // Dragging left (dx < 0 -> negative dYaw) moves front-half terrain (-Y) to the left (smaller screen X)
+  const leftYawProj = Engine.makeProjector(Engine.createCamera({ yaw: -0.2, pitch: 0.75 }), 1280, 720);
+  assert.ok(leftYawProj.project(0, -50, 0).x < northProj.project(0, -50, 0).x);
 });
 
 test('declusterPlots separates identical coordinates while keeping anchors intact', () => {
