@@ -303,7 +303,7 @@ def save(kind: str, body: Edit, request: Request):
         if kind in COLUMNS:
             values={col:fields.get(label,"") for label,col in COLUMNS[kind].items()}
             if kind=="sites":
-                from ai_inspection_server.app.cutover_sync import DEFAULT_SITE_CHANNEL
+                from ai_inspection_server.app.cutover_sync import DEFAULT_SITE_CHANNEL, inherited_tw_owner_id
                 flag=str(fields.get("是否启用",1))
                 if flag not in ("0","1"):
                     raise HTTPException(422,"是否启用请填写 1 或 0")
@@ -312,6 +312,7 @@ def save(kind: str, body: Edit, request: Request):
                     values["push_group_json"]=json.dumps(fields["推送群"],ensure_ascii=False)
                 if not row:
                     values["channel"]=DEFAULT_SITE_CHANNEL
+                    values["tw_owner_id"]=inherited_tw_owner_id(conn, plot)
                     values["created_at"]=now
             elif not values["brand"] or not values["path_prefix"].startswith("/"):
                 raise HTTPException(422,"请填写厂家及以 / 开头的路径前缀")

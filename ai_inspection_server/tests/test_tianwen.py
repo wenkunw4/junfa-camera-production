@@ -890,6 +890,22 @@ def test_site_channel_changes_sync_dash_hub_cutover(client, conn, machine, now):
     assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot=%s AND sub_plot=''", (PLOT_A,)) == "tianwen"
 
 
+def test_new_subplot_inherits_unique_tw_owner_id_within_plot(conn, synced):
+    from app import configpkg, sync
+
+    # 同标准地块已有唯一 tw_owner_id：新建子地块通过 ensure_site / _ensure_site 自动继承
+    db.update(conn, "ai_inspection_site", {"tw_owner_id": "OWNER-A"}, "plot=%s", (PLOT_A,))
+    sub1 = configpkg.ensure_site(conn, PLOT_A, "一期")
+    assert sub1["channel"] == "tianwen" and sub1["tw_owner_id"] == "OWNER-A"
+    assert sync._ensure_site(conn, PLOT_A, "二期", {}) is True
+    assert db.scalar(conn, "SELECT tw_owner_id FROM ai_inspection_site WHERE plot=%s AND sub_plot='二期'", (PLOT_A,)) == "OWNER-A"
+
+    # 若同标准地块下存在多个不同 tw_owner_id（有歧义），新建子地块保持为空，不盲猜
+    db.update(conn, "ai_inspection_site", {"tw_owner_id": "OWNER-B"}, "plot=%s AND sub_plot='二期'", (PLOT_A,))
+    sub3 = configpkg.ensure_site(conn, PLOT_A, "三期")
+    assert sub3["tw_owner_id"] == ""
+
+
 def test_purge_logs_cleans_stale_tianwen_image_kv_only(conn, ctx, now):
     from app import runtime
     runtime.kv_set(conn, "tianwen:image:old-evt", "https://twhr.wy-jf.com/crm/common/download?fileName=/old.jpg&delete=false")

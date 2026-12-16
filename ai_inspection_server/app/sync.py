@@ -273,7 +273,7 @@ def _apply_config_rows(key: str):
 
 def _ensure_site(conn, plot: str, sub: str, model_fields: dict) -> bool:
     """模型配置表里有这个地块就建地块行，并带上业务表和推送群"""
-    from .cutover_sync import DEFAULT_SITE_CHANNEL, sync_dash_cutover
+    from .cutover_sync import DEFAULT_SITE_CHANNEL, inherited_tw_owner_id, sync_dash_cutover
     now = clock.now()
     biz_token = cells.field(model_fields, "业务表token")[:64]
     biz_table = cells.field(model_fields, "业务表id")[:64]
@@ -284,6 +284,7 @@ def _ensure_site(conn, plot: str, sub: str, model_fields: dict) -> bool:
     if cur is None:
         inserted = bool(db.insert(conn, "ai_inspection_site", {
             "plot": plot, "sub_plot": sub, "channel": DEFAULT_SITE_CHANNEL,
+            "tw_owner_id": inherited_tw_owner_id(conn, plot),
             "biz_app_token": biz_token, "biz_table_id": biz_table,
             "push_group_json": group_json, "created_at": now, "updated_at": now}, ignore=True))
         if inserted:

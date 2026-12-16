@@ -25,12 +25,13 @@ def site_row(conn, plot: str, sub_plot: str) -> Optional[dict]:
 
 
 def ensure_site(conn, plot: str, sub_plot: str) -> dict:
-    from .cutover_sync import DEFAULT_SITE_CHANNEL, sync_dash_cutover
+    from .cutover_sync import DEFAULT_SITE_CHANNEL, inherited_tw_owner_id, sync_dash_cutover
     row = site_row(conn, plot, sub_plot)
     if row is None:
         now = clock.now()
         inserted = bool(db.insert(conn, "ai_inspection_site", {
             "plot": plot, "sub_plot": sub_plot, "channel": DEFAULT_SITE_CHANNEL,
+            "tw_owner_id": inherited_tw_owner_id(conn, plot),
             "created_at": now, "updated_at": now}, ignore=True))
         if inserted:
             sync_dash_cutover(conn, plot, sub_plot)

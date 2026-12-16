@@ -17,6 +17,19 @@ def cutover_channel(site_channel: str | None) -> str:
     return "tianwen" if site_channel == "tianwen" else "feishu"
 
 
+def inherited_tw_owner_id(conn, plot: str) -> str:
+    """同标准地块下若已有唯一非空 tw_owner_id，新建子地块时自动继承，避免拆合子地块漏填。"""
+    if not plot:
+        return ""
+    rows = db.query(
+        conn,
+        "SELECT DISTINCT TRIM(tw_owner_id) AS oid FROM ai_inspection_site "
+        "WHERE plot=%s AND TRIM(tw_owner_id)<>''",
+        (plot,),
+    )
+    return rows[0]["oid"] if len(rows) == 1 else ""
+
+
 def _table_exists(conn, name: str) -> bool:
     try:
         db.scalar(conn, f"SELECT 1 FROM {name} LIMIT 1")

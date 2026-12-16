@@ -130,5 +130,10 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     assert {r["plot"] for r in client.get(url).json()} == {"A","新建地块","可重新纳入"}
     assert db.scalar(conn, "SELECT channel FROM ai_inspection_site WHERE plot='A' AND sub_plot='B'") == "tianwen"
     assert db.scalar(conn, "SELECT channel FROM ai_inspection_site WHERE plot='新建地块' AND sub_plot='新建子地块'") == "tianwen"
+    db.update(conn, "ai_inspection_site", {"tw_owner_id": "OWNER-A-UUID"}, "plot='A' AND sub_plot='B'")
+    version = client.get(url+"/form").json()["version"]
+    assert client.post(url, headers=headers, json=dict(
+        version=version, changes={"标准地块": "A", "子地块": "C", "是否启用": "1"})).status_code == 200
+    assert db.scalar(conn, "SELECT tw_owner_id FROM ai_inspection_site WHERE plot='A' AND sub_plot='C'") == "OWNER-A-UUID"
     app.dependency_overrides[load_user]=lambda:CurrentUser(2,"reader","overview",False,[],source="camera_feishu")
     assert client.get("/api/manage/config/models").status_code==403
