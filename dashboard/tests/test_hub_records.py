@@ -195,6 +195,23 @@ def test_refresh_auto_syncs_dash_hub_cutover_from_sites_and_backfills_orders(con
     refresh(conn)
     assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot='A' AND sub_plot='同名地块'") == "feishu"
 
+    # 若中台写透已直接改好 dash_hub_cutover 并写入 cutover_sync:<id> 标记，refresh 仍精准补投影该地块历史工单并清理标记
+    eid_a2 = "55555555-5555-5555-5555-555555555553"
+    site_a_id = db.scalar(conn, "SELECT id FROM ai_inspection_site WHERE plot='A' AND sub_plot='同名地块'")
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (eid_a2, "A", "同名地块", "P1", "垃圾房", "", "R1", "环境类", "open", "", 0, 1,
+         "违规", "满溢2", "", yesterday, yesterday, None))
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_order VALUES (?,?,?,?,?,?,?)",
+        (eid_a2, "created", 0, "待整改", "TW-003", yesterday, yesterday))
+    conn.raw.execute("UPDATE ai_inspection_site SET channel='tianwen' WHERE id=?", (site_a_id,))
+    conn.raw.execute("UPDATE dash_hub_cutover SET channel='tianwen' WHERE plot='A' AND sub_plot='同名地块'")
+    conn.raw.execute("INSERT INTO dash_hub_state (k, v) VALUES (?, '1')", (f"cutover_sync:{site_a_id}",))
+    assert refresh(conn)["orders"] == 2
+    assert db.scalar(conn, "SELECT COUNT(*) FROM dash_order WHERE order_no='TW-003'") == 1
+    assert db.one(conn, "SELECT * FROM dash_hub_state WHERE k=%s", (f"cutover_sync:{site_a_id}",)) is None
+
 
 def test_mark_cutover_defaults_to_site_channel_or_tianwen(conn, dataset):
     _hub_tables(conn)

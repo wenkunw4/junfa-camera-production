@@ -109,10 +109,6 @@ def edit_site(body: SiteDispatch, request: Request, actor: CurrentUser = Depends
         if selected is not None and body.plot not in selected:
             raise HTTPException(404, "该地块不在数字摄像头项目范围")
         result = update_site(conn, body.plot, body.sub_plot, values)
-    if "channel" in values or "hub_records_only" in values:
-        from ..hub_records import refresh
-        with db.session(request.app.state.cfg.db, autocommit=True) as conn:
-            refresh(conn)
     log.info("hub_site_dispatch_update user_id=%s", actor.id)
     return result
 

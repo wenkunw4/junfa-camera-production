@@ -469,6 +469,34 @@ def _mark_projected(conn, started: dt.datetime) -> None:
                      "ON DUPLICATE KEY UPDATE v=VALUES(v)", (started.isoformat(sep=" "),))
 
 
+def _pending_sync_sites(conn) -> tuple[list[str], set[tuple[str, str]]]:
+    """读取中台写透时标记的待补投影地块，避免清全局水位引发全库扫描。"""
+    if not _table_exists(conn, "dash_hub_state") or not _table_exists(conn, "ai_inspection_site"):
+        return [], set()
+    rows = db.query(conn, "SELECT k FROM dash_hub_state WHERE k LIKE 'cutover_sync:%'")
+    if not rows:
+        return [], set()
+    keys = [row["k"] for row in rows]
+    site_ids = []
+    for k in keys:
+        tail = k.split(":", 1)[1]
+        if tail.isdigit():
+            site_ids.append(int(tail))
+    sites: set[tuple[str, str]] = set()
+    if site_ids:
+        marks = ",".join(["%s"] * len(site_ids))
+        for row in db.query(conn, f"SELECT plot, sub_plot FROM ai_inspection_site WHERE id IN ({marks})", site_ids):
+            sites.add((row["plot"], row["sub_plot"] or ""))
+    return keys, sites
+
+
+def _clear_pending_sync_keys(conn, keys: list[str]) -> None:
+    if not keys:
+        return
+    marks = ",".join(["%s"] * len(keys))
+    db.execute(conn, f"DELETE FROM dash_hub_state WHERE k IN ({marks})", keys)
+
+
 def _acquire_project_lock(conn) -> bool:
     """看板接口有两个进程，各有一个投影线程。拿不到锁就让另一边做这一轮。"""
     try:
@@ -499,17 +527,20 @@ def refresh(conn) -> dict[str, Any]:
         return {"events": 0, "orders": 0, "skipped": "busy"}
     try:
         changed = sync_cutover_from_sites(conn)
+        pending_keys, pending_sites = _pending_sync_sites(conn)
+        backfill = changed | pending_sites
         if not db.scalar(conn, "SELECT COUNT(*) FROM dash_hub_cutover"):
             return {"events": 0, "orders": 0}
         started = dt.datetime.now().replace(microsecond=0)
-        since = None if len(changed) > 20 else _projection_since(conn)
-        full_sites = None if since is None else (changed or None)
+        since = None if len(backfill) > 20 else _projection_since(conn)
+        full_sites = None if since is None else (backfill or None)
         record_source = _source_id(conn, "record")
         order_source = _source_id(conn, "order")
         events = _project_events(conn, record_source, since, full_sites=full_sites)
         orders = _project_orders(conn, order_source, record_source, since, full_sites=full_sites)
         _project_runtime(conn)
         _mark_projected(conn, started)
+        _clear_pending_sync_keys(conn, pending_keys)
         return {"events": events, "orders": orders}
     except Exception:  # noqa: BLE001 - 投影失败不能把看板接口一起打挂
         log.exception("投影中台事件失败")

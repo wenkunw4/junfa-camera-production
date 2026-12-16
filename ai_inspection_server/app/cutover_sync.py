@@ -31,7 +31,7 @@ def sync_dash_cutover(conn, plot: str, sub_plot: str = "") -> bool:
         return False
     site = db.one(
         conn,
-        "SELECT channel, hub_records_only FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
+        "SELECT id, channel, hub_records_only FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
         (plot, sub_plot),
     )
     if site is None:
@@ -78,5 +78,9 @@ def sync_dash_cutover(conn, plot: str, sub_plot: str = "") -> bool:
         )
         changed = True
     if changed and _table_exists(conn, "dash_hub_state"):
-        db.execute(conn, "DELETE FROM dash_hub_state WHERE k='projected_at'")
+        db.execute(
+            conn,
+            "INSERT IGNORE INTO dash_hub_state (k, v) VALUES (%s, %s)",
+            (f"cutover_sync:{site['id']}", "1"),
+        )
     return changed

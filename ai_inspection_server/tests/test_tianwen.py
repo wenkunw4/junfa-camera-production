@@ -854,20 +854,22 @@ def test_site_channel_changes_sync_dash_hub_cutover(client, conn, machine, now):
     )
     conn.raw.execute("INSERT INTO dash_hub_state (k, v) VALUES ('projected_at', '2026-11-10 09:55:00')")
 
-    # 新建地块默认 tianwen 且自动写入 dash_hub_cutover
+    # 新建地块默认 tianwen 且自动写入 dash_hub_cutover，并登记单地块补投影标记而不清空全局水位
     new_site = configpkg.ensure_site(conn, "新建天问地块", "一期")
     assert new_site["channel"] == "tianwen"
     new_cut = db.one(conn, "SELECT * FROM dash_hub_cutover WHERE plot='新建天问地块' AND sub_plot='一期'")
     assert new_cut is not None and new_cut["channel"] == "tianwen" and new_cut["site_id"] == 22
-    assert db.one(conn, "SELECT * FROM dash_hub_state WHERE k='projected_at'") is None
+    assert db.scalar(conn, "SELECT v FROM dash_hub_state WHERE k='projected_at'") == "2026-11-10 09:55:00"
+    assert db.scalar(conn, "SELECT v FROM dash_hub_state WHERE k=%s", (f"cutover_sync:{new_site['id']}",)) == "1"
 
-    # 通过管理接口切换渠道：dash_hub_cutover 立即同步，且保留原 cutover_at
-    conn.raw.execute("INSERT INTO dash_hub_state (k, v) VALUES ('projected_at', '2026-11-10 09:59:00')")
+    # 通过管理接口切换渠道：dash_hub_cutover 立即同步，且保留原 cutover_at，登记单地块补投影标记
+    plot_a_id = db.scalar(conn, "SELECT id FROM ai_inspection_site WHERE plot=%s AND sub_plot=''", (PLOT_A,))
     assert client.patch(API + "/admin/sites", headers=ADMIN, json={
         "plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "OWNER-1"}).status_code == 200
     cut = db.one(conn, "SELECT * FROM dash_hub_cutover WHERE plot=%s AND sub_plot=''", (PLOT_A,))
     assert cut["channel"] == "tianwen" and cut["site_id"] == 11 and cut["cutover_at"] == old_at
-    assert db.one(conn, "SELECT * FROM dash_hub_state WHERE k='projected_at'") is None
+    assert db.scalar(conn, "SELECT v FROM dash_hub_state WHERE k='projected_at'") == "2026-11-10 09:55:00"
+    assert db.scalar(conn, "SELECT v FROM dash_hub_state WHERE k=%s", (f"cutover_sync:{plot_a_id}",)) == "1"
 
     # 切到 feishu / none：dash_hub_cutover 同步回 feishu
     assert client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "feishu"}).status_code == 200
