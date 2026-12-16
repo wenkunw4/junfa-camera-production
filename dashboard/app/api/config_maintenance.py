@@ -303,6 +303,7 @@ def save(kind: str, body: Edit, request: Request):
         if kind in COLUMNS:
             values={col:fields.get(label,"") for label,col in COLUMNS[kind].items()}
             if kind=="sites":
+                from ai_inspection_server.app.cutover_sync import DEFAULT_SITE_CHANNEL
                 flag=str(fields.get("是否启用",1))
                 if flag not in ("0","1"):
                     raise HTTPException(422,"是否启用请填写 1 或 0")
@@ -310,6 +311,7 @@ def save(kind: str, body: Edit, request: Request):
                 if "推送群" in body.changes:
                     values["push_group_json"]=json.dumps(fields["推送群"],ensure_ascii=False)
                 if not row:
+                    values["channel"]=DEFAULT_SITE_CHANNEL
                     values["created_at"]=now
             elif not values["brand"] or not values["path_prefix"].startswith("/"):
                 raise HTTPException(422,"请填写厂家及以 / 开头的路径前缀")
@@ -347,6 +349,9 @@ def save(kind: str, body: Edit, request: Request):
                 hub.update(conn,table,values,f"{ident}=%s AND {condition}",(body.key,)+args)
             else:
                 hub.insert(conn,table,values)
+                if kind == "sites":
+                    from ai_inspection_server.app.cutover_sync import sync_dash_cutover
+                    sync_dash_cutover(conn, plot, sub)
         except IntegrityError as exc:
             if exc.args[0]==1062:
                 raise HTTPException(409,"该配置已存在") from None

@@ -152,6 +152,7 @@ def test_audit_client_ollama_and_openai():
 
 
 def test_shadow_mode_never_blocks_and_skips_history(client, machine, conn, ctx, store, now):
+    client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "feishu"})
     old_eid = _post_event_with_image(client, machine, reason="旧事件积水")
     client.patch(API + "/admin/sites", headers=ADMIN,
                  json={"plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "COMM-1"})

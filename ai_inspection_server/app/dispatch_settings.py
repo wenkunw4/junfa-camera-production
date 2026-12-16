@@ -3,6 +3,7 @@ from fastapi import HTTPException
 
 from . import clock, configpkg, db, events, sync
 from .channels import tianwen
+from .cutover_sync import sync_dash_cutover
 
 
 def list_sites(conn):
@@ -32,6 +33,7 @@ def update_site(conn, plot, sub_plot, values):
         db.update(conn, "ai_inspection_site", values, "id=%s", (row["id"],))
         if values.get("channel") == "tianwen" and row["channel"] != "tianwen":
             events.mark_tianwen_cutover(conn, row["id"], now)
+        sync_dash_cutover(conn, plot, sub_plot)
         sync.bump_site(conn, plot, sub_plot)
     requeued = tianwen.requeue_pending_config(conn, plot=plot)
     return {"ok": True, "requeued": requeued}

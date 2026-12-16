@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", help="只同步指定 app_token，用于排错")
     ap.add_argument("--plot", help="cutover：标准地块")
     ap.add_argument("--sub-plot", default="", help="cutover：子地块，没有就留空")
-    ap.add_argument("--channel", default="feishu", choices=["feishu", "tianwen"])
+    ap.add_argument("--channel", default=None, choices=["feishu", "tianwen"])
     args = ap.parse_args(argv)
     setup_logging(args.verbose)
 
@@ -74,20 +74,12 @@ def main(argv: list[str] | None = None) -> int:
         from ..hub_records import mark_cutover
         with db.session(cfg.db, autocommit=True) as conn:
             stats = mark_cutover(conn, args.plot, args.sub_plot, args.channel)
-        log.info("地块 %s/%s 已切到中台（%s）：%s", args.plot, args.sub_plot or "无子地块", args.channel, stats)
+        log.info("地块 %s/%s 已切到中台（%s）：%s",
+                 args.plot, args.sub_plot or "无子地块", args.channel or "按中台地块配置", stats)
         return 0
     if args.mode == "hub" or (points_only and args.mode in ("incr", "full", "reconcile")):
         from ..hub_records import refresh
         with db.session(cfg.db, autocommit=True) as conn:
-            if points_only:
-                db.execute(conn, """
-                    INSERT INTO dash_hub_cutover (plot, sub_plot, site_id, channel, cutover_at, created_at)
-                    SELECT s.plot, s.sub_plot, MIN(d.id), IF(s.channel='tianwen','tianwen','feishu'), NOW(), NOW()
-                      FROM ai_inspection_site s LEFT JOIN dash_site d
-                        ON d.std_site=s.plot AND COALESCE(d.sub_site,'')=s.sub_plot
-                     GROUP BY s.plot, s.sub_plot, s.channel
-                    ON DUPLICATE KEY UPDATE site_id=COALESCE(VALUES(site_id),site_id), channel=VALUES(channel)
-                """)
             stats = refresh(conn)
         log.info("中台投影：%s", stats)
         return 0 if not stats.get("error") else 1

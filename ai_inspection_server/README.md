@@ -367,3 +367,11 @@ cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观�
   - `/opt/ai-inspection/run.sh audit-daily-report [--date YYYY-MM-DD] [--send]`：预览或补发某日误判识别日报卡片。
   - 运维接口：`GET /admin/audits`、`GET /admin/audits/summary`、`GET /admin/audits/daily`（以及 `GET /admin/overview` 中的 `audit` 摘要）。
 - **回滚**：在 `/opt/ai-inspection/env` 将 `AI_INSPECTION_AUDIT_ENABLED=0`（或删除该行）并 `systemctl restart ai-inspection-worker`，立即停用审核与日报，保留历史审核数据不影响业务。
+
+### 新地块默认天问渠道与看板 `dash_hub_cutover` 自动同步（2026-12-16）
+
+- **改动原因与行为**：
+  - 迁移 `020_default_site_channel_tianwen.sql` 将 `ai_inspection_site.channel` 默认值调整为 `tianwen`（存量地块不受影响）；通过同步（`sync._ensure_site`）、配置包兜底（`configpkg.ensure_site`）及管理后台「基础数据 → 地块与子地块」新建的地块均默认接入天问渠道。未补齐 `tw_owner_id` 前工单自动停留在 `pending_config` 并告警，补齐后自动重新排队。
+  - 新增 `app/cutover_sync.py`，以 `ai_inspection_site` 作为派单渠道单一真源：无论通过管理后台（`PATCH /api/manage/hub/sites`）、中台接口（`PATCH /admin/sites`）、CLI（`set-site`）修改地块渠道，还是新建地块，都会同事务自动同步更新/插入看板 `dash_hub_cutover`（保留原 `cutover_at`）并重置投影水位以便补齐历史工单。
+  - 看板后台投影线程（`dashboard/app/hub_records.py` 每 30 秒执行 `refresh`）与日同步入口均自动执行 `sync_cutover_from_sites`，对任何直接改库或后补 `dash_site` 的记录持续兜底对齐，不再需要修改中台地块后再手工改 `dash_hub_cutover`。
+- **回滚**：如需单个地块回退飞书，在管理后台或 `set-site --channel feishu` 切换即可，`dash_hub_cutover` 自动同步回 `feishu`。

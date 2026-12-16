@@ -13,6 +13,16 @@ from conftest import ADMIN, API, BIZ_APP, BIZ_TABLE, PLOT_A, PLOT_B, jpeg
 BOXES = [{"label": "垃圾", "box_2d": [100, 200, 400, 600]}]
 
 
+@pytest.fixture
+def machine(client, conn, synced):
+    """本文件测试飞书渠道：新地块默认天问，这里显式将测试地块切回飞书。"""
+    db.update(conn, "ai_inspection_site", {"channel": "feishu"}, "plot=%s", (PLOT_A,))
+    r = client.post("/ai_inspection/v1/admin/machines", json={"machine_id": "gyh-01", "plot": PLOT_A},
+                    headers=ADMIN)
+    assert r.status_code == 200, r.text
+    return {"Authorization": "Bearer " + r.json()["token"]}
+
+
 def new_event(client, machine, **over):
     eid = str(uuid.uuid4())
     body = {"event_id": eid, "seq": 1, "action": "create", "at": clock.to_ms(clock.now()),
@@ -321,6 +331,7 @@ def test_feishu_write_failure_retries_without_duplicate_record(client, conn, ctx
 
 
 def test_site_without_business_table_keeps_retrying_and_alerts_once(client, conn, ctx, store, synced, now):
+    db.update(conn, "ai_inspection_site", {"channel": "feishu"}, "plot=%s AND sub_plot=%s", (PLOT_B, "逸天峰2地块"))
     r = client.post(API + "/admin/machines", headers=ADMIN,
                     json={"machine_id": "ytf-02", "plot": PLOT_B, "sub_plot": "逸天峰2地块"})
     other = {"Authorization": "Bearer " + r.json()["token"]}

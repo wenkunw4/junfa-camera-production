@@ -446,6 +446,7 @@ def test_mirror_switch_also_writes_feishu_table(client, conn, ctx, store, tw_sit
 
 
 def test_switching_channel_keeps_existing_events_on_old_channel(client, conn, ctx, store, machine, now):
+    client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "feishu"})
     eid = alarm(client, machine, conn, ctx, store, now)                 # 飞书渠道下建的事件
     client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "O"})
     send(client, machine, eid, 2, "bump")
@@ -798,10 +799,12 @@ def test_uploaded_image_reused_after_explicit_create_rejection(client, conn, ctx
 def test_cutover_kv_auto_recorded_on_channel_switch_and_not_overwritten(client, conn, machine, now):
     from app import manage, runtime
     site = db.one(conn, "SELECT id, channel FROM ai_inspection_site WHERE plot=%s", (PLOT_A,))
-    assert site["channel"] == "feishu"
+    assert site["channel"] == "tianwen"
     assert runtime.kv_get(conn, f"tianwen:cutover:{site['id']}") is None
 
-    # 通过管理接口首次切换到天问：自动写入 cutover 时间戳
+    # 显式设为飞书后，再通过管理接口首次切到天问：自动写入 cutover 时间戳
+    assert client.patch(API + "/admin/sites", headers=ADMIN, json={
+        "plot": PLOT_A, "channel": "feishu"}).status_code == 200
     assert client.patch(API + "/admin/sites", headers=ADMIN, json={
         "plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "OWNER-1"}).status_code == 200
     first_cutover = runtime.kv_get(conn, f"tianwen:cutover:{site['id']}")
@@ -828,6 +831,61 @@ def test_cutover_kv_auto_recorded_on_channel_switch_and_not_overwritten(client, 
     finally:
         db.session = orig_session
     assert runtime.kv_get(conn, f"tianwen:cutover:{site['id']}") == str(clock.to_ms(now.now()))
+
+
+def test_site_channel_changes_sync_dash_hub_cutover(client, conn, machine, now):
+    from contextlib import contextmanager
+    from app import configpkg, manage
+
+    conn.raw.executescript("""
+        CREATE TABLE dash_site (id INTEGER PRIMARY KEY, std_site TEXT, sub_site TEXT);
+        CREATE TABLE dash_hub_cutover (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, plot TEXT, sub_plot TEXT, site_id INTEGER,
+            channel TEXT, cutover_at DATETIME, created_at DATETIME, UNIQUE (plot, sub_plot));
+        CREATE TABLE dash_hub_state (k TEXT PRIMARY KEY, v TEXT);
+    """)
+    conn.raw.execute("INSERT INTO dash_site VALUES (11, ?, '')", (PLOT_A,))
+    conn.raw.execute("INSERT INTO dash_site VALUES (22, '新建天问地块', '一期')")
+    old_at = dt.datetime(2026, 11, 1, 8, 0, 0)
+    conn.raw.execute(
+        "INSERT INTO dash_hub_cutover (plot, sub_plot, site_id, channel, cutover_at, created_at) "
+        "VALUES (?, '', 11, 'feishu', ?, ?)",
+        (PLOT_A, old_at, old_at),
+    )
+    conn.raw.execute("INSERT INTO dash_hub_state (k, v) VALUES ('projected_at', '2026-11-10 09:55:00')")
+
+    # 新建地块默认 tianwen 且自动写入 dash_hub_cutover
+    new_site = configpkg.ensure_site(conn, "新建天问地块", "一期")
+    assert new_site["channel"] == "tianwen"
+    new_cut = db.one(conn, "SELECT * FROM dash_hub_cutover WHERE plot='新建天问地块' AND sub_plot='一期'")
+    assert new_cut is not None and new_cut["channel"] == "tianwen" and new_cut["site_id"] == 22
+    assert db.one(conn, "SELECT * FROM dash_hub_state WHERE k='projected_at'") is None
+
+    # 通过管理接口切换渠道：dash_hub_cutover 立即同步，且保留原 cutover_at
+    conn.raw.execute("INSERT INTO dash_hub_state (k, v) VALUES ('projected_at', '2026-11-10 09:59:00')")
+    assert client.patch(API + "/admin/sites", headers=ADMIN, json={
+        "plot": PLOT_A, "channel": "tianwen", "tw_owner_id": "OWNER-1"}).status_code == 200
+    cut = db.one(conn, "SELECT * FROM dash_hub_cutover WHERE plot=%s AND sub_plot=''", (PLOT_A,))
+    assert cut["channel"] == "tianwen" and cut["site_id"] == 11 and cut["cutover_at"] == old_at
+    assert db.one(conn, "SELECT * FROM dash_hub_state WHERE k='projected_at'") is None
+
+    # 切到 feishu / none：dash_hub_cutover 同步回 feishu
+    assert client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "feishu"}).status_code == 200
+    assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot=%s AND sub_plot=''", (PLOT_A,)) == "feishu"
+    assert client.patch(API + "/admin/sites", headers=ADMIN, json={"plot": PLOT_A, "channel": "none"}).status_code == 200
+    assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot=%s AND sub_plot=''", (PLOT_A,)) == "feishu"
+
+    # CLI set-site 切回天问：同样实时同步 dash_hub_cutover
+    @contextmanager
+    def _fake_session(*_a, **_kw):
+        yield conn
+    orig_session = db.session
+    try:
+        db.session = _fake_session
+        assert manage.main(["set-site", PLOT_A, "--channel", "tianwen"]) == 0
+    finally:
+        db.session = orig_session
+    assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot=%s AND sub_plot=''", (PLOT_A,)) == "tianwen"
 
 
 def test_purge_logs_cleans_stale_tianwen_image_kv_only(conn, ctx, now):

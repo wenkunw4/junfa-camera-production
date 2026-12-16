@@ -134,6 +134,8 @@ def main(argv=None) -> int:
             db.update(conn, "ai_inspection_site", values, "id=%s", (site["id"],))
             if args.channel == "tianwen" and site["channel"] != "tianwen":
                 events.mark_tianwen_cutover(conn, site["id"], now)
+            from .cutover_sync import sync_dash_cutover
+            sync_dash_cutover(conn, args.plot, args.sub_plot)
             sync.bump_site(conn, args.plot, args.sub_plot)
             if args.tw_comm:
                 from .channels import tianwen
