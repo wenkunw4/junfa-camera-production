@@ -641,3 +641,135 @@ def test_recovery_audit_skips_when_tianwen_already_closed_order(client, conn, ct
     assert len(fake.calls) == before_calls
     worker.run_jobs(conn, ctx, store)
     assert len(_recovered_cards(ctx)) == 0
+
+
+def test_guard_post_two_pass_zoom_brighten_and_recovery_reuse(client, conn, ctx, store, machine, now):
+    _setup_tianwen_site(client)
+    ai_audit.save_settings(conn, {"mode": "block", "dedup_cooldown_min": 30})
+    db.insert(conn, "ai_inspection_rule", {
+        "record_id": "recRuleGuard", "rule_code": "20260911385", "scene": "安保站岗",
+        "fs_status": "有效", "tw_enabled": 1, "order_threshold": 1,
+        "fields_json": json.dumps({"规则编码": "20260911385", "场景": "安保站岗", "业务判定标准": "岗亭有人判误判"}, ensure_ascii=False),
+        "content_hash": "h-guard", "synced_at": now.now(),
+    })
+    db.update(conn, "ai_inspection_point", {"rule_code": "20260911385"}, "record_id=%s", ("recP1",))
+    fake = FakeAuditClient([
+        # 事件 1：一阶段全图误判为脱岗但定位了小岗亭 post_box → 二阶段局部放大+暗部提亮翻转成「误判」并拦截
+        ai_audit.AuditResponse(
+            '{"verdict":"确认","what_seen":"岗亭内看不清","reason":"全图未见人","post_box":[342,642,515,986]}',
+            1200, 40, 5000,
+        ),
+        ai_audit.AuditResponse(
+            '{"verdict":"误判","what_seen":"岗亭玻璃内见保安帽","reason":"提亮放大图清晰可见值守人员"}',
+            1800, 45, 5500,
+        ),
+        # 事件 2：一阶段直接判「误判」→ 不触发二阶段
+        ai_audit.AuditResponse(
+            '{"verdict":"误判","what_seen":"门口保安在岗","reason":"清晰可见保安值守","post_box":[342,642,515,986]}',
+            1200, 35, 4200,
+        ),
+        # 事件 3：室内全景岗亭（post_box 占比 100% > 0.65）→ 不触发二阶段
+        ai_audit.AuditResponse(
+            '{"verdict":"确认","what_seen":"值班室空无一人","reason":"室内全景确认空岗","post_box":[0,0,1000,1000]}',
+            1200, 35, 4100,
+        ),
+        # 事件 4：二阶段放大仍确认真脱岗 → 派单，后续恢复复核自动复用 post_box 生成 4 张提亮对比图
+        ai_audit.AuditResponse(
+            '{"verdict":"确认","what_seen":"岗亭似乎无人","reason":"全图未见值守人员","post_box":[250,310,420,610]}',
+            1200, 35, 4500,
+        ),
+        ai_audit.AuditResponse(
+            '{"verdict":"确认","what_seen":"放大图确认空岗","reason":"岗亭内部清晰可见无人"}',
+            1800, 40, 5200,
+        ),
+        ai_audit.AuditResponse(
+            '{"verdict":"已恢复","what_seen":"岗亭内保安已到岗","reason":"恢复提亮放大图可见值守人员"}',
+            2100, 42, 4800,
+        ),
+        # 事件 5：二阶段超时异常 → 优雅回退一阶段结论「确认」，不触发熔断/错误
+        ai_audit.AuditResponse(
+            '{"verdict":"确认","what_seen":"岗亭无人","reason":"全图未见人员","post_box":[342,642,515,986]}',
+            1200, 35, 4300,
+        ),
+        RuntimeError("pass2 read timeout"),
+    ])
+    ctx.auditor = fake
+    sched = worker.Schedule()
+    breaker = ai_audit.CircuitBreaker()
+
+    # 1. 小岗亭暗玻璃误报：Pass1 确认 → Pass2 放大提亮翻转拦截
+    e1 = _post_event(client, machine, rule_code="20260911385", boxes=[],
+                     reason="岗亭内部及门口立岗台清晰可见且空无一人")
+    res1 = auditor.tick(conn, ctx, store, sched, breaker)
+    assert "误判->拦截" in (res1 or "")
+    assert len(fake.calls) == 2
+    assert "post_box" in fake.calls[0]["prompt"]
+    assert fake.calls[0]["image_count"] == 1
+    assert fake.calls[1]["image_count"] == 3
+    assert "立岗台" not in fake.calls[1]["prompt"]  # Pass2 不回传前序 ai_reason，杜绝照抄锚定
+    assert events.get(conn, e1)["audit_state"] == events.AUDIT_BLOCKED
+    a1 = db.one(conn, "SELECT * FROM ai_inspection_audit WHERE event_id=%s", (e1,))
+    assert a1["verdict"] == "误判" and a1["image_count"] == 3
+    assert a1["cost_ms"] == 10500 and a1["prompt_tokens"] == 3000
+
+    # 2. 一阶段已判误判：仅调用 1 次，不触发二阶段
+    e2 = _post_event(client, machine, rule_code="20260911385", boxes=[], reason="未见保安")
+    auditor.tick(conn, ctx, store, sched, breaker)
+    assert len(fake.calls) == 3
+    assert events.get(conn, e2)["audit_state"] == events.AUDIT_BLOCKED
+
+    # 3. 室内全景岗亭（area=1.0）：仅调用 1 次，不触发二阶段
+    e3 = _post_event(client, machine, rule_code="20260911385", boxes=[], reason="值班室无人")
+    auditor.tick(conn, ctx, store, sched, breaker)
+    assert len(fake.calls) == 4
+    assert events.get(conn, e3)["audit_state"] == events.AUDIT_PASSED
+    events.close(conn, store, events.get(conn, e3), "manual_closed")
+    db.update(conn, "ai_inspection_order", {"state": "cancelled", "is_closed": 1}, "event_id=%s", (e3,))
+
+    # 4. 二阶段仍确认真脱岗 → 派单；恢复复核自动复用 post_box 送 4 张提亮对比图
+    e4 = _post_event(client, machine, rule_code="20260911385", boxes=[], reason="1号门岗亭无人")
+    auditor.tick(conn, ctx, store, sched, breaker)
+    assert len(fake.calls) == 6
+    assert events.get(conn, e4)["audit_state"] == events.AUDIT_PASSED
+    for _ in range(4):
+        worker.run_jobs(conn, ctx, store)
+    assert tw.get_order(conn, e4)["state"] == "created"
+
+    _close_with_recovery(client, machine, e4, seq=2)
+    res_rec = auditor.tick(conn, ctx, store, sched, breaker)
+    assert "已恢复->放行" in (res_rec or "")
+    assert len(fake.calls) == 7
+    assert fake.calls[-1]["image_count"] == 4
+    assert "提亮放大图" in fake.calls[-1]["prompt"]
+
+    # 5. 二阶段异常优雅回退一阶段结论，不计入熔断失败
+    e5 = _post_event(client, machine, rule_code="20260911385", boxes=[], reason="二阶段超时测试")
+    auditor.tick(conn, ctx, store, sched, breaker)
+    assert len(fake.calls) == 9
+    assert events.get(conn, e5)["audit_state"] == events.AUDIT_PASSED
+    assert breaker.consecutive_failures == 0
+
+
+def test_guard_post_never_triggers_static_box_misjudge_cooldown(client, conn, ctx, store, machine, now):
+    """即便安保站岗或岗亭类事件带固定岗亭框，误判后也不能对同框做 30 分钟冷却拦截，避免漏掉后续真脱岗。"""
+    _setup_tianwen_site(client)
+    ai_audit.save_settings(conn, {"mode": "block", "dedup_cooldown_min": 30})
+    fake = FakeAuditClient([
+        ai_audit.AuditResponse('{"verdict":"误判","what_seen":"岗亭内有人","reason":"有人值守"}', 1200, 35, 4000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"岗亭空无一人","reason":"10分钟后真脱岗"}', 1200, 35, 4000),
+    ])
+    ctx.auditor = fake
+    sched = worker.Schedule()
+    breaker = ai_audit.CircuitBreaker()
+
+    booth_box = [{"label": "岗亭", "box_2d": [340, 640, 515, 985]}]
+    e1 = _post_event(client, machine, rule_code="20260911385", boxes=booth_box, reason="疑似无人")
+    auditor.tick(conn, ctx, store, sched, breaker)
+    assert events.get(conn, e1)["audit_state"] == events.AUDIT_BLOCKED
+    assert len(fake.calls) == 1
+
+    now.tick(minutes=10)
+    e2 = _post_event(client, machine, rule_code="20260911385", boxes=booth_box, reason="再次疑似无人")
+    auditor.tick(conn, ctx, store, sched, breaker)
+    assert len(fake.calls) == 2
+    assert events.get(conn, e2)["audit_state"] == events.AUDIT_PASSED

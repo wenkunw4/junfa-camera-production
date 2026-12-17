@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
-from PIL import Image
+from PIL import Image, ImageEnhance
 
 from . import cells, clock, configpkg, db, events, outbox, rule_prompts, runtime
 from .config import AuditConfig
@@ -60,7 +60,7 @@ FALLBACK_GENERIC_CRITERIA = """1. 乱扔垃圾/散落废弃物：地面/草坪�
 5. 火灾/浓烟：清晰可见明火或真实浓烟；光斑、灰尘、水汽不算。"""
 
 DEFAULT_PROMPT_TMPL = """你是物业公区视频巡检的终审审核员。前序小模型刚报了一条疑似违规，但它容易把地面反光、阴影、污渍、车轮印、地锁/锥桶/固定设施、停在车位内的正常车辆、或保洁/装卸/清运等正常作业误判为违规。
-请你独立仔细看图（{image_hint}），不要盲信前序结论，严格对照下方巡检规则与豁免条件，只保留画面证据充分、确需派单处置的真实违规。
+请你独立仔细看图（{image_hint}），不要盲信或照抄前序结论，严格对照下方巡检规则与豁免条件，只保留画面证据充分、确需派单处置的真实违规。
 
 【点位信息】{site} · {point_name}
 【前序分类】{category}
@@ -103,6 +103,39 @@ RECOVERY_PROMPT_TMPL = """你是物业公区视频巡检的恢复复核员。该
 【输出要求】
 严格输出单个 JSON，不要输出多余文字：
 {{"verdict": "已恢复|未恢复|存疑", "what_seen": "恢复图原位置当前实际看到的画面（20字内）", "reason": "判定理由（50字内）"}}
+"""
+
+GUARD_POST_RULE_CODES = frozenset({"20260911385"})
+_GUARD_POST_KEYWORDS = ("站岗", "脱岗", "在岗", "岗亭", "值岗")
+_STATIC_POST_BOX_LABELS = frozenset({"岗亭", "值守区", "门岗", "值班室", "立岗台"})
+_GUARD_ZOOM_MIN_AREA = 0.002
+_GUARD_ZOOM_MAX_AREA = 0.65
+_SHADOW_LIFT_LUT = [min(255, int(((i / 255.0) ** 0.48) * 255.0)) for i in range(256)] * 3
+
+GUARD_POST_LOCATE_SUFFIX = """
+【安保站岗补充定位与裁决提醒】
+1. 若画面中存在岗亭、值班室窗口或固定门岗值守区，请在 JSON 中额外输出它的归一化整数坐标 "post_box": [x1, y1, x2, y2]（0~1000，尽量紧贴岗亭本体或值守窗口）；若画面本身为值班室内部全景或无固定岗亭则填 []。
+2. 注意裁决方向：看到有人在岗、或因深色玻璃/反光/暗影/遮挡/目标过小无法确认内部是否空岗，均说明前序「脱岗违规」报警不成立，"verdict" 必须填 "误判"（不要判 "存疑"）；仅当清晰确认整个值守区确实空无一人时才填 "确认"。
+3. 请独立描述你实际看到的画面，禁止照抄【前序报警】中的词句。
+输出 JSON 格式：{"verdict": "确认|误判|存疑", "what_seen": "实际所见（20字内）", "reason": "判定理由（50字内）", "post_box": [x1, y1, x2, y2]}
+"""
+
+GUARD_POST_ZOOM_PROMPT_TMPL = """你是物业公区视频巡检的终审审核员，正在对一条疑似「安保脱岗」报警做局部放大终核。
+【点位信息】{site} · {point_name}
+【巡检规则】{rule_name}（{rule_code}）
+
+我为你提供了 3 张图：
+- 第1张：全景监控图
+- 第2张：岗亭/值守区原图局部放大
+- 第3张：同一局部区域的暗部提亮增强图（用于穿透深色/反光玻璃查看岗亭内部）
+
+请完全依据第2张和第3张放大图独立核查（不要依赖猜测）：
+1. 仔细查看岗亭玻璃窗内、暗部角落及门口值守位，是否可见人员身影、头部、肩部、帽檐、衣物或肢体轮廓。只要岗亭内部或门口值守位有人（无论坐着、低头、是否看清制服细节），前序「脱岗」报警即不成立，必须判「误判」。
+2. 若即使放大提亮后，仍因深色玻璃、强反光、遮挡或画质过低而无法看清岗亭内部暗处、不能确凿确认空岗，也必须判「误判」（不要判「存疑」）。
+3. 只有当放大图清晰可见整个岗亭内部和值守区域确实空无一人时，才判「确认」。
+
+严格输出单个 JSON，不要输出多余文字：
+{{"verdict": "确认|误判", "what_seen": "放大图中岗亭/值守区实际所见（20字内）", "reason": "判定理由（50字内）"}}
 """
 
 _REQUIRED_PLACEHOLDERS = ("{image_hint}", "{rule_criteria}")
@@ -419,12 +452,40 @@ def _all_boxes_covered(cur_boxes: List[dict], prev_boxes: List[dict]) -> bool:
     return all(any(_box_is_near(c, p) for p in prev_norm) for c in cur_norm)
 
 
+def is_guard_post_event(ev: dict) -> bool:
+    """判断是否为安保站岗/脱岗类事件（此类事件检查固定岗亭是否有人，非静态违章物）。"""
+    code = str(ev.get("rule_code") or "").strip()
+    if code in GUARD_POST_RULE_CODES:
+        return True
+    name = str(ev.get("rule_name") or "").strip()
+    return any(kw in name for kw in _GUARD_POST_KEYWORDS)
+
+
+def parse_post_box(text: str) -> Optional[Tuple[float, float, float, float]]:
+    """从一阶段审核 JSON（或双阶段 raw_response）中提取岗亭/值守区坐标 post_box。"""
+    cleaned = re.sub(r"<think>.*?(</think>|$)", "", text or "", flags=re.S)
+    cleaned = cleaned.replace("<|begin_of_box|>", "").replace("<|end_of_box|>", "")
+    for chunk in reversed(re.findall(r"\{[^{}]*\}", cleaned, flags=re.S)):
+        try:
+            obj = json.loads(chunk)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or "post_box" not in obj:
+            continue
+        box = _norm_box({"box_2d": obj.get("post_box")})
+        if box is not None:
+            return box
+    return None
+
+
 def find_recent_misjudge_dup(conn, ev: dict, boxes: List[dict], cooldown_min: int) -> Optional[dict]:
     """查找冷却窗内「同点位 + 同规则 + 所有框均落入历史误判框附近」的审核记录。
 
-    无框事件（如安保脱岗）不做位置冷却，确保不漏真问题；人工已捞回的记录不参与冷却匹配。
+    无框事件及安保站岗/岗亭固定位置类事件不做位置冷却，确保不漏真脱岗；人工已捞回的记录不参与冷却匹配。
     """
     if cooldown_min <= 0 or not boxes:
+        return None
+    if is_guard_post_event(ev) or any(str(b.get("label") or "").strip() in _STATIC_POST_BOX_LABELS for b in boxes):
         return None
     rule_code = str(ev.get("rule_code") or "").strip()
     point_rid = str(ev.get("point_record_id") or "").strip()
@@ -499,6 +560,72 @@ def crop_boxes(raw_original: bytes, boxes: List[dict], max_crops: int = 2) -> Li
     return crops
 
 
+def build_guard_post_crops(raw_original: bytes, post_box: Tuple[float, float, float, float]
+                           ) -> Optional[Tuple[bytes, bytes, float]]:
+    """按 post_box 裁出紧贴岗亭的局部放大图与暗部提亮增强图，返回 (crop_jpg, bright_jpg, area_ratio)。
+
+    - 若 post_box 占比超出 (_GUARD_ZOOM_MIN_AREA, _GUARD_ZOOM_MAX_AREA) 范围（噪点或室内全景）则返回 None。
+    - 暗部提亮采用无黑场裁切的 Gamma 0.48 阴影抬升曲线，避免深色玻璃内部被反差拉伸压黑。
+    """
+    if not raw_original or not post_box:
+        return None
+    try:
+        im = Image.open(io.BytesIO(raw_original)).convert("RGB")
+    except Exception:  # noqa: BLE001
+        return None
+    w, h = im.size
+    if w <= 0 or h <= 0:
+        return None
+    x1, y1, x2, y2 = post_box
+    if max(x1, y1, x2, y2) <= 1000:
+        x1, x2 = x1 * w / 1000.0, x2 * w / 1000.0
+        y1, y2 = y1 * h / 1000.0, y2 * h / 1000.0
+    x1, x2 = sorted((max(0.0, min(float(w), x1)), max(0.0, min(float(w), x2))))
+    y1, y2 = sorted((max(0.0, min(float(h), y1)), max(0.0, min(float(h), y2))))
+    bw, bh = x2 - x1, y2 - y1
+    if bw <= 1 or bh <= 1:
+        return None
+    area_ratio = (bw * bh) / float(w * h)
+    if not (_GUARD_ZOOM_MIN_AREA <= area_ratio <= _GUARD_ZOOM_MAX_AREA):
+        return None
+    pad_x = max(bw * 0.25, 36.0)
+    pad_y = max(bh * 0.25, 36.0)
+    rect = (
+        int(max(0, x1 - pad_x)),
+        int(max(0, y1 - pad_y)),
+        int(min(w, x2 + pad_x)),
+        int(min(h, y2 + pad_y)),
+    )
+    if rect[2] <= rect[0] or rect[3] <= rect[1]:
+        return None
+    piece = im.crop(rect)
+    pw, ph = piece.size
+    long_side = max(pw, ph)
+    if long_side < 560:
+        scale = min(560.0 / long_side, 4.0)
+        piece = piece.resize((max(1, int(pw * scale)), max(1, int(ph * scale))), Image.LANCZOS)
+    elif long_side > 768:
+        piece.thumbnail((768, 768), Image.LANCZOS)
+    b1 = io.BytesIO()
+    piece.save(b1, "JPEG", quality=92)
+
+    bright = piece.point(_SHADOW_LIFT_LUT)
+    bright = ImageEnhance.Sharpness(bright).enhance(1.3)
+    b2 = io.BytesIO()
+    bright.save(b2, "JPEG", quality=92)
+    return b1.getvalue(), b2.getvalue(), area_ratio
+
+
+def build_guard_post_zoom_prompt(ev: dict) -> str:
+    site = cells.site_label(ev["plot"], ev.get("sub_plot") or "")
+    return GUARD_POST_ZOOM_PROMPT_TMPL.format(
+        site=site,
+        point_name=ev.get("point_name") or ev.get("point_key") or "-",
+        rule_name=ev.get("rule_name") or ev.get("rule_code") or "-",
+        rule_code=ev.get("rule_code") or "-",
+    )
+
+
 def build_images(store, first_img: dict, boxes: List[dict], max_crops: int = 2) -> List[bytes]:
     """返回送审图片列表：[全景带框图, 局部放大原图1, ...]。"""
     full_marked = store.read(first_img, marked=True)
@@ -509,7 +636,9 @@ def build_images(store, first_img: dict, boxes: List[dict], max_crops: int = 2) 
 
 
 def build_recovery_images(store, orig_img: Optional[dict], rec_img: dict,
-                          boxes: List[dict]) -> Tuple[List[bytes], bool, bool]:
+                          boxes: List[dict], *,
+                          guard_post_box: Optional[Tuple[float, float, float, float]] = None
+                          ) -> Tuple[List[bytes], bool, bool]:
     """构造恢复复核对比图：[整改前全景带框图, 恢复全景图, 整改前局部放大, 整改后同位置放大]。
 
     返回 (images, has_orig, has_crops)。若原图已缺失则仅送恢复全景图。
@@ -530,6 +659,16 @@ def build_recovery_images(store, orig_img: Optional[dict], rec_img: dict,
             rec_crops = crop_boxes(rec_full, boxes, max_crops=1)
             if orig_crops and rec_crops:
                 imgs.extend([orig_crops[0], rec_crops[0]])
+                has_crops = True
+        except FileNotFoundError:
+            pass
+    elif guard_post_box is not None:
+        try:
+            orig_raw = store.read(orig_img, marked=False)
+            oc = build_guard_post_crops(orig_raw, guard_post_box)
+            rc = build_guard_post_crops(rec_full, guard_post_box)
+            if oc and rc:
+                imgs.extend([oc[1], rc[1]])
                 has_crops = True
         except FileNotFoundError:
             pass
@@ -586,9 +725,11 @@ def build_prompt(ev: dict, boxes: List[dict], image_count: int, *,
 
 
 def build_recovery_prompt(ev: dict, *, has_orig: bool, has_crops: bool,
-                          orig_seen: str = "", conn=None) -> str:
+                          orig_seen: str = "", conn=None, guard_zoom: bool = False) -> str:
     site = cells.site_label(ev["plot"], ev.get("sub_plot") or "")
-    if has_orig and has_crops:
+    if has_orig and has_crops and guard_zoom:
+        image_hint = "第1张为整改前全景报警图，第2张为最新恢复全景图，第3张为整改前岗亭/值守区提亮放大图，第4张为恢复图同一位置提亮放大图"
+    elif has_orig and has_crops:
         image_hint = "第1张为整改前全景报警图（红框标出原违规位置），第2张为最新恢复全景图，第3张为整改前红框局部放大图，第4张为恢复图同一位置局部放大图"
     elif has_orig:
         image_hint = "第1张为整改前全景报警图（红框标出原违规位置），第2张为最新恢复全景图"
@@ -788,8 +929,15 @@ def audit_recovery_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
         }, now)
     orig_img = store.get_row(conn, event_id, "latest") or store.get_row(conn, event_id, "first")
     boxes = _parse_boxes((orig_img or {}).get("boxes_json")) or _parse_boxes(ev.get("boxes_json"))
+    orig_audit = db.one(conn, "SELECT what_seen, raw_response FROM ai_inspection_audit WHERE event_id=%s", (event_id,))
+    guard_post_box = (
+        parse_post_box((orig_audit or {}).get("raw_response") or "")
+        if is_guard_post_event(ev) and not boxes else None
+    )
     try:
-        imgs, has_orig, has_crops = build_recovery_images(store, orig_img, rec_img, boxes)
+        imgs, has_orig, has_crops = build_recovery_images(
+            store, orig_img, rec_img, boxes, guard_post_box=guard_post_box,
+        )
     except FileNotFoundError:
         return _upsert_recovery_audit(conn, event_id, {
             "mode": "block", "status": "skipped", "provider": cfg.provider, "model": cfg.model,
@@ -797,10 +945,10 @@ def audit_recovery_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
             "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
             "last_error": "恢复图文件不存在", "raw_response": "",
         }, now)
-    orig_audit = db.one(conn, "SELECT what_seen FROM ai_inspection_audit WHERE event_id=%s", (event_id,))
     prompt = build_recovery_prompt(
         ev, has_orig=has_orig, has_crops=has_crops,
         orig_seen=(orig_audit or {}).get("what_seen") or "", conn=conn,
+        guard_zoom=bool(guard_post_box and has_crops),
     )
     auditor = ctx.auditor or AuditClient(cfg, on_call=ctx.log_call)
     try:
@@ -936,7 +1084,10 @@ def audit_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
             "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
             "last_error": "首图文件不存在", "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
         }, now)
+    guard_unboxed = is_guard_post_event(ev) and not boxes
     prompt = build_prompt(ev, boxes, len(imgs), conn=conn, prompt_template=cfg.prompt_template)
+    if guard_unboxed:
+        prompt += GUARD_POST_LOCATE_SUFFIX
     auditor = ctx.auditor or AuditClient(cfg, on_call=ctx.log_call)
     try:
         res = _ask_auditor(auditor, prompt, imgs, cfg.timeout_sec)
@@ -953,17 +1104,54 @@ def audit_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
             "last_error": err, "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
         }, now)
     verdict, what_seen, reason = parse_verdict(res.content)
+    total_in = res.prompt_tokens
+    total_out = res.eval_tokens
+    total_ms = res.cost_ms
+    img_count = len(imgs)
+    raw_content = res.content or ""
+
+    # 安保站岗无框事件的二阶段自动局部放大 + 暗部提亮终核：
+    # 解决远景电子围栏/广角摄像头中岗亭占比过小、深色玻璃反光导致全图看不清值守人员的问题。
+    if guard_unboxed and verdict in ("确认", "存疑"):
+        post_box = parse_post_box(raw_content)
+        if post_box is not None:
+            try:
+                raw_original = store.read(first_img, marked=False)
+                zoom_pack = build_guard_post_crops(raw_original, post_box)
+            except FileNotFoundError:
+                zoom_pack = None
+            if zoom_pack is not None:
+                crop_jpg, bright_jpg, area_ratio = zoom_pack
+                zoom_prompt = build_guard_post_zoom_prompt(ev)
+                try:
+                    res2 = _ask_auditor(auditor, zoom_prompt, [raw_original, crop_jpg, bright_jpg], cfg.timeout_sec)
+                    v2, s2, r2 = parse_verdict(res2.content)
+                    total_in += res2.prompt_tokens
+                    total_out += res2.eval_tokens
+                    total_ms += res2.cost_ms
+                    if v2 != VERDICT_PARSE_ERROR:
+                        verdict, what_seen, reason = v2, s2, r2
+                        img_count = 3
+                        raw_content = f"[pass1]{raw_content}\n[pass2]{res2.content or ''}"
+                        log.info("站岗二阶段放大复核 event=%s area=%.3f verdict=%s cost=%dms seen=%s",
+                                 event_id[:8], area_ratio, v2, res2.cost_ms, s2[:30])
+                    else:
+                        log.warning("站岗二阶段放大复核解析失败，沿用一阶段结论 event=%s raw=%r",
+                                    event_id[:8], (res2.content or "")[:120])
+                except Exception as e2:  # noqa: BLE001
+                    log.warning("站岗二阶段放大复核调用失败，沿用一阶段结论 event=%s err=%s", event_id[:8], e2)
+
     row = _upsert_audit(conn, event_id, {
         "mode": mode, "status": "done", "provider": cfg.provider, "model": cfg.model,
         "rule_code": rule_code, "boxes_json": boxes_raw,
-        "verdict": verdict, "what_seen": what_seen, "reason": reason, "image_count": len(imgs),
-        "prompt_tokens": res.prompt_tokens, "eval_tokens": res.eval_tokens, "cost_ms": res.cost_ms,
+        "verdict": verdict, "what_seen": what_seen, "reason": reason, "image_count": img_count,
+        "prompt_tokens": total_in, "eval_tokens": total_out, "cost_ms": total_ms,
         "attempts": attempts, "last_error": "", "event_ai_reason": ev.get("ai_reason") or "",
-        "raw_response": (res.content or "")[:MAX_RAW_RESPONSE],
+        "raw_response": raw_content[:MAX_RAW_RESPONSE],
     }, now)
     log.info("二审完成 mode=%s event=%s plot=%s point=%s rule=%s imgs=%d verdict=%s cost=%dms seen=%s",
-             mode, event_id[:8], ev["plot"], ev["point_name"], rule_code, len(imgs),
-             verdict, res.cost_ms, what_seen[:30])
+             mode, event_id[:8], ev["plot"], ev["point_name"], rule_code, img_count,
+             verdict, total_ms, what_seen[:30])
     return row
 
 
