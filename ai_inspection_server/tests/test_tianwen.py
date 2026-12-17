@@ -702,6 +702,32 @@ def test_unknown_point_cannot_bypass_guard_with_reported_fields(client, conn, ct
     assert order(conn, eid)['state'] == 'cancelled'
 
 
+def test_recovered_point_pending_feishu_writeback_still_creates_order(client, conn, ctx, store, tw_site, now):
+    from app.channels import feishu_biz
+
+    # 1. 点位先前取图失败并已回写飞书为「无效」
+    assert client.post(API + "/points/status", headers=tw_site, json={
+        "items": [{"record_id": "recP1", "status": "无效", "err_log": "rtsp timeout", "at": clock.to_ms(now.now())}]
+    }).status_code == 200
+    assert feishu_biz.writeback_points(conn, ctx) == 1
+    pt = db.one(conn, "SELECT fs_status, status, writeback_pending FROM ai_inspection_point WHERE record_id='recP1'")
+    assert pt == {"fs_status": "无效", "status": "无效", "writeback_pending": 0}
+
+    # 2. 现场恢复取图并上报「有效」，尚未等到 60s 飞书回写任务执行，立即产生告警事件
+    now.tick(minutes=5)
+    assert client.post(API + "/points/status", headers=tw_site, json={
+        "items": [{"record_id": "recP1", "status": "有效", "at": clock.to_ms(now.now())}]
+    }).status_code == 200
+    pt2 = db.one(conn, "SELECT fs_status, status, writeback_pending FROM ai_inspection_point WHERE record_id='recP1'")
+    assert pt2 == {"fs_status": "无效", "status": "有效", "writeback_pending": 1}
+
+    now.tick(seconds=15)
+    eid = alarm(client, tw_site, conn, ctx, store, now)
+    assert order(conn, eid)["state"] == "created"
+    assert len(ctx.tianwen.created) == 1
+    assert not any("不确定点位" in str(s) for s in ctx.feishu.sent)
+
+
 @pytest.mark.parametrize('scene,category,expected', [
     ('环境类', '', '保洁'), ('环境类', '不确定', '保洁'),
     ('秩序类', '', '秩序'), ('商场外围车占道', '', '秩序'), ('', '', '秩序'),
