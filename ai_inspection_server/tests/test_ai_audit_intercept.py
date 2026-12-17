@@ -480,3 +480,164 @@ def test_split_rule_prompts_tool_plan_and_apply(conn, ctx, machine):
     plans2 = tool.plan_split(rows2)
     assert all(p["action"] == "skip_already_split" for p in plans2)
     assert tool.apply_plans(conn, ctx.vault, plans2) == 0
+
+
+def _create_confirmed_order_event(client, machine, conn, ctx, store, now, *, reason="地面有白色塑料袋"):
+    """在 block 模式下走通首报二审确认并成功建天问单，返回 event_id。"""
+    eid = _post_event(client, machine, reason=reason)
+    sched = worker.Schedule()
+    breaker = ai_audit.CircuitBreaker()
+    auditor.tick(conn, ctx, store, sched, breaker)
+    worker.run_jobs(conn, ctx, store)
+    assert tw.get_order(conn, eid)["state"] == "created"
+    return eid
+
+
+def _close_with_recovery(client, machine, eid, *, seq=2, with_image=True):
+    r = client.post(API + "/events", headers=machine, json={
+        "event_id": eid, "seq": seq, "action": "close", "at": clock.to_ms(clock.now()),
+    })
+    assert r.status_code == 200, r.text
+    if with_image:
+        r2 = client.put(
+            f"{API}/events/{eid}/images/recovery", headers=machine,
+            params={"taken_at": clock.to_ms(clock.now())},
+            content=jpeg(1280, 720, color=(120, 140, 120)),
+        )
+        assert r2.status_code == 200, r2.text
+    return r.json()
+
+
+def _recovered_cards(ctx):
+    return [s for s in ctx.feishu.sent if "card" in s and s["card"]["header"]["title"]["content"] == "现场已恢复，请到天问结单"]
+
+
+def test_recovery_audit_passes_confirmed_and_blocks_unrecovered_or_uncertain(client, conn, ctx, store, machine, now):
+    _setup_tianwen_site(client)
+    ai_audit.save_settings(conn, {"mode": "block"})
+    fake = FakeAuditClient([
+        # 事件 1：首报确认 → 恢复确认（已恢复）
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"白色塑料袋","reason":"地面确有塑料袋"}', 1500, 40, 3500),
+        ai_audit.AuditResponse('{"verdict":"已恢复","what_seen":"地面干净","reason":"原位置塑料袋已清理"}', 1800, 45, 4100),
+        # 事件 2：首报确认 → 恢复判定未恢复
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"白色塑料袋","reason":"地面确有塑料袋"}', 1500, 40, 3500),
+        ai_audit.AuditResponse('{"verdict":"未恢复","what_seen":"塑料袋仍在角落","reason":"原红框处垃圾尚未清理"}', 1800, 45, 4300),
+        # 事件 3：首报确认 → 恢复判定存疑（确认没问题后才推群，故存疑也拦截）
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"白色塑料袋","reason":"地面确有塑料袋"}', 1500, 40, 3500),
+        ai_audit.AuditResponse('{"verdict":"存疑","what_seen":"画面过暗模糊","reason":"无法看清原位置是否清理"}', 1800, 45, 4200),
+    ])
+    ctx.auditor = fake
+    sched = worker.Schedule()
+    breaker = ai_audit.CircuitBreaker()
+
+    # 1. 已恢复 → 挂起期间不推群，二审确认「已恢复」后关闭事件并推送绿色恢复卡片（4张对比图）
+    eid1 = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, eid1)
+    ev1 = events.get(conn, eid1)
+    assert ev1["status"] == "open" and ev1["recovery_audit_state"] == events.AUDIT_PENDING
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 0
+
+    res1 = auditor.tick(conn, ctx, store, sched, breaker)
+    assert "已恢复->放行" in (res1 or "")
+    assert fake.calls[-1]["image_count"] == 4
+    assert "白色塑料袋" in fake.calls[-1]["prompt"]
+    ev1_after = events.get(conn, eid1)
+    assert ev1_after["status"] == "closed" and ev1_after["close_reason"] == events.REASON_AI_RECOVERED
+    assert ev1_after["recovery_audit_state"] == events.AUDIT_PASSED
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 1
+
+    # 2. 未恢复 → 不推送群卡片，事件保持 open，与天问未结工单一致
+    eid2 = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, eid2)
+    res2 = auditor.tick(conn, ctx, store, sched, breaker)
+    assert "未恢复->拦截" in (res2 or "")
+    ev2_after = events.get(conn, eid2)
+    assert ev2_after["status"] == "open" and ev2_after["recovered_at"] is None
+    assert ev2_after["recovery_audit_state"] == events.AUDIT_BLOCKED
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 1
+
+    # 3. 存疑 → 同样拦截，不推送群卡片，事件保持 open
+    eid3 = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, eid3)
+    res3 = auditor.tick(conn, ctx, store, sched, breaker)
+    assert "存疑->拦截" in (res3 or "")
+    ev3_after = events.get(conn, eid3)
+    assert ev3_after["status"] == "open" and ev3_after["recovery_audit_state"] == events.AUDIT_BLOCKED_UNCERTAIN
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 1
+
+    # 核验运维查询接口与汇总
+    rec_api = client.get(API + "/admin/audits/recovery", headers=ADMIN).json()
+    assert len(rec_api["audits"]) == 3
+    summ = client.get(API + "/admin/audits/summary", headers=ADMIN).json()
+    assert summ["recovery"]["total"] == 3
+    assert summ["recovery"]["passed"] == 1
+    assert summ["recovery"]["blocked"] == 2
+
+
+def test_recovery_audit_failopen_timeout_mode_switch_and_bump_cancel(client, conn, ctx, store, machine, now):
+    _setup_tianwen_site(client)
+    ai_audit.save_settings(conn, {"mode": "block", "max_block_wait_sec": 60, "auditor_stale_sec": 30})
+    ctx.auditor = FakeAuditClient([
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+    ])
+
+    # 1. 挂起期间客户端又上报 bump → 取消恢复挂起，继续保持 open 跟踪
+    eid_bump = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, eid_bump, seq=2)
+    assert events.get(conn, eid_bump)["recovery_audit_state"] == events.AUDIT_PENDING
+    r = client.post(API + "/events", headers=machine, json={
+        "event_id": eid_bump, "seq": 3, "action": "bump", "at": clock.to_ms(now.tick(seconds=10)),
+    })
+    assert r.status_code == 200
+    assert events.get(conn, eid_bump)["recovery_audit_state"] == ""
+    assert events.get(conn, eid_bump)["status"] == "open"
+
+    # 2. 恢复二审超时 → worker 防卡单兜底自动降级放行并推送恢复卡片
+    eid_timeout = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, eid_timeout, seq=2)
+    ai_audit.touch_heartbeat(conn)
+    now.tick(seconds=65)
+    assert ai_audit.release_stale_pending(conn, ctx, store) == 1
+    ev_t = events.get(conn, eid_timeout)
+    assert ev_t["status"] == "closed" and ev_t["recovery_audit_state"] == events.AUDIT_FALLBACK_PASSED
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 1
+
+    # 3. 切出 block 模式 → release_all_pending 自动放行挂起的恢复事件
+    eid_switch = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, eid_switch, seq=2)
+    assert events.get(conn, eid_switch)["recovery_audit_state"] == events.AUDIT_PENDING
+    r_sw = client.put(API + "/admin/audits/settings", headers=ADMIN, json={"mode": "shadow"})
+    assert r_sw.status_code == 200 and r_sw.json()["released_pending"] == 1
+    assert events.get(conn, eid_switch)["status"] == "closed"
+    assert events.get(conn, eid_switch)["recovery_audit_state"] == events.AUDIT_FALLBACK_PASSED
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 2
+
+
+def test_recovery_audit_skips_when_tianwen_already_closed_order(client, conn, ctx, store, machine, now):
+    _setup_tianwen_site(client)
+    ai_audit.save_settings(conn, {"mode": "block"})
+    fake = FakeAuditClient([
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+    ])
+    ctx.auditor = fake
+    eid = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, eid, seq=2)
+    assert events.get(conn, eid)["recovery_audit_state"] == events.AUDIT_PENDING
+
+    # 挂起等待二审期间，天问那边已办结关单
+    events.close(conn, store, events.get(conn, eid), "tianwen_closed")
+    assert events.get(conn, eid)["recovery_audit_state"] == events.AUDIT_SKIPPED_CLOSED
+    # auditor 不会再调模型，也不会推冗余恢复卡片
+    before_calls = len(fake.calls)
+    assert auditor.tick(conn, ctx, store, worker.Schedule(), ai_audit.CircuitBreaker()) is None
+    assert len(fake.calls) == before_calls
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 0
