@@ -1,0 +1,87 @@
+const keys = ['total','attempted','covered','ok','capture','analysis','error','skipped','missed','late','busy'];
+const rate = (n,d) => d ? (100*n/d).toFixed(1)+'%' : '—';
+const count = n => Number(n||0).toLocaleString('zh-CN');
+const clock = t => new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'});
+export function totals(rows) {
+  const s = Object.fromEntries(keys.map(k=>[k,rows.reduce((n,r)=>n+(r[k]||0),0)]));
+  s.finished = s.ok+s.capture+s.analysis+s.error;
+  s.ai = rate(s.ok,s.ok+s.analysis);
+  s.coverage = rate(s.covered,s.total);
+  return s;
+}
+
+export function openMonitor(api, escape) {
+  if (document.getElementById('execution-dialog')) return;
+  const dlg=document.createElement('dialog');
+  dlg.id='execution-dialog';
+  dlg.setAttribute('aria-label','巡检执行监控');
+  dlg.innerHTML=`<header><strong>巡检执行监控</strong><button id="ex-back" hidden>返回地块</button>
+    <button id="ex-refresh">刷新</button><button id="ex-close">关闭</button></header>
+    <div id="ex-body" aria-live="polite"></div>`;
+  document.body.append(dlg);
+  const el=id=>dlg.querySelector('#ex-'+id);
+  const body=el('body');
+  let controller, owner=null, overview;
+  dlg.onclose=()=>{controller?.abort(); dlg.remove()};
+  el('close').onclick=()=>dlg.close();
+  el('refresh').onclick=()=>load(owner);
+  el('back').onclick=()=>{controller?.abort();owner=null;render(overview)};
+  dlg.showModal();
+  async function load(id) {
+    controller?.abort();
+    controller=new AbortController();
+    const {signal}=controller;
+    owner=id;
+    el('back').hidden=id===null;
+    body.textContent='正在读取中台调度快照…';
+    try {
+      const data=await api('/api/manage/inspection-execution'+(id===null?'':'?owner='+encodeURIComponent(id)),{signal});
+      if(signal.aborted)return;
+      if(id===null)overview=data;
+      render(data);
+    } catch(err) {
+      if(!signal.aborted)body.textContent=err.message;
+    }
+  }
+  function render(data) {
+    const detail=owner!==null, site=data.sites[0], s=totals(data.sites);
+    el('back').hidden=!detail;
+    if(detail&&!site){body.textContent="该地块已退出调度或不在可见范围";return}
+    const label=r=>[r.plot,r.sub!==r.plot?r.sub:''].filter(Boolean).join(' / ');
+    const rows=detail?(site?.points||[]):data.sites;
+    const items=rows.map(r=>({...r,title:detail?[r.name,r.code||r.id].filter(Boolean).join(' · '):label(r),
+      gap:detail?Number(!r.ok && !!(r.capture||r.analysis||r.error)):r.attempted-r.covered,
+      lag:detail?Number(r.delay>30):r.late}));
+    items.sort((a,b)=>Number(a.valid!==false)-Number(b.valid!==false)||b.gap-a.gap||b.lag-a.lag);
+    const cards=[['调度点位',s.total],['已尝试点位',s.attempted],['有模型返回的点位',s.covered],
+      ['调度点位覆盖率',s.coverage],['结束轮次',s.finished],['模型返回率',s.ai],['在途',s.busy]];
+    body.innerHTML=`<p>${escape(detail&&site?label(site):'当前调度范围')}　${new Date(data.since*1000).toLocaleDateString("zh-CN",{timeZone:"Asia/Shanghai"})} ${clock(data.since)} – ${clock(data.stamp)} 北京时间 · 最长 60 分钟 · 每分钟生成快照</p>
+      ${data.stale?'<p class="ex-warn">快照已过期，仅供回看，请检查中台调度服务。</p>':''}
+      <div class="ex-cards">${cards.map(([k,v])=>`<div>${k}<b>${typeof v==='number'?count(v):v}</b></div>`).join('')}</div>
+      <p>覆盖率 = 有模型返回的点位 ÷ 调度点位，含未到期点位。按任务结束时间统计。模型返回率 = 返回轮次 ÷ 模型调用轮次，含无法判断。取图失败含离线故障，不代表在线设备截图失败数。</p>
+      <div class="ex-tools"><input aria-label="搜索" placeholder="${detail?'点位名称或编号':'地块名称'}"><select aria-label="筛选">
+      <option value="">全部</option><option value="gap">已尝试但无模型返回</option><option value="capture">取图失败</option>
+      <option value="analysis">分析失败</option><option value="lag">延迟超 30 秒</option><option value="missed">调度跳轮</option>
+      <option value="error">任务异常</option><option value="skipped">预过滤</option></select><span></span></div>
+      <div class="ex-scroll"><table><thead><tr><th>${detail?'点位 / 编号':'地块 · 点击查看点位'}</th><th>${detail?'周期 / 秒':'调度点位'}</th>
+      <th>无返回点位</th><th>返回轮次</th><th>取图失败</th><th>分析失败</th><th>任务异常</th><th>预过滤</th><th>跳轮</th><th>${detail?'延迟 / 秒':'延迟点位'}</th><th>在途</th></tr></thead><tbody></tbody></table></div>
+      <footer>无返回仅统计已尝试但没有模型返回的点位。预过滤含非工作时段、规则缺失。跳轮为调度追赶时略过的周期。延迟点位按超过 30 秒统计。未接入调度的终端不计入。</footer>`;
+    const input=body.querySelector('input'), filter=body.querySelector('select');
+    function draw(){
+      const list=items.filter(r=>r.title.includes(input.value.trim())&&(!filter.value||r[filter.value]>0));
+      body.querySelector('.ex-tools span').textContent=list.length+' 条';
+      body.querySelector('tbody').innerHTML=list.map(r=>`<tr><td>${detail?escape(r.title):
+        `<button data-owner="${escape(r.owner)}">${escape(r.title)}</button>`}${r.valid===false?' <b class="ex-warn">配置未就绪</b>':''}</td>
+        <td>${count(detail?r.interval:r.total)}</td>${['gap','ok','capture','analysis','error','skipped','missed',detail?'delay':'late','busy'].map(k=>
+          `<td class="${r[k]&&['gap','capture','analysis','error','missed','late'].includes(k)?'ex-warn':''}">${count(r[k])}</td>`).join('')}</tr>`).join('')||
+        '<tr><td colspan="11">暂无匹配记录</td></tr>';
+    }
+    input.oninput=filter.onchange=draw;
+    body.querySelector('tbody').onclick=event=>{
+      const b=event.target.closest('[data-owner]');
+      if(b)load(b.dataset.owner);
+    };
+    draw();
+  }
+  load(null);
+}

@@ -31,7 +31,7 @@ def require_management_viewer(user: CurrentUser = Depends(load_user)):
 
 def call_hub(request: Request, path: str, method="GET", params=None):
     reader = getattr(request.app.state, "management_reader", None)
-    if reader is not None and not path.startswith("preview/") and not path.endswith("/rounds"):
+    if reader is not None and path != "inspection-execution" and not path.startswith("preview/") and not path.endswith("/rounds"):
         return reader(path, method=method, params=params)
     cfg = request.app.state.cfg.api
     if not cfg.hub_base or not cfg.hub_admin_token:
@@ -43,6 +43,8 @@ def call_hub(request: Request, path: str, method="GET", params=None):
     except requests.RequestException:
         raise HTTPException(502, "中台暂不可达，请稍后重试") from None
     try:
+        if path == "inspection-execution" and response.status_code == 503:
+            raise HTTPException(503, "暂无执行快照，请检查中台调度服务，启动后约一分钟再试")
         if response.status_code == 404:
             raise HTTPException(404, "中台接口或摄像头不存在，请检查中台是否已升级")
         if path.startswith("preview/") and response.status_code in (409, 429):
@@ -131,6 +133,13 @@ def preview_read(point: str, session_id: str, part: str, request: Request,
             return Response(upstream.content, media_type="video/mp4", headers={"Cache-Control": "no-store"})
     except requests.RequestException:
         raise HTTPException(502, "试点中台暂不可达") from None
+
+@router.get("/inspection-execution")
+def inspection_execution(request: Request, owner: str | None = None,
+                         user: CurrentUser = Depends(require_management_admin)):
+    data = call_hub(request, "inspection-execution", params={"owner": owner} if owner else None)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
 
 @router.get("/cameras/{record_id}/rounds")
 def camera_rounds(record_id: str, request: Request, user: CurrentUser = Depends(require_management_admin)):

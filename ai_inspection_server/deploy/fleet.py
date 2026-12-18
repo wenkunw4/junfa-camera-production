@@ -17,7 +17,9 @@ from src.config import AppConfig
 from src.feishu_api import FeishuAPI
 from src.hub_client import HubClient
 from src.hub_runtime import HubRuntime
-from src.inspector import Inspector
+from src.inspector import Inspector, InspectionReport
+from src.feishu_constants import FIELDS
+from app.execution import Window, publish
 
 log = logging.getLogger("fleet")
 ROOT = fleet_root()
@@ -68,6 +70,7 @@ class Site:
             conn.execute("DELETE FROM jobs")
         self.inspector = None
         self.schedule = {}
+        self.windows = {}
         self.busy = set()
         self.refreshing = None
         self.update_at = 0
@@ -110,6 +113,7 @@ class Site:
                 old = self.schedule.get(key)
                 due = old[0] if old and old[1]==freq else next_slot(self.owner,key,freq,now)
                 updated[key] = [due,freq,p]
+            self.windows = {k: self.windows.get(k) or Window() for k in updated}
             self.schedule,self.rules,self.version = updated,rules,version
             log.info("地块 %s 加载 %d 路",self.name,len(updated))
         self.valid_until = now+100
@@ -134,7 +138,10 @@ class Site:
         if due is None:
             return None
         at,freq,point = due
-        due[0] += (int((now-at)//freq)+1)*freq
+        missed = int((now-at)//freq)
+        if missed:
+            self.windows[point["record_id"]].add(now, "missed", missed)
+        due[0] += (missed+1)*freq
         self.busy.add(point["record_id"])
         return point
 
@@ -156,6 +163,8 @@ def main():
     client = HubClient(AppConfig.load(str(CONFIG)).hub.base_url,secret,timeout=6)
     signal.signal(signal.SIGTERM,lambda *_:STOP.set())
     running,sites,enabled = {},{},{}
+    started = time.time()
+    snapshot = 0
     check = last = report = turn = 0
     ready = ROOT/"ready"
     try:
@@ -174,7 +183,8 @@ def main():
                             enabled={}
                 for task in list(running):
                     if task.done():
-                        site,key=running.pop(task)
+                        site,key,window,stats=running.pop(task)
+                        window.finish(now, stats, task.exception() is not None)
                         site.busy.discard(key)
                         if task.exception():
                             log.error("巡检失败 %s %s",key,type(task.exception()).__name__)
@@ -205,8 +215,9 @@ def main():
                             break
                         point=site.take(now)
                         if point:
-                            task=pool.submit(site.inspector._inspect_point_phased,[point],site.rules)
-                            running[task]=(site,point["record_id"])
+                            stats = InspectionReport()
+                            task=pool.submit(site.inspector._inspect_point_phased,[point],site.rules,report=stats)
+                            running[task]=(site,point["record_id"],site.windows[point["record_id"]],stats)
                     if before==len(running):
                         break
                 if now>=report:
@@ -215,6 +226,9 @@ def main():
                              sum(len(s.schedule) for s in active),len(running),CAPACITY,
                              sum(x[0]<now-30 for s in active for x in s.schedule.values()))
                     report=now+30
+                if now >= snapshot:
+                    publish(ROOT, sites, enabled, started, now, FIELDS)
+                    snapshot = now + 60
                 STOP.wait(.2)
     finally:
         ready.unlink(missing_ok=True)

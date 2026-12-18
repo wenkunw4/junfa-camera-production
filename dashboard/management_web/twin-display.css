@@ -88,3 +88,21 @@
 #overview-3d-panel .ov3d-legend span{cursor:pointer}
 @container(max-width:1340px){.ov3d-hint{display:none}#twin-kpi small{float:none;display:block;line-height:1.2}.ov3d-float-top{flex-direction:column}#overview-3d-panel .ov3d-rail{top:138px}.twin-grid{grid-template-columns:minmax(0,1fr) 244px}.twin-score>div{width:90px}.twin-flow b{font-size:22px}.twin-top{gap:2cqw}}
 @container(max-width:980px){.twin-grid{display:flex;flex-direction:column;height:auto}#overview-3d-panel .ov3d-stage-wrap{height:760px}.twin-side{grid-template-rows:190px 300px 250px 80px}.twin-top{flex-wrap:wrap;height:auto;padding:14px;gap:15px}.twin-nav{height:36px;order:3;width:100%}.twin-brand small,#twin-clock{display:none}#twin-kpi{grid-template-columns:repeat(2,1fr)}#twin-kpi button{min-height:78px}#twin-bottom{flex-wrap:wrap;padding:15px}.twin-types,.twin-flow{width:100%;flex:auto}.twin-flow>div+div:before{display:none}.twin-score>div b{font-size:18px}#overview-3d-panel .ov3d-rail{top:auto;height:40%}}
+
+#overview-3d-panel .twin-nav{gap:2.3cqw}
+#execution-dialog{width:min(1240px,95vw);max-height:90vh;border:1px solid #285068;background:#0b1b2b;color:#e4eff8;border-radius:16px;padding:22px;overflow:auto;font-size:14px}
+#execution-dialog::backdrop{background:#03101ccc}
+#execution-dialog header,.ex-tools,.ex-cards{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#execution-dialog strong{font-size:20px;margin-right:auto}
+#execution-dialog :is(button,input,select){background:#112c40;border:1px solid #285068;color:#d9efff;border-radius:7px;padding:7px 12px}
+#execution-dialog button:hover{color:#37e0c3;cursor:pointer}
+#execution-dialog :is(p,footer,.ex-tools span){font-size:13px;line-height:1.7;color:#a4bed1}
+.ex-cards div{flex:1;min-width:118px;padding:12px;background:#102b40;border-radius:10px;color:#a4bed1;font-size:13px}
+.ex-cards b{display:block;font-size:24px;margin-top:6px;color:#46dbc1}
+.ex-scroll{max-height:45vh;overflow:auto;margin:14px 0}
+#execution-dialog table{width:100%;border-collapse:separate;border-spacing:0;white-space:nowrap}
+#execution-dialog :is(th,td){text-align:right;padding:10px;border:0;border-bottom:1px solid #20394d;background:#0b1b2b;color:#d9efff}
+#execution-dialog :is(th,td):first-child{text-align:left}
+#execution-dialog th{position:sticky;top:0;background:#153248;z-index:1}
+#execution-dialog td button{background:none;border:none;color:#46dbc1;padding:0}
+#execution-dialog .ex-warn{color:#ffbb61}

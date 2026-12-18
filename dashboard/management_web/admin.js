@@ -522,6 +522,16 @@ if (typeof document !== 'undefined') (() => {
   function showWorkspace(user) {
     if(!user.can_manage && !user.can_overview) return showAuth();
     overviewOnly=!!user.can_overview;
+    const execution = $('execution-open');
+    if (execution) {
+      execution.hidden = overviewOnly;
+      execution.onclick = async () => {
+        try {
+          const monitor = await import('./execution.mjs');
+          monitor.openMonitor(api, e);
+        } catch { toast('执行监控加载失败，请刷新页面'); }
+      };
+    }
     $('system-menu').hidden=!user.can_manage;
     $('maintenance-menu').hidden=!user.can_manage;
     $('hub-menu').hidden=!user.can_manage;

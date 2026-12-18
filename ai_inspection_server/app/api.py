@@ -537,6 +537,17 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                                   scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats)
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
+    @ops.get("/inspection-execution")
+    def inspection_execution(owner: str | None = None, conn=Depends(get_conn)):
+        from . import digital_scope, execution
+        from .central_frames import fleet_root
+        allowed = digital_scope.plots(conn)
+        try:
+            data = execution.read_snapshot(fleet_root(), allowed, owner)
+        except (OSError, EOFError, ValueError, KeyError, TypeError):
+            raise HTTPException(503, "暂无执行快照，请检查中台调度服务，启动后约一分钟再试") from None
+        return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
     @ops.get("/cameras/{record_id}/rounds")
     def camera_rounds(record_id: str, conn=Depends(get_conn)):
         from . import digital_scope
