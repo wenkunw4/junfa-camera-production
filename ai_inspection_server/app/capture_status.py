@@ -37,41 +37,46 @@ def diagnosis(reason):
     return _REASONS.get(reason, "原因待确认")
 
 
-def round_view(row):
-    data = dict(row)
-    if data["outcome"] == "截图失败":
-        cause = diagnosis(data["reason"])
-        data.update(cause=cause, suggestion=GUIDE[cause])
-    data["outcome"] = round_outcome(data["outcome"], data["reason"])
-    return data
-
-
-
 NETWORK = "摄像头 IP 或端口不通"
 AUTH = "账号或密码校验失败"
 CAPTURE = "在线截图失败"
 
 
-def capture_status(code, detail):
-    if code == "stream_auth" or detail == "RTSP 鉴权失败":
+def _status(code, cause):
+    # Keep the live error-code precedence when an older relay supplies conflicting text.
+    if code == "stream_auth" or cause == "鉴权失败":
         return "offline", AUTH
-    if code == "stream_unreachable" or detail == "RTSP 连接失败":
+    if code == "stream_unreachable" or cause == "网络不通":
         return "offline", NETWORK
-    if code == "stream_path" or detail == "RTSP 路径不存在":
+    if code == "stream_path" or cause == "路径错误":
         return "healthy", "取流路径不存在"
-    if detail.startswith(("中台视频帧解码或写入失败", "ffmpeg 输出为空文件", "已连接摄像头")):
+    if cause in ("中台处理失败", "现场已连接未取帧"):
         return "healthy", CAPTURE
-    if code == "stream_timeout" or detail == "RTSP 取流超时":
+    if code == "stream_timeout" or cause == "现场取流超时":
         return "unknown", "取流超时，连接待确认"
-    if detail in ("中台未收到终端视频帧", UNCLAIMED, NO_RETURN, QUEUE_ERROR):
+    if cause in ("回帧状态待确认", "终端未领取", "已领取未回帧", "中台队列异常"):
         return "unknown", "中台未收到视频帧"
     return "unknown", "取帧失败，连接待确认"
 
 
-def round_outcome(outcome, reason):
-    if outcome != "截图失败":
-        return outcome
-    state, label = capture_status("", reason or "")
+def capture_status(code, detail):
+    return _status(code, diagnosis(detail))
+
+
+def _outcome(cause):
+    state, label = _status("", cause)
     if label == "取流路径不存在":
         return label
     return {"offline": "离线", "healthy": "截图失败", "unknown": "连接待确认"}[state]
+
+
+def round_outcome(outcome, reason):
+    return _outcome(diagnosis(reason)) if outcome == "截图失败" else outcome
+
+
+def round_view(row):
+    data = dict(row)
+    if data["outcome"] == "截图失败":
+        cause = diagnosis(data["reason"])
+        data.update(cause=cause, suggestion=GUIDE[cause], outcome=_outcome(cause))
+    return data

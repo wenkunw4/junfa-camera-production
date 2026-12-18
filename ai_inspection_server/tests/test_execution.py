@@ -56,3 +56,36 @@ def test_exclude_inactive_hours():
     assert w.performance(88800)["expected"] == 2
     w.configure(2400,600,("bad",),False,2400)
     assert w.performance(3000)["invalid_hours"] == 1
+
+
+def test_idle_snapshot_refresh_and_change(tmp_path, monkeypatch):
+    fields = NS(F_POINTS_NAME="name", F_POINTS_AUTO="code")
+    enabled = {1: dict(plot="A", sub_plot="B")}
+    site = NS(schedule={"p": [800,600,{"fields":{}}]}, busy=set(), windows={"p":ex.Window()}, valid_until=200)
+    args = (tmp_path, {1:site}, enabled, 10)
+    first = ex.publish(*args, 100, fields)
+    assert first
+    with monkeypatch.context() as m:
+        m.setattr(ex.gzip, "open", lambda *a, **kw: (_ for _ in ()).throw(AssertionError()))
+        assert ex.publish(*args, 160, fields, first) == first
+    monkeypatch.setattr(ex.time, "time", lambda: 270)
+    snap = ex.read_snapshot(tmp_path, None)
+    assert snap["stamp"] == 160 and not snap["stale"]
+    monkeypatch.setattr(ex.time, "time", lambda: 320)
+    assert ex.read_snapshot(tmp_path, None)["stale"]
+    assert ex.publish(*args, 320, fields, first) != first
+    assert not ex.read_snapshot(tmp_path, None)["sites"][0]["valid"]
+
+
+def test_hours_cache_changes_with_deadline_and_new_config():
+    w = ex.Window()
+    calls = []
+    def working(t):
+        calls.append(t)
+        return True
+    w.configure(86400,600,("09:00",9),working,86400)
+    assert w.performance(87000)["expected"] == 1
+    assert w.performance(87060)["expected"] == 1 and len(calls) == 1
+    assert w.performance(87600)["expected"] == 2
+    w.configure(87600,600,("22:00",6),lambda t:False,87600)
+    assert w.performance(88800)["expected"] == 0

@@ -26,7 +26,7 @@ from app.execution import Window, publish
 from app.fleet_control import DueQueue, SiteLimit, site_capacity
 from src.utils import ZhipuRateLimitError, parse_work_start, parse_work_duration_hours, is_in_work_hours
 from src.utils import ConfigError
-from functools import partial
+from functools import partial, lru_cache
 
 log = logging.getLogger("fleet")
 ROOT = fleet_root()
@@ -49,11 +49,11 @@ def next_slot(owner, point, interval, now):
     return now + ((phase * interval - now) % interval)
 
 
-def work_filter(point):
-    fields = point.get("fields", {})
+@lru_cache(maxsize=256)
+def work_filter(start_text, duration_text):
     try:
-        start = parse_work_start(fields.get(FIELDS.F_POINTS_WORK_START) or "00:00")
-        duration = parse_work_duration_hours(fields.get(FIELDS.F_POINTS_WORK_DUR) or "24")
+        start = parse_work_start(start_text or "00:00")
+        duration = parse_work_duration_hours(duration_text or "24")
     except (ValueError, TypeError, AttributeError, ConfigError):
         return False
     return partial(is_in_work_hours, start, duration) if duration < 24 else None
@@ -169,7 +169,11 @@ class Site:
             for key, (due, freq, point) in updated.items():
                 fields = point.get("fields", {})
                 hours = (fields.get(FIELDS.F_POINTS_WORK_START), fields.get(FIELDS.F_POINTS_WORK_DUR))
-                self.windows[key].configure(due, freq, hours, work_filter(point), now)
+                try:
+                    working = work_filter(*hours)
+                except TypeError:  # unhashable malformed source field; retain the inspector fallback
+                    working = False
+                self.windows[key].configure(due, freq, hours, working, now)
             self.limit.resize(site_capacity(updated, SITE_CAP))
             self.queue = DueQueue(updated, self.busy, {k for k,w in self.windows.items() if w.priority})
             self.schedule,self.rules,self.version = updated,rules,version
@@ -191,17 +195,25 @@ class Site:
     def take(self, now):
         if self.valid_until < now or not self.limit or not self.limit.available(now, len(self.busy)):
             return None
-        key = self.queue.pop(now)
-        if key is None:
-            return None
-        due = self.schedule[key]
-        at,freq,point = due
-        missed = int((now-at)//freq)
-        if missed:
-            self.windows[point["record_id"]].add(now, "missed", missed)
-        due[0] += (missed+1)*freq
-        self.busy.add(point["record_id"])
-        return point
+        while True:
+            key = self.queue.pop(now)
+            if key is None:
+                return None
+            due = self.schedule[key]
+            at, freq, point = due
+            window = self.windows[key]
+            missed = int((now-at)//freq)
+            if missed:
+                window.add(now, "missed", missed)
+            due[0] += (missed+1)*freq
+            if window.working and not window.active_at(now):
+                # Keep the original phase and skipped-cycle counters without a pool task.
+                window.add(now, "skipped")
+                window.priority = False
+                self.queue.complete(key, self.schedule)
+                continue
+            self.busy.add(key)
+            return point
 
     def close(self):
         self.hub.stop_threads()
@@ -223,6 +235,7 @@ def main():
     running,sites,enabled = {},{},{}
     started = time.time()
     snapshot = 0
+    previous_snapshot = None
     check = last = report = turn = 0
     ready = ROOT/"ready"
     try:
@@ -287,7 +300,7 @@ def main():
                              sum(x[0]<now-30 for s in active for x in s.schedule.values()))
                     report=now+30
                 if now >= snapshot:
-                    publish(ROOT, sites, enabled, started, now, FIELDS)
+                    previous_snapshot = publish(ROOT, sites, enabled, started, now, FIELDS, previous_snapshot)
                     snapshot = now + 60
                 STOP.wait(.2)
     finally:

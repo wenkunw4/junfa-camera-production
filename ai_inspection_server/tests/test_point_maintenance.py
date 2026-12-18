@@ -22,7 +22,7 @@ def test_point_maintenance_publishes_to_terminal_and_denies_other_plot(monkeypat
 
     monkeypatch.setenv("AI_INSPECTION_CONFIG_SOURCE", "database_points")
     monkeypatch.setattr(maintenance, "_vault", lambda: ctx.vault)
-    for sql in to_sqlite((root / "dashboard/management_migrations/002_point_maintenance.sql").read_text()):
+    for sql in to_sqlite((root / "dashboard/management_migrations/002_point_maintenance.sql").read_text(encoding="utf-8")):
         if hasattr(conn, "raw"):
             conn.raw.execute(sql)
     site = db.one(conn, "SELECT plot,sub_plot FROM ai_inspection_site WHERE sub_plot<>''")
