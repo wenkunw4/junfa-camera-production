@@ -135,3 +135,133 @@ def test_pending_and_blocked_audit_events_are_not_projected(conn, dataset):
         "44444444-4444-4444-4444-444444444443",
         "44444444-4444-4444-4444-444444444444",
     }
+
+
+def test_refresh_auto_syncs_dash_hub_cutover_from_sites_and_backfills_orders(conn, dataset):
+    _hub_tables(conn)
+    conn.raw.execute("""
+        CREATE TABLE ai_inspection_site (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, plot TEXT, sub_plot TEXT,
+            channel TEXT, hub_records_only INTEGER DEFAULT 0)
+    """)
+    yesterday = dt.datetime.now().replace(microsecond=0) - dt.timedelta(days=1)
+    cutover_at = yesterday - dt.timedelta(days=1)
+    eid_a = "55555555-5555-5555-5555-555555555551"
+    eid_b = "55555555-5555-5555-5555-555555555552"
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_site (plot, sub_plot, channel, hub_records_only) VALUES ('A','同名地块','feishu',1)")
+    conn.raw.execute(
+        "INSERT INTO dash_hub_cutover (plot, sub_plot, site_id, channel, cutover_at, created_at) "
+        "VALUES ('A','同名地块',1,'feishu',?,?)", (cutover_at, cutover_at))
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (eid_a, "A", "同名地块", "P1", "垃圾房", "", "R1", "环境类", "open", "", 0, 1,
+         "违规", "满溢", "", yesterday, yesterday, None))
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_order VALUES (?,?,?,?,?,?,?)",
+        (eid_a, "created", 0, "待整改", "TW-001", yesterday, yesterday))
+
+    # 飞书渠道时只投影事件，不投影天问工单
+    first = refresh(conn)
+    assert first == {"events": 1, "orders": 0}
+    assert db.scalar(conn, "SELECT COUNT(*) FROM dash_order WHERE order_no='TW-001'") == 0
+
+    # 仅修改 ai_inspection_site 切到天问（不手动改 dash_hub_cutover）：下次 refresh 自动同步并补投影历史工单
+    conn.raw.execute("UPDATE ai_inspection_site SET channel='tianwen' WHERE plot='A' AND sub_plot='同名地块'")
+    second = refresh(conn)
+    assert second["orders"] == 1
+    row_a = db.one(conn, "SELECT channel, cutover_at FROM dash_hub_cutover WHERE plot='A' AND sub_plot='同名地块'")
+    assert row_a["channel"] == "tianwen" and row_a["cutover_at"] == cutover_at
+    assert db.scalar(conn, "SELECT COUNT(*) FROM dash_order WHERE order_no='TW-001'") == 1
+
+    # 新增默认天问地块 B（尚未出现在 dash_hub_cutover）：refresh 自动补齐并投影事件和工单
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_site (plot, sub_plot, channel, hub_records_only) VALUES ('B','同名地块','tianwen',0)")
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (eid_b, "B", "同名地块", "P2", "车库", "", "R1", "环境类", "open", "", 0, 1,
+         "违规", "积水", "", yesterday, yesterday, None))
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_order VALUES (?,?,?,?,?,?,?)",
+        (eid_b, "created", 0, "待整改", "TW-002", yesterday, yesterday))
+    third = refresh(conn)
+    assert third == {"events": 1, "orders": 1}
+    row_b = db.one(conn, "SELECT site_id, channel FROM dash_hub_cutover WHERE plot='B' AND sub_plot='同名地块'")
+    assert row_b == {"site_id": 2, "channel": "tianwen"}
+    assert db.scalar(conn, "SELECT COUNT(*) FROM dash_order WHERE order_no='TW-002'") == 1
+
+    # 切回飞书时 dash_hub_cutover 也自动同步回 feishu
+    conn.raw.execute("UPDATE ai_inspection_site SET channel='feishu' WHERE plot='A' AND sub_plot='同名地块'")
+    refresh(conn)
+    assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot='A' AND sub_plot='同名地块'") == "feishu"
+
+    # 若中台写透已直接改好 dash_hub_cutover 并写入 cutover_sync:<id> 标记，refresh 仍精准补投影该地块历史工单并清理标记
+    eid_a2 = "55555555-5555-5555-5555-555555555553"
+    site_a_id = db.scalar(conn, "SELECT id FROM ai_inspection_site WHERE plot='A' AND sub_plot='同名地块'")
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_event VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (eid_a2, "A", "同名地块", "P1", "垃圾房", "", "R1", "环境类", "open", "", 0, 1,
+         "违规", "满溢2", "", yesterday, yesterday, None))
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_order VALUES (?,?,?,?,?,?,?)",
+        (eid_a2, "created", 0, "待整改", "TW-003", yesterday, yesterday))
+    conn.raw.execute("UPDATE ai_inspection_site SET channel='tianwen' WHERE id=?", (site_a_id,))
+    conn.raw.execute("UPDATE dash_hub_cutover SET channel='tianwen' WHERE plot='A' AND sub_plot='同名地块'")
+    conn.raw.execute("INSERT INTO dash_hub_state (k, v) VALUES (?, '1')", (f"cutover_sync:{site_a_id}",))
+    assert refresh(conn)["orders"] == 2
+    assert db.scalar(conn, "SELECT COUNT(*) FROM dash_order WHERE order_no='TW-003'") == 1
+    assert db.one(conn, "SELECT * FROM dash_hub_state WHERE k=%s", (f"cutover_sync:{site_a_id}",)) is None
+
+
+def test_mark_cutover_defaults_to_site_channel_or_tianwen(conn, dataset):
+    _hub_tables(conn)
+    conn.raw.execute("""
+        CREATE TABLE ai_inspection_site (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, plot TEXT, sub_plot TEXT,
+            channel TEXT, hub_records_only INTEGER DEFAULT 0)
+    """)
+    conn.raw.execute(
+        "INSERT INTO ai_inspection_site (plot, sub_plot, channel, hub_records_only) VALUES ('A','同名地块','feishu',0)")
+    mark_cutover(conn, "A", "同名地块")
+    assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot='A' AND sub_plot='同名地块'") == "feishu"
+    mark_cutover(conn, "B", "同名地块")
+    assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot='B' AND sub_plot='同名地块'") == "tianwen"
+
+
+def test_pending_sync_sites_uses_pymysql_safe_like_placeholder(conn, dataset):
+    """回归：PyMySQL 执行 cur.execute(sql, ()) 会对 SQL 做 % 格式化，LIKE 必须参数化而不能裸写单个 %。"""
+    from app import hub_records
+
+    _hub_tables(conn)
+    conn.raw.execute("CREATE TABLE IF NOT EXISTS dash_hub_state (k TEXT PRIMARY KEY, v TEXT)")
+    conn.raw.execute("CREATE TABLE ai_inspection_site (id INTEGER PRIMARY KEY AUTOINCREMENT, plot TEXT, sub_plot TEXT)")
+    conn.raw.execute("INSERT INTO ai_inspection_site (id, plot, sub_plot) VALUES (7, 'A', '子地块1')")
+    conn.raw.execute("INSERT INTO dash_hub_state (k, v) VALUES ('cutover_sync:7', '1')")
+
+    class _PyMySQLStrictConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def cursor(self):
+            inner_cur = self._inner.cursor()
+
+            class _Cur:
+                def __enter__(self_c):
+                    return self_c
+
+                def __exit__(self_c, *a):
+                    return False
+
+                def execute(self_c, sql, args=()):
+                    # 模拟 PyMySQL mogrify(sql, args)：任何裸露的单个 % 在 args=() 时直接抛 TypeError
+                    sql % tuple(args or ())
+                    return inner_cur.execute(sql, args)
+
+                def fetchall(self_c):
+                    return inner_cur.fetchall()
+
+            return _Cur()
+
+    keys, sites = hub_records._pending_sync_sites(_PyMySQLStrictConn(conn))
+    assert keys == ["cutover_sync:7"]
+    assert sites == {("A", "子地块1")}

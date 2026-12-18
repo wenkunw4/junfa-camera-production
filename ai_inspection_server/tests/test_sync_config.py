@@ -15,7 +15,8 @@ def test_first_sync_loads_all_tables_and_creates_sites(conn, synced):
     sites = {(r["plot"], r["sub_plot"]): r for r in db.query(conn, "SELECT * FROM ai_inspection_site")}
     assert set(sites) == {(PLOT_A, ""), (PLOT_B, "逸天峰2地块")}
     assert sites[(PLOT_A, "")]["biz_table_id"] == "tblBizRecords01"
-    assert sites[(PLOT_A, "")]["channel"] == "feishu"
+    assert sites[(PLOT_A, "")]["channel"] == "tianwen"
+    assert sites[(PLOT_B, "逸天峰2地块")]["channel"] == "tianwen"
 
 
 def test_camera_password_and_api_key_are_not_stored_in_plaintext(conn, synced):

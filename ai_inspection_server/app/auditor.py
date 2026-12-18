@@ -41,14 +41,14 @@ def tick(conn, ctx: runtime.Ctx, store, sched: Schedule,
     sched.daily(conn, "审核记录清理", 3, lambda: ai_audit.purge_old(conn, cfg.keep_days))
 
     if not cfg.enabled or cfg.mode == "off":
-        released = ai_audit.release_all_pending(conn, ctx, reason="审核关闭自动放行")
+        released = ai_audit.release_all_pending(conn, ctx, reason="审核关闭自动放行", store=store)
         return f"released_pending={released}" if released else None
 
     if cfg.mode == "block":
         return ai_audit.run_block_step(conn, ctx, store, breaker)
 
     # shadow 模式：若有历史残留 pending 先放行，再按冷却间隔执行影子审核
-    released = ai_audit.release_all_pending(conn, ctx, reason="影子模式自动放行")
+    released = ai_audit.release_all_pending(conn, ctx, reason="影子模式自动放行", store=store)
     if released:
         return f"released_pending={released}"
     res: list = []

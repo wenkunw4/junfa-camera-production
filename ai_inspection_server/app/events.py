@@ -28,6 +28,7 @@ AUDIT_PENDING = "pending"
 AUDIT_PASSED = "passed"
 AUDIT_PASSED_UNCERTAIN = "passed_uncertain"
 AUDIT_BLOCKED = "blocked"
+AUDIT_BLOCKED_UNCERTAIN = "blocked_uncertain"
 AUDIT_FALLBACK_PASSED = "fallback_passed"
 AUDIT_RESCUED = "rescued"
 AUDIT_SKIPPED_CLOSED = "skipped_closed"
@@ -125,11 +126,15 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
                 _record(conn, machine, body, event_id, seq, at, now)
             return public(get(conn, event_id))
         values = {"last_seq": seq, "updated_at": now}
+        hold_recovery = False
         if action in ("create", "bump"):
             if action == "bump":
                 given = int(body.get("count") or 0)
                 values["alarm_count"] = given if given > ev["alarm_count"] else ev["alarm_count"] + 1
                 values["last_alarm_at"] = max(at, ev["last_alarm_at"])
+                if ev.get("recovery_audit_state") == AUDIT_PENDING:
+                    values["recovery_audit_state"] = ""
+                    values["recovered_at"] = None
             if body.get("ai_reason"):
                 values["ai_reason"] = str(body["ai_reason"])
             if not ev.get("category") and clean_category(body.get("category")):
@@ -137,19 +142,37 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
             if boxes:
                 values["boxes_json"] = json.dumps(boxes, ensure_ascii=False)
         else:
-            # 恢复时间记现场的，关闭时间记中台的：图片保留期从关闭时间算，不能受现场时钟影响
-            values.update({"status": "closed", "close_reason": REASON_AI_RECOVERED,
-                           "recovered_at": at, "closed_at": now})
-            if ev.get("audit_state") == AUDIT_PENDING:
-                values["audit_state"] = AUDIT_SKIPPED_CLOSED
+            from . import ai_audit
+            order = db.one(conn, "SELECT state, is_closed FROM ai_inspection_order WHERE event_id=%s",
+                           (event_id,)) if ev["channel"] == "tianwen" else None
+            if (ev["channel"] == "tianwen"
+                    and ev.get("audit_state") not in AUDIT_HOLD_STATES
+                    and order and order["state"] == "created" and not order["is_closed"]
+                    and ai_audit.should_hold_new_event(conn, ctx.cfg.audit)):
+                # 拦截模式下：已建天问单的恢复事件先挂起等待恢复二审，确认真恢复后再关闭并推群提醒
+                hold_recovery = True
+                values.update({"recovered_at": at, "recovery_audit_state": AUDIT_PENDING})
+            else:
+                # 恢复时间记现场的，关闭时间记中台的：图片保留期从关闭时间算，不能受现场时钟影响
+                values.update({"status": "closed", "close_reason": REASON_AI_RECOVERED,
+                               "recovered_at": at, "closed_at": now})
+                if ev.get("audit_state") == AUDIT_PENDING:
+                    values["audit_state"] = AUDIT_SKIPPED_CLOSED
+        prev_rec_state = ev.get("recovery_audit_state") or ""
         # 带上序号条件：两个请求同时到，只有一个能改成功
         if not db.update(conn, "ai_inspection_event", values, "event_id=%s AND last_seq<%s", (event_id, seq)):
             return public(get(conn, event_id), duplicate=True)
+        if hold_recovery and prev_rec_state in (AUDIT_BLOCKED, AUDIT_BLOCKED_UNCERTAIN):
+            # 曾被恢复二审拦截的事件再次上报恢复：先把历史恢复图置为 replaced，
+            # 防止新恢复图到达前被拿旧图重审或用旧 created_at 误判超时放行。
+            db.update(conn, "ai_inspection_event_image", {"state": "replaced"},
+                      "event_id=%s AND kind='recovery' AND state='ready'", (event_id,))
         ev = get(conn, event_id)
         _record(conn, machine, body, event_id, seq, at, now)
-        if action == "close":
+        if action == "close" and not hold_recovery:
             store.set_expiry(conn, ev)
-        _dispatch(conn, ctx, site, ev, action, seq)
+        if not hold_recovery:
+            _dispatch(conn, ctx, site, ev, action, seq)
         return public(ev)
 
 
@@ -316,12 +339,63 @@ def rescue_blocked(conn, event_id: str, *, ctx: Optional[Ctx] = None, store=None
     return ev
 
 
+def release_recovery_after_audit(conn, ctx: Optional[Ctx], event_id: str, new_state: str,
+                                 *, store=None, in_tx: bool = False) -> bool:
+    """恢复二审放行或超时/异常降级放行：原子关闭事件并触发「现场已恢复」群提醒（幂等）。"""
+    from . import configpkg
+    now = clock.now()
+    tx = contextlib.nullcontext(conn) if in_tx else db.transaction(conn)
+    with tx:
+        ev = get(conn, event_id)
+        if ev is None or ev.get("recovery_audit_state") != AUDIT_PENDING:
+            return False
+        if ev["status"] != "open":
+            db.update(conn, "ai_inspection_event",
+                      {"recovery_audit_state": AUDIT_SKIPPED_CLOSED, "updated_at": now},
+                      "event_id=%s AND recovery_audit_state=%s", (event_id, AUDIT_PENDING))
+            return False
+        n = db.update(conn, "ai_inspection_event", {
+            "status": "closed", "close_reason": REASON_AI_RECOVERED,
+            "closed_at": now, "recovered_at": ev.get("recovered_at") or now,
+            "recovery_audit_state": new_state[:24], "updated_at": now,
+        }, "event_id=%s AND recovery_audit_state=%s AND status='open'", (event_id, AUDIT_PENDING))
+        if not n:
+            return False
+        ev = get(conn, event_id)
+        if store is not None:
+            store.set_expiry(conn, ev)
+        site = configpkg.site_row(conn, ev["plot"], ev["sub_plot"])
+        if site is not None:
+            _dispatch(conn, ctx, site, ev, "close", ev["last_seq"])
+        sync.bump_site(conn, ev["plot"], ev["sub_plot"])
+    return True
+
+
+def reject_recovery_after_audit(conn, event_id: str, new_state: str = AUDIT_BLOCKED,
+                                *, in_tx: bool = False) -> bool:
+    """恢复二审判定未恢复/存疑：拦截群恢复提醒，事件保持 open 与天问未结工单一致（幂等）。"""
+    now = clock.now()
+    tx = contextlib.nullcontext(conn) if in_tx else db.transaction(conn)
+    with tx:
+        n = db.update(conn, "ai_inspection_event", {
+            "recovery_audit_state": new_state[:24], "recovered_at": None, "updated_at": now,
+        }, "event_id=%s AND recovery_audit_state=%s AND status='open'", (event_id, AUDIT_PENDING))
+        if not n:
+            return False
+    log.info("恢复二审拦截事件 %s -> %s（保持 open，不推送群恢复卡片）", event_id, new_state)
+    return True
+
+
 def close(conn, store, ev: dict, reason: str, misjudge: bool = False) -> bool:
     """中台一侧关闭事件（天问结单、飞书判定结果变了、运维手动关）。现场下次取配置时得知。"""
     now = clock.now()
-    n = db.update(conn, "ai_inspection_event", {
+    upd = {
         "status": "closed", "close_reason": reason[:64], "is_misjudge": 1 if misjudge else 0,
-        "closed_at": now, "updated_at": now}, "event_id=%s AND status='open'", (ev["event_id"],))
+        "closed_at": now, "updated_at": now,
+    }
+    if ev.get("recovery_audit_state") == AUDIT_PENDING:
+        upd["recovery_audit_state"] = AUDIT_SKIPPED_CLOSED
+    n = db.update(conn, "ai_inspection_event", upd, "event_id=%s AND status='open'", (ev["event_id"],))
     if not n:
         if misjudge and not ev["is_misjudge"]:      # 已经关了，但后来被判成误报：图片多留些日子
             db.update(conn, "ai_inspection_event", {"is_misjudge": 1}, "event_id=%s", (ev["event_id"],))

@@ -49,13 +49,17 @@ uvicorn app.api.main:app --port 13520
 
 ## 已切换中台的地块
 
-`013_hub_cutover.sql` 增加 `dash_hub_cutover`。对一个地块执行
+`013_hub_cutover.sql` 增加 `dash_hub_cutover`，`014_hub_cutover_default_tianwen.sql` 将默认渠道调整为 `tianwen`。`ai_inspection_site` 为派单渠道单一真源：
+
+- 在管理后台、中台接口或 `set-site` 新增/修改地块派单渠道时，会实时同步到 `dash_hub_cutover`（保留原 `cutover_at`）。
+- 看板接口进程每 30 秒执行的 `hub_records.refresh`（及 `python -m app.sync.runner hub`）也会自动运行 `sync_cutover_from_sites` 对齐 `ai_inspection_site` 与 `dash_hub_cutover`，并对刚切到 `tianwen` 或新补齐 `site_id` 的地块自动补投影历史事件与工单。
+- 如需手工为未入表地块补登记，可执行：
 
 ```bash
-python -m app.sync.runner cutover --plot <标准地块> --sub-plot <子地块> --channel feishu
+python -m app.sync.runner cutover --plot <标准地块> --sub-plot <子地块> [--channel tianwen|feishu]
 ```
 
-之后这个地块的新事件从 `ai_inspection_event` 投影进看板（接口进程每 30 秒一次，也可手动 `python -m app.sync.runner hub`），巡检记录不再从飞书同步。投影用的数据源不会被夜间的主数据同步停用。`--channel tianwen` 时工单改读 `ai_inspection_order`，飞书工单同步也停。没登记的地块保持原来的飞书同步。历史记录留在 `dash_` 表里。
+不传 `--channel` 时自动按 `ai_inspection_site.channel` 对齐（无对应地块行时默认 `tianwen`）。之后这个地块的新事件从 `ai_inspection_event` 投影进看板，巡检记录不再从飞书同步。投影用的数据源不会被夜间的主数据同步停用。`tianwen` 渠道时工单改读 `ai_inspection_order`，飞书工单同步也停。没登记的地块保持原来的飞书同步。历史记录留在 `dash_` 表里。
 
 管理员可看 `GET /api/ops/hub`：机器心跳、同步水位、工单队列。截图若来自中台，需配置 `DASH_HUB_BASE` 和 `DASH_HUB_ADMIN_TOKEN`。
 

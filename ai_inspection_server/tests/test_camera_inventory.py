@@ -1,6 +1,7 @@
 import datetime as dt
 
 from app.camera_inventory import classify, connection
+from conftest import PLOT_A
 
 API = '/ai_inspection/v1/admin/cameras'
 ADMIN = {'Authorization': 'Bearer admin-token'}
@@ -158,6 +159,7 @@ def test_latest_dispatch_uses_confirmed_orders_only(client,machine,conn,now):
     from app import db, clock
     from app.camera_inventory import stamp
     from test_events_feishu import new_event
+    db.update(conn,'ai_inspection_site',dict(channel='feishu'),'plot=%s',(PLOT_A,))
     first=clock.now()
     for minutes,state,point in [(0,'created','recP1'),(5,'created','recP1'),(10,'failed','recP1'),(15,'verifying','recP1')]:
         eid=new_event(client,machine)
@@ -184,6 +186,7 @@ def test_statistics_ignore_detail_filters(client,synced):
 def test_order_metrics_use_remote_misjudgment_and_site_scope(client,machine,conn):
     from app import db, clock
     from test_events_feishu import new_event
+    db.update(conn,'ai_inspection_site',dict(channel='feishu'),'plot=%s',(PLOT_A,))
     for state,reason,misjudge in [('created','tianwen_void',1),('created','ops_closed',1),('created','',0),('failed','tianwen_void',1)]:
         eid=new_event(client,machine)
         db.update(conn,'ai_inspection_event',dict(close_reason=reason,is_misjudge=misjudge),'event_id=%s',(eid,))
@@ -211,6 +214,7 @@ def test_order_metrics_use_remote_misjudgment_and_site_scope(client,machine,conn
 def test_confirmed_tianwen_categories_reference_the_dispatch(client, machine, conn):
     from app import clock, db
     from test_events_feishu import new_event
+    db.update(conn, "ai_inspection_site", dict(channel="feishu"), "plot=%s", (PLOT_A,))
 
     records = [
         ("created", "t1", "tianwen", "秩序", "绿化", "", "甲"),

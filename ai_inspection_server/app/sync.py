@@ -273,6 +273,7 @@ def _apply_config_rows(key: str):
 
 def _ensure_site(conn, plot: str, sub: str, model_fields: dict) -> bool:
     """模型配置表里有这个地块就建地块行，并带上业务表和推送群"""
+    from .cutover_sync import DEFAULT_SITE_CHANNEL, inherited_tw_owner_id, sync_dash_cutover
     now = clock.now()
     biz_token = cells.field(model_fields, "业务表token")[:64]
     biz_table = cells.field(model_fields, "业务表id")[:64]
@@ -281,9 +282,14 @@ def _ensure_site(conn, plot: str, sub: str, model_fields: dict) -> bool:
     cur = db.one(conn, "SELECT id, biz_app_token, biz_table_id, push_group_json FROM ai_inspection_site "
                        "WHERE plot=%s AND sub_plot=%s", (plot, sub))
     if cur is None:
-        return bool(db.insert(conn, "ai_inspection_site", {
-            "plot": plot, "sub_plot": sub, "biz_app_token": biz_token, "biz_table_id": biz_table,
+        inserted = bool(db.insert(conn, "ai_inspection_site", {
+            "plot": plot, "sub_plot": sub, "channel": DEFAULT_SITE_CHANNEL,
+            "tw_owner_id": inherited_tw_owner_id(conn, plot),
+            "biz_app_token": biz_token, "biz_table_id": biz_table,
             "push_group_json": group_json, "created_at": now, "updated_at": now}, ignore=True))
+        if inserted:
+            sync_dash_cutover(conn, plot, sub)
+        return inserted
     if (cur["biz_app_token"], cur["biz_table_id"], cur["push_group_json"]) != (biz_token, biz_table, group_json):
         db.update(conn, "ai_inspection_site", {"biz_app_token": biz_token, "biz_table_id": biz_table,
                                                "push_group_json": group_json, "updated_at": now},

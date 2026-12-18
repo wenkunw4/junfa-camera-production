@@ -367,3 +367,20 @@ cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观�
   - `/opt/ai-inspection/run.sh audit-daily-report [--date YYYY-MM-DD] [--send]`：预览或补发某日误判识别日报卡片。
   - 运维接口：`GET /admin/audits`、`GET /admin/audits/summary`、`GET /admin/audits/daily`（以及 `GET /admin/overview` 中的 `audit` 摘要）。
 - **回滚**：在 `/opt/ai-inspection/env` 将 `AI_INSPECTION_AUDIT_ENABLED=0`（或删除该行）并 `systemctl restart ai-inspection-worker`，立即停用审核与日报，保留历史审核数据不影响业务。
+
+### 新地块默认天问渠道与看板 `dash_hub_cutover` 自动同步（2026-12-16）
+
+- **改动原因与行为**：
+  - 迁移 `020_default_site_channel_tianwen.sql` 将 `ai_inspection_site.channel` 默认值调整为 `tianwen`（存量地块不受影响）；通过同步（`sync._ensure_site`）、配置包兜底（`configpkg.ensure_site`）及管理后台「基础数据 → 地块与子地块」新建的地块均默认接入天问渠道。未补齐 `tw_owner_id` 前工单自动停留在 `pending_config` 并告警，补齐后自动重新排队。
+  - 新增 `app/cutover_sync.py`，以 `ai_inspection_site` 作为派单渠道单一真源：无论通过管理后台（`PATCH /api/manage/hub/sites`）、中台接口（`PATCH /admin/sites`）、CLI（`set-site`）修改地块渠道，还是新建地块，都会同事务自动同步更新/插入看板 `dash_hub_cutover`（保留原 `cutover_at`），并写入单地块补投影标记（`cutover_sync:<site_id>`）由后台线程精准补齐历史工单。
+  - 看板后台投影线程（`dashboard/app/hub_records.py` 每 30 秒执行 `refresh`）与日同步入口均自动执行 `sync_cutover_from_sites`，对任何直接改库或后补 `dash_site` 的记录持续兜底对齐，不再需要修改中台地块后再手工改 `dash_hub_cutover`。
+- **回滚**：如需单个地块回退飞书，在管理后台或 `set-site --channel feishu` 切换即可，`dash_hub_cutover` 自动同步回 `feishu`。
+
+### 恢复事件二审拦截（2026-12-17）
+
+- **改动原因与行为**：
+  - 迁移 `021_recovery_audit.sql` 新增 `ai_inspection_event.recovery_audit_state` 与 `ai_inspection_recovery_audit` 表。
+  - 在 `block`（拦截）模式下，当已建未结天问单的事件收到客户端「恢复正常（`action=close`）」上报时，先挂起不立刻关闭也不推送群卡片，由 `ai-inspection-auditor` 拉取「整改前全景带框图 + 恢复全景图 + 同位置整改前后局部放大图」交由视觉大模型（`qwen3.8`）对比复核（首报新告警仍优先队列消费）。
+  - 仅当二审明确判定 **`已恢复`** 时，才关闭事件并向物业群推送绿色 **「现场已恢复，请到天问结单」** 卡片；判定 **`未恢复`** 或 **`存疑`** 时拦截群卡片并保持事件 `open`（与天问未结工单和看板状态保持一致）。
+  - 超时、审核进程失联、熔断或切换出 `block` 模式时自动降级放行（fail-open），并新增 `GET /admin/audits/recovery` 查询接口及 `summary.recovery` 统计。
+- **回滚**：在管理后台将二审模式切出 `block`（如 `shadow`/`off`），系统自动释放所有挂起的恢复审核任务。

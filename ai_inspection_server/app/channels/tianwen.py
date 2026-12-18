@@ -368,7 +368,10 @@ def unsafe_point_reason(conn, ev: dict, rule: dict) -> str:
         return "点位档案不存在或已删除"
     if (point["plot"], point["sub_plot"]) != (ev["plot"], ev["sub_plot"]):
         return "点位所属地块不一致"
-    if point["fs_status"] != "有效" or point["status"] == "无效":
+    # 现场刚恢复有效、正等待 60 秒定时任务回写飞书（status='有效' 且 writeback_pending=1）时，
+    # 不因尚未回写的旧 fs_status 误拦截真实告警。
+    pending_recovery = point["status"] == "有效" and bool(point.get("writeback_pending"))
+    if point["status"] == "无效" or (point["fs_status"] != "有效" and not pending_recovery):
         return "点位未确认有效"
     if not str(point["name"] or "").strip() or not str(ev.get("point_name") or "").strip():
         return "摄像头名称缺失"

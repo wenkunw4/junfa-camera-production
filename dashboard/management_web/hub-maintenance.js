@@ -2,7 +2,7 @@
 (() => {
   const $ = id => document.getElementById(id);
   const section = new URLSearchParams(location.search).get("section");
-  const dispatch = { feishu:"飞书", tianwen:"天问", none:"停用派单" };
+  const dispatch = { tianwen:"天问", feishu:"飞书", none:"停用派单" };
   const sections = {
     sites: {
       title:"地块派单渠道", description:"维护地块派单渠道、天问项目映射及飞书镜像。",

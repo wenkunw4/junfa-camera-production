@@ -676,6 +676,13 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
                                                audit_state=audit_state, plot=plot,
                                                rule_code=rule_code, days=days, limit=limit)}
 
+    @ops.get("/audits/recovery")
+    def list_recovery_audits(verdict: str = "", status: str = "", plot: str = "",
+                             days: int = 7, limit: int = 200, conn=Depends(get_conn)):
+        from . import ai_audit
+        return {"audits": ai_audit.list_recovery_audits(
+            conn, verdict=verdict, status=status, plot=plot, days=days, limit=limit)}
+
     @ops.get("/audits/summary")
     def audit_summary(days: int = 7, conn=Depends(get_conn)):
         from . import ai_audit
@@ -723,7 +730,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         eff = ai_audit.effective_config(conn, cfg.audit)
         released = 0
         if eff.mode != "block":
-            released = ai_audit.release_all_pending(conn, ctx, reason="管理员切换审核模式自动放行")
+            released = ai_audit.release_all_pending(conn, ctx, reason="管理员切换审核模式自动放行", store=store)
         return {"ok": True, "values": saved, "mode": eff.mode, "released_pending": released}
 
     @ops.post("/audits/{event_id}/rescue")

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
-from PIL import Image
+from PIL import Image, ImageEnhance
 
 from . import cells, clock, configpkg, db, events, outbox, rule_prompts, runtime
 from .config import AuditConfig
@@ -39,6 +39,7 @@ HEARTBEAT_KV = "ai_audit:heartbeat"
 
 VALID_MODES = ("off", "shadow", "block")
 VALID_VERDICTS = ("确认", "误判", "存疑")
+RECOVERY_VERDICTS = ("已恢复", "未恢复", "存疑")
 VERDICT_PARSE_ERROR = "解析失败"
 MAX_RAW_RESPONSE = 2000
 MAX_TEMPLATE_LEN = 4000
@@ -59,7 +60,7 @@ FALLBACK_GENERIC_CRITERIA = """1. 乱扔垃圾/散落废弃物：地面/草坪�
 5. 火灾/浓烟：清晰可见明火或真实浓烟；光斑、灰尘、水汽不算。"""
 
 DEFAULT_PROMPT_TMPL = """你是物业公区视频巡检的终审审核员。前序小模型刚报了一条疑似违规，但它容易把地面反光、阴影、污渍、车轮印、地锁/锥桶/固定设施、停在车位内的正常车辆、或保洁/装卸/清运等正常作业误判为违规。
-请你独立仔细看图（{image_hint}），不要盲信前序结论，严格对照下方巡检规则与豁免条件，只保留画面证据充分、确需派单处置的真实违规。
+请你独立仔细看图（{image_hint}），不要盲信或照抄前序结论，严格对照下方巡检规则与豁免条件，只保留画面证据充分、确需派单处置的真实违规。
 
 【点位信息】{site} · {point_name}
 【前序分类】{category}
@@ -82,6 +83,60 @@ DEFAULT_PROMPT_TMPL = """你是物业公区视频巡检的终审审核员。前�
 
 # 兼容旧引用名
 PROMPT_TMPL = DEFAULT_PROMPT_TMPL
+
+RECOVERY_PROMPT_TMPL = """你是物业公区视频巡检的恢复复核员。该点位此前已确认违规并派发天问工单，刚才前序小模型认为现场已恢复正常。
+请你仔细对比整改前后的画面（{image_hint}），严格判断原违规问题是否确实已经清理或整改完毕；只有确认现场已恢复正常，才允许向物业群推送「现场已恢复，请到天问结单」提醒。
+
+【点位信息】{site} · {point_name}
+【巡检规则】{rule_name}（{rule_code}）
+【原报警描述】{ai_reason}
+【原二审所见】{orig_seen}
+
+【本规则业务判定标准】
+{rule_criteria}
+
+【裁决原则】
+1. 「已恢复」：对照整改前红框位置及周边区域，原违规物体或现象在恢复图中明确已清除、移走或恢复正常，且该位置未见新的同类违规。
+2. 「未恢复」：原违规物体或现象在恢复图中依然存在、仅清理了部分、略微移位仍在违规区域内，或现场仍处于违规状态。
+3. 「存疑」：恢复图严重模糊、过暗/逆光、大面积遮挡或视角偏移，无法确认原违规位置是否已清理干净。
+
+【输出要求】
+严格输出单个 JSON，不要输出多余文字：
+{{"verdict": "已恢复|未恢复|存疑", "what_seen": "恢复图原位置当前实际看到的画面（20字内）", "reason": "判定理由（50字内）"}}
+"""
+
+GUARD_POST_RULE_CODES = frozenset({"20260911385"})
+_GUARD_POST_KEYWORDS = ("站岗", "脱岗", "在岗", "岗亭", "值岗")
+_STATIC_POST_BOX_LABELS = frozenset({"岗亭", "值守区", "门岗", "值班室", "立岗台"})
+_GUARD_ZOOM_MIN_AREA = 0.002
+_GUARD_ZOOM_MAX_AREA = 0.65
+_SHADOW_LIFT_LUT = [min(255, int(((i / 255.0) ** 0.48) * 255.0)) for i in range(256)] * 3
+
+GUARD_POST_LOCATE_SUFFIX = """
+【安保站岗补充定位与裁决提醒】
+1. 若画面中存在岗亭、值班室窗口或固定门岗值守区，请在 JSON 中额外输出它的归一化整数坐标 "post_box": [x1, y1, x2, y2]（0~1000，尽量紧贴岗亭本体或值守窗口）；若画面本身为值班室内部全景或无固定岗亭则填 []。
+2. 注意裁决方向：看到有人在岗、或因深色玻璃/反光/暗影/遮挡/目标过小无法确认内部是否空岗，均说明前序「脱岗违规」报警不成立，"verdict" 必须填 "误判"（不要判 "存疑"）；仅当清晰确认整个值守区确实空无一人时才填 "确认"。
+3. 请独立描述你实际看到的画面，禁止照抄【前序报警】中的词句。
+输出 JSON 格式：{"verdict": "确认|误判|存疑", "what_seen": "实际所见（20字内）", "reason": "判定理由（50字内）", "post_box": [x1, y1, x2, y2]}
+"""
+
+GUARD_POST_ZOOM_PROMPT_TMPL = """你是物业公区视频巡检的终审审核员，正在对一条疑似「安保脱岗」报警做局部放大终核。
+【点位信息】{site} · {point_name}
+【巡检规则】{rule_name}（{rule_code}）
+
+我为你提供了 3 张图：
+- 第1张：全景监控图
+- 第2张：岗亭/值守区原图局部放大
+- 第3张：同一局部区域的暗部提亮增强图（用于穿透深色/反光玻璃查看岗亭内部）
+
+请完全依据第2张和第3张放大图独立核查（不要依赖猜测）：
+1. 仔细查看岗亭玻璃窗内、暗部角落及门口值守位，是否可见人员身影、头部、肩部、帽檐、衣物或肢体轮廓。只要岗亭内部或门口值守位有人（无论坐着、低头、是否看清制服细节），前序「脱岗」报警即不成立，必须判「误判」。
+2. 若即使放大提亮后，仍因深色玻璃、强反光、遮挡或画质过低而无法看清岗亭内部暗处、不能确凿确认空岗，也必须判「误判」（不要判「存疑」）。
+3. 只有当放大图清晰可见整个岗亭内部和值守区域确实空无一人时，才判「确认」。
+
+严格输出单个 JSON，不要输出多余文字：
+{{"verdict": "确认|误判", "what_seen": "放大图中岗亭/值守区实际所见（20字内）", "reason": "判定理由（50字内）"}}
+"""
 
 _REQUIRED_PLACEHOLDERS = ("{image_hint}", "{rule_criteria}")
 _DUMMY_FMT = {
@@ -397,12 +452,40 @@ def _all_boxes_covered(cur_boxes: List[dict], prev_boxes: List[dict]) -> bool:
     return all(any(_box_is_near(c, p) for p in prev_norm) for c in cur_norm)
 
 
+def is_guard_post_event(ev: dict) -> bool:
+    """判断是否为安保站岗/脱岗类事件（此类事件检查固定岗亭是否有人，非静态违章物）。"""
+    code = str(ev.get("rule_code") or "").strip()
+    if code in GUARD_POST_RULE_CODES:
+        return True
+    name = str(ev.get("rule_name") or "").strip()
+    return any(kw in name for kw in _GUARD_POST_KEYWORDS)
+
+
+def parse_post_box(text: str) -> Optional[Tuple[float, float, float, float]]:
+    """从一阶段审核 JSON（或双阶段 raw_response）中提取岗亭/值守区坐标 post_box。"""
+    cleaned = re.sub(r"<think>.*?(</think>|$)", "", text or "", flags=re.S)
+    cleaned = cleaned.replace("<|begin_of_box|>", "").replace("<|end_of_box|>", "")
+    for chunk in reversed(re.findall(r"\{[^{}]*\}", cleaned, flags=re.S)):
+        try:
+            obj = json.loads(chunk)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or "post_box" not in obj:
+            continue
+        box = _norm_box({"box_2d": obj.get("post_box")})
+        if box is not None:
+            return box
+    return None
+
+
 def find_recent_misjudge_dup(conn, ev: dict, boxes: List[dict], cooldown_min: int) -> Optional[dict]:
     """查找冷却窗内「同点位 + 同规则 + 所有框均落入历史误判框附近」的审核记录。
 
-    无框事件（如安保脱岗）不做位置冷却，确保不漏真问题；人工已捞回的记录不参与冷却匹配。
+    无框事件及安保站岗/岗亭固定位置类事件不做位置冷却，确保不漏真脱岗；人工已捞回的记录不参与冷却匹配。
     """
     if cooldown_min <= 0 or not boxes:
+        return None
+    if is_guard_post_event(ev) or any(str(b.get("label") or "").strip() in _STATIC_POST_BOX_LABELS for b in boxes):
         return None
     rule_code = str(ev.get("rule_code") or "").strip()
     point_rid = str(ev.get("point_record_id") or "").strip()
@@ -477,6 +560,72 @@ def crop_boxes(raw_original: bytes, boxes: List[dict], max_crops: int = 2) -> Li
     return crops
 
 
+def build_guard_post_crops(raw_original: bytes, post_box: Tuple[float, float, float, float]
+                           ) -> Optional[Tuple[bytes, bytes, float]]:
+    """按 post_box 裁出紧贴岗亭的局部放大图与暗部提亮增强图，返回 (crop_jpg, bright_jpg, area_ratio)。
+
+    - 若 post_box 占比超出 (_GUARD_ZOOM_MIN_AREA, _GUARD_ZOOM_MAX_AREA) 范围（噪点或室内全景）则返回 None。
+    - 暗部提亮采用无黑场裁切的 Gamma 0.48 阴影抬升曲线，避免深色玻璃内部被反差拉伸压黑。
+    """
+    if not raw_original or not post_box:
+        return None
+    try:
+        im = Image.open(io.BytesIO(raw_original)).convert("RGB")
+    except Exception:  # noqa: BLE001
+        return None
+    w, h = im.size
+    if w <= 0 or h <= 0:
+        return None
+    x1, y1, x2, y2 = post_box
+    if max(x1, y1, x2, y2) <= 1000:
+        x1, x2 = x1 * w / 1000.0, x2 * w / 1000.0
+        y1, y2 = y1 * h / 1000.0, y2 * h / 1000.0
+    x1, x2 = sorted((max(0.0, min(float(w), x1)), max(0.0, min(float(w), x2))))
+    y1, y2 = sorted((max(0.0, min(float(h), y1)), max(0.0, min(float(h), y2))))
+    bw, bh = x2 - x1, y2 - y1
+    if bw <= 1 or bh <= 1:
+        return None
+    area_ratio = (bw * bh) / float(w * h)
+    if not (_GUARD_ZOOM_MIN_AREA <= area_ratio <= _GUARD_ZOOM_MAX_AREA):
+        return None
+    pad_x = max(bw * 0.25, 36.0)
+    pad_y = max(bh * 0.25, 36.0)
+    rect = (
+        int(max(0, x1 - pad_x)),
+        int(max(0, y1 - pad_y)),
+        int(min(w, x2 + pad_x)),
+        int(min(h, y2 + pad_y)),
+    )
+    if rect[2] <= rect[0] or rect[3] <= rect[1]:
+        return None
+    piece = im.crop(rect)
+    pw, ph = piece.size
+    long_side = max(pw, ph)
+    if long_side < 560:
+        scale = min(560.0 / long_side, 4.0)
+        piece = piece.resize((max(1, int(pw * scale)), max(1, int(ph * scale))), Image.LANCZOS)
+    elif long_side > 768:
+        piece.thumbnail((768, 768), Image.LANCZOS)
+    b1 = io.BytesIO()
+    piece.save(b1, "JPEG", quality=92)
+
+    bright = piece.point(_SHADOW_LIFT_LUT)
+    bright = ImageEnhance.Sharpness(bright).enhance(1.3)
+    b2 = io.BytesIO()
+    bright.save(b2, "JPEG", quality=92)
+    return b1.getvalue(), b2.getvalue(), area_ratio
+
+
+def build_guard_post_zoom_prompt(ev: dict) -> str:
+    site = cells.site_label(ev["plot"], ev.get("sub_plot") or "")
+    return GUARD_POST_ZOOM_PROMPT_TMPL.format(
+        site=site,
+        point_name=ev.get("point_name") or ev.get("point_key") or "-",
+        rule_name=ev.get("rule_name") or ev.get("rule_code") or "-",
+        rule_code=ev.get("rule_code") or "-",
+    )
+
+
 def build_images(store, first_img: dict, boxes: List[dict], max_crops: int = 2) -> List[bytes]:
     """返回送审图片列表：[全景带框图, 局部放大原图1, ...]。"""
     full_marked = store.read(first_img, marked=True)
@@ -484,6 +633,46 @@ def build_images(store, first_img: dict, boxes: List[dict], max_crops: int = 2) 
         return [full_marked]
     raw_original = store.read(first_img, marked=False)
     return [full_marked] + crop_boxes(raw_original, boxes, max_crops=max_crops)
+
+
+def build_recovery_images(store, orig_img: Optional[dict], rec_img: dict,
+                          boxes: List[dict], *,
+                          guard_post_box: Optional[Tuple[float, float, float, float]] = None
+                          ) -> Tuple[List[bytes], bool, bool]:
+    """构造恢复复核对比图：[整改前全景带框图, 恢复全景图, 整改前局部放大, 整改后同位置放大]。
+
+    返回 (images, has_orig, has_crops)。若原图已缺失则仅送恢复全景图。
+    """
+    rec_full = store.read(rec_img, marked=False)
+    if orig_img is None:
+        return [rec_full], False, False
+    try:
+        orig_marked = store.read(orig_img, marked=True)
+    except FileNotFoundError:
+        return [rec_full], False, False
+    imgs = [orig_marked, rec_full]
+    has_crops = False
+    if boxes:
+        try:
+            orig_raw = store.read(orig_img, marked=False)
+            orig_crops = crop_boxes(orig_raw, boxes, max_crops=1)
+            rec_crops = crop_boxes(rec_full, boxes, max_crops=1)
+            if orig_crops and rec_crops:
+                imgs.extend([orig_crops[0], rec_crops[0]])
+                has_crops = True
+        except FileNotFoundError:
+            pass
+    elif guard_post_box is not None:
+        try:
+            orig_raw = store.read(orig_img, marked=False)
+            oc = build_guard_post_crops(orig_raw, guard_post_box)
+            rc = build_guard_post_crops(rec_full, guard_post_box)
+            if oc and rc:
+                imgs.extend([oc[1], rc[1]])
+                has_crops = True
+        except FileNotFoundError:
+            pass
+    return imgs, True, has_crops
 
 
 def _rule_criteria_for_event(conn, ev: dict) -> str:
@@ -533,6 +722,64 @@ def build_prompt(ev: dict, boxes: List[dict], image_count: int, *,
     except Exception:  # noqa: BLE001
         log.warning("自定义二审模板格式化失败，回退内置默认模板")
         return DEFAULT_PROMPT_TMPL.format(**params)
+
+
+def build_recovery_prompt(ev: dict, *, has_orig: bool, has_crops: bool,
+                          orig_seen: str = "", conn=None, guard_zoom: bool = False) -> str:
+    site = cells.site_label(ev["plot"], ev.get("sub_plot") or "")
+    if has_orig and has_crops and guard_zoom:
+        image_hint = "第1张为整改前全景报警图，第2张为最新恢复全景图，第3张为整改前岗亭/值守区提亮放大图，第4张为恢复图同一位置提亮放大图"
+    elif has_orig and has_crops:
+        image_hint = "第1张为整改前全景报警图（红框标出原违规位置），第2张为最新恢复全景图，第3张为整改前红框局部放大图，第4张为恢复图同一位置局部放大图"
+    elif has_orig:
+        image_hint = "第1张为整改前全景报警图（红框标出原违规位置），第2张为最新恢复全景图"
+    else:
+        image_hint = "仅提供最新恢复全景图，请审视画面确认原违规问题是否已不存在"
+    rule_criteria = _rule_criteria_for_event(conn, ev)
+    return RECOVERY_PROMPT_TMPL.format(
+        image_hint=image_hint,
+        site=site,
+        point_name=ev.get("point_name") or ev.get("point_key") or "-",
+        rule_name=ev.get("rule_name") or ev.get("rule_code") or "-",
+        rule_code=ev.get("rule_code") or "-",
+        ai_reason=(ev.get("ai_reason") or "").strip()[:400] or "无文字描述",
+        orig_seen=(orig_seen or "").strip()[:200] or "无",
+        rule_criteria=rule_criteria,
+    )
+
+
+def _normalize_recovery_verdict(val: Any) -> str:
+    s = str(val or "").strip()
+    if not s or "|" in s:
+        return ""
+    if s in RECOVERY_VERDICTS:
+        return s
+    if s.startswith(("未恢复", "未清理", "未整改", "仍", "存在", "违规", "否", "没有恢复", "没恢复")):
+        return "未恢复"
+    if s.startswith(("已恢复", "恢复", "已清理", "已整改", "正常", "是", "清理完毕")):
+        return "已恢复"
+    if s.startswith(("存疑", "不确定", "疑似", "无法", "模糊")):
+        return "存疑"
+    return ""
+
+
+def parse_recovery_verdict(text: str) -> Tuple[str, str, str]:
+    """解析恢复二审模型返回 → (verdict, what_seen, reason)。"""
+    cleaned = re.sub(r"<think>.*?(</think>|$)", "", text or "", flags=re.S)
+    cleaned = cleaned.replace("<|begin_of_box|>", "").replace("<|end_of_box|>", "")
+    for chunk in reversed(re.findall(r"\{[^{}]*\}", cleaned, flags=re.S)):
+        try:
+            obj = json.loads(chunk)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or "verdict" not in obj:
+            continue
+        verdict = _normalize_recovery_verdict(obj.get("verdict"))
+        if verdict:
+            what_seen = str(obj.get("what_seen") or "").strip()[:255]
+            reason = str(obj.get("reason") or "").strip()[:512]
+            return verdict, what_seen, reason
+    return VERDICT_PARSE_ERROR, "", (cleaned.strip() or (text or "").strip())[:200]
 
 
 def _normalize_verdict(val: Any) -> str:
@@ -625,6 +872,163 @@ def pick_next_block(conn) -> Optional[str]:
     return row["event_id"] if row else None
 
 
+def pick_next_recovery_block(conn) -> Optional[str]:
+    """拦截模式：挑出最早一条恢复待审且恢复图已就绪的未关闭事件。"""
+    now = clock.now()
+    # 事件或对应天问单已提前关闭的直接跳过，不再浪费 GPU 也不发恢复卡片
+    db.execute(
+        conn,
+        "UPDATE ai_inspection_event SET recovery_audit_state=%s, updated_at=%s "
+        "WHERE recovery_audit_state=%s AND ("
+        "  status<>'open' OR NOT EXISTS ("
+        "    SELECT 1 FROM ai_inspection_order o "
+        "    WHERE o.event_id=ai_inspection_event.event_id AND o.state='created' AND o.is_closed=0"
+        "  )"
+        ")",
+        (events.AUDIT_SKIPPED_CLOSED, now, events.AUDIT_PENDING),
+    )
+    row = db.one(
+        conn,
+        "SELECT e.event_id FROM ai_inspection_event e "
+        "JOIN ai_inspection_event_image i ON i.event_id=e.event_id AND i.kind='recovery' AND i.state='ready' "
+        "JOIN ai_inspection_order o ON o.event_id=e.event_id AND o.state='created' AND o.is_closed=0 "
+        "WHERE e.recovery_audit_state=%s AND e.status='open' "
+        "ORDER BY e.updated_at ASC, e.id ASC LIMIT 1",
+        (events.AUDIT_PENDING,),
+    )
+    return row["event_id"] if row else None
+
+
+def _upsert_recovery_audit(conn, event_id: str, values: dict, now: dt.datetime) -> dict:
+    existing = db.one(conn, "SELECT id FROM ai_inspection_recovery_audit WHERE event_id=%s", (event_id,))
+    if existing:
+        db.update(conn, "ai_inspection_recovery_audit", dict(values, updated_at=now), "id=%s", (existing["id"],))
+    else:
+        db.insert(conn, "ai_inspection_recovery_audit",
+                  dict(values, event_id=event_id, created_at=now, updated_at=now), ignore=True)
+    return db.one(conn, "SELECT * FROM ai_inspection_recovery_audit WHERE event_id=%s", (event_id,))
+
+
+def audit_recovery_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
+                         cfg_override: Optional[AuditConfig] = None) -> Optional[dict]:
+    """对单条恢复事件执行整改前后对比二审并落库（不直接推群，由调用方按结果处置）。"""
+    cfg = cfg_override or effective_config(conn, ctx.cfg.audit)
+    ev = db.one(conn, "SELECT * FROM ai_inspection_event WHERE event_id=%s", (event_id,))
+    if ev is None:
+        return None
+    existing = db.one(conn, "SELECT attempts FROM ai_inspection_recovery_audit WHERE event_id=%s", (event_id,))
+    attempts = (int(existing["attempts"]) + 1) if existing else 1
+    now = clock.now()
+    rec_img = store.get_row(conn, event_id, "recovery")
+    if rec_img is None:
+        return _upsert_recovery_audit(conn, event_id, {
+            "mode": "block", "status": "skipped", "provider": cfg.provider, "model": cfg.model,
+            "verdict": "", "what_seen": "", "reason": "缺少恢复图", "image_count": 0,
+            "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
+            "last_error": "缺少恢复图", "raw_response": "",
+        }, now)
+    orig_img = store.get_row(conn, event_id, "latest") or store.get_row(conn, event_id, "first")
+    boxes = _parse_boxes((orig_img or {}).get("boxes_json")) or _parse_boxes(ev.get("boxes_json"))
+    orig_audit = db.one(conn, "SELECT what_seen, raw_response FROM ai_inspection_audit WHERE event_id=%s", (event_id,))
+    guard_post_box = (
+        parse_post_box((orig_audit or {}).get("raw_response") or "")
+        if is_guard_post_event(ev) and not boxes else None
+    )
+    try:
+        imgs, has_orig, has_crops = build_recovery_images(
+            store, orig_img, rec_img, boxes, guard_post_box=guard_post_box,
+        )
+    except FileNotFoundError:
+        return _upsert_recovery_audit(conn, event_id, {
+            "mode": "block", "status": "skipped", "provider": cfg.provider, "model": cfg.model,
+            "verdict": "", "what_seen": "", "reason": "恢复图文件不存在", "image_count": 0,
+            "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
+            "last_error": "恢复图文件不存在", "raw_response": "",
+        }, now)
+    prompt = build_recovery_prompt(
+        ev, has_orig=has_orig, has_crops=has_crops,
+        orig_seen=(orig_audit or {}).get("what_seen") or "", conn=conn,
+        guard_zoom=bool(guard_post_box and has_crops),
+    )
+    auditor = ctx.auditor or AuditClient(cfg, on_call=ctx.log_call)
+    try:
+        res = _ask_auditor(auditor, prompt, imgs, cfg.timeout_sec)
+    except Exception as e:  # noqa: BLE001
+        err = ("%s: %s" % (type(e).__name__, e))[:512]
+        log.warning("恢复二审失败 event=%s attempt=%d: %s", event_id, attempts, err)
+        return _upsert_recovery_audit(conn, event_id, {
+            "mode": "block", "status": "error", "provider": cfg.provider, "model": cfg.model,
+            "verdict": "", "what_seen": "", "reason": "", "image_count": len(imgs),
+            "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
+            "last_error": err, "raw_response": "",
+        }, now)
+    verdict, what_seen, reason = parse_recovery_verdict(res.content)
+    row = _upsert_recovery_audit(conn, event_id, {
+        "mode": "block", "status": "done", "provider": cfg.provider, "model": cfg.model,
+        "verdict": verdict, "what_seen": what_seen, "reason": reason, "image_count": len(imgs),
+        "prompt_tokens": res.prompt_tokens, "eval_tokens": res.eval_tokens, "cost_ms": res.cost_ms,
+        "attempts": attempts, "last_error": "", "raw_response": (res.content or "")[:MAX_RAW_RESPONSE],
+    }, now)
+    log.info("恢复二审完成 event=%s plot=%s point=%s imgs=%d verdict=%s cost=%dms seen=%s",
+             event_id[:8], ev["plot"], ev["point_name"], len(imgs), verdict, res.cost_ms, what_seen[:30])
+    return row
+
+
+def run_recovery_block_step(conn, ctx: runtime.Ctx, store,
+                            breaker: Optional[CircuitBreaker] = None,
+                            cfg_override: Optional[AuditConfig] = None) -> Optional[str]:
+    """拦截模式恢复单步：仅当模型明确判「已恢复」时推送群恢复提醒；「未恢复/存疑」均拦截。"""
+    cfg = cfg_override or effective_config(conn, ctx.cfg.audit)
+    event_id = pick_next_recovery_block(conn)
+    if not event_id:
+        return None
+    ev = events.get(conn, event_id)
+    if ev is None or ev["status"] != "open" or ev.get("recovery_audit_state") != events.AUDIT_PENDING:
+        return None
+    now = clock.now()
+
+    if breaker and not breaker.allow():
+        _upsert_recovery_audit(conn, event_id, {
+            "mode": "block", "status": "circuit_open", "provider": cfg.provider, "model": cfg.model,
+            "verdict": "", "what_seen": "", "reason": "审核模型熔断冷却中，恢复提醒降级放行",
+            "image_count": 0, "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0,
+            "attempts": 0, "last_error": "circuit_open", "raw_response": "",
+        }, now)
+        events.release_recovery_after_audit(conn, ctx, event_id, events.AUDIT_FALLBACK_PASSED, store=store)
+        return f"rec:{event_id[:8]} circuit_open->fallback"
+
+    row = audit_recovery_event(conn, ctx, store, event_id, cfg_override=cfg)
+    if row is None:
+        return None
+    if row["status"] == "done" and row["verdict"] == "已恢复":
+        if breaker:
+            breaker.record_ok()
+        events.release_recovery_after_audit(conn, ctx, event_id, events.AUDIT_PASSED, store=store)
+        return f"rec:{event_id[:8]} 已恢复->放行 ({row['cost_ms']}ms)"
+    if row["status"] == "done" and row["verdict"] == "未恢复":
+        if breaker:
+            breaker.record_ok()
+        events.reject_recovery_after_audit(conn, event_id, events.AUDIT_BLOCKED)
+        return f"rec:{event_id[:8]} 未恢复->拦截 ({row['cost_ms']}ms)"
+    if row["status"] == "done" and row["verdict"] == "存疑":
+        if breaker:
+            breaker.record_ok()
+        events.reject_recovery_after_audit(conn, event_id, events.AUDIT_BLOCKED_UNCERTAIN)
+        return f"rec:{event_id[:8]} 存疑->拦截 ({row['cost_ms']}ms)"
+
+    if row["status"] == "error" and breaker and breaker.record_fail():
+        log.warning("恢复二审触发熔断连续失败 %d 次，冷却 %d 秒",
+                    breaker.consecutive_failures, breaker.pause_sec)
+        outbox.ops_alert(
+            conn,
+            f"audit-breaker:{now:%Y%m%d%H}",
+            f"AI 二审连续失败 {breaker.consecutive_failures} 次，已触发熔断冷却 {breaker.pause_sec} 秒，"
+            f"期间自动降级放行，请检查本机 Ollama（{cfg.model}）。最近报错：{row.get('last_error', '')[:120]}",
+        )
+    events.release_recovery_after_audit(conn, ctx, event_id, events.AUDIT_FALLBACK_PASSED, store=store)
+    return f"rec:{event_id[:8]} {row['status']}/{row['verdict']}->fallback"
+
+
 def _upsert_audit(conn, event_id: str, values: dict, now: dt.datetime) -> dict:
     existing = db.one(conn, "SELECT id, attempts FROM ai_inspection_audit WHERE event_id=%s", (event_id,))
     if existing:
@@ -680,7 +1084,10 @@ def audit_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
             "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0, "attempts": attempts,
             "last_error": "首图文件不存在", "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
         }, now)
+    guard_unboxed = is_guard_post_event(ev) and not boxes
     prompt = build_prompt(ev, boxes, len(imgs), conn=conn, prompt_template=cfg.prompt_template)
+    if guard_unboxed:
+        prompt += GUARD_POST_LOCATE_SUFFIX
     auditor = ctx.auditor or AuditClient(cfg, on_call=ctx.log_call)
     try:
         res = _ask_auditor(auditor, prompt, imgs, cfg.timeout_sec)
@@ -697,17 +1104,54 @@ def audit_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
             "last_error": err, "event_ai_reason": ev.get("ai_reason") or "", "raw_response": "",
         }, now)
     verdict, what_seen, reason = parse_verdict(res.content)
+    total_in = res.prompt_tokens
+    total_out = res.eval_tokens
+    total_ms = res.cost_ms
+    img_count = len(imgs)
+    raw_content = res.content or ""
+
+    # 安保站岗无框事件的二阶段自动局部放大 + 暗部提亮终核：
+    # 解决远景电子围栏/广角摄像头中岗亭占比过小、深色玻璃反光导致全图看不清值守人员的问题。
+    if guard_unboxed and verdict in ("确认", "存疑"):
+        post_box = parse_post_box(raw_content)
+        if post_box is not None:
+            try:
+                raw_original = store.read(first_img, marked=False)
+                zoom_pack = build_guard_post_crops(raw_original, post_box)
+            except FileNotFoundError:
+                zoom_pack = None
+            if zoom_pack is not None:
+                crop_jpg, bright_jpg, area_ratio = zoom_pack
+                zoom_prompt = build_guard_post_zoom_prompt(ev)
+                try:
+                    res2 = _ask_auditor(auditor, zoom_prompt, [raw_original, crop_jpg, bright_jpg], cfg.timeout_sec)
+                    v2, s2, r2 = parse_verdict(res2.content)
+                    total_in += res2.prompt_tokens
+                    total_out += res2.eval_tokens
+                    total_ms += res2.cost_ms
+                    if v2 != VERDICT_PARSE_ERROR:
+                        verdict, what_seen, reason = v2, s2, r2
+                        img_count = 3
+                        raw_content = f"[pass1]{raw_content}\n[pass2]{res2.content or ''}"
+                        log.info("站岗二阶段放大复核 event=%s area=%.3f verdict=%s cost=%dms seen=%s",
+                                 event_id[:8], area_ratio, v2, res2.cost_ms, s2[:30])
+                    else:
+                        log.warning("站岗二阶段放大复核解析失败，沿用一阶段结论 event=%s raw=%r",
+                                    event_id[:8], (res2.content or "")[:120])
+                except Exception as e2:  # noqa: BLE001
+                    log.warning("站岗二阶段放大复核调用失败，沿用一阶段结论 event=%s err=%s", event_id[:8], e2)
+
     row = _upsert_audit(conn, event_id, {
         "mode": mode, "status": "done", "provider": cfg.provider, "model": cfg.model,
         "rule_code": rule_code, "boxes_json": boxes_raw,
-        "verdict": verdict, "what_seen": what_seen, "reason": reason, "image_count": len(imgs),
-        "prompt_tokens": res.prompt_tokens, "eval_tokens": res.eval_tokens, "cost_ms": res.cost_ms,
+        "verdict": verdict, "what_seen": what_seen, "reason": reason, "image_count": img_count,
+        "prompt_tokens": total_in, "eval_tokens": total_out, "cost_ms": total_ms,
         "attempts": attempts, "last_error": "", "event_ai_reason": ev.get("ai_reason") or "",
-        "raw_response": (res.content or "")[:MAX_RAW_RESPONSE],
+        "raw_response": raw_content[:MAX_RAW_RESPONSE],
     }, now)
     log.info("二审完成 mode=%s event=%s plot=%s point=%s rule=%s imgs=%d verdict=%s cost=%dms seen=%s",
-             mode, event_id[:8], ev["plot"], ev["point_name"], rule_code, len(imgs),
-             verdict, res.cost_ms, what_seen[:30])
+             mode, event_id[:8], ev["plot"], ev["point_name"], rule_code, img_count,
+             verdict, total_ms, what_seen[:30])
     return row
 
 
@@ -747,12 +1191,12 @@ def run_block_step(conn, ctx: runtime.Ctx, store, breaker: Optional[CircuitBreak
     """拦截模式单步：取最早一条 pending 且首图就绪的事件审核并执行放行/拦截/降级放行。"""
     cfg = effective_config(conn, ctx.cfg.audit)
     if not (cfg.enabled and cfg.mode == "block"):
-        released = release_all_pending(conn, ctx, reason="非拦截模式自动放行")
+        released = release_all_pending(conn, ctx, reason="非拦截模式自动放行", store=store)
         return f"released_pending={released}" if released else None
     _sync_breaker(conn, breaker, cfg)
     event_id = pick_next_block(conn)
     if not event_id:
-        return None
+        return run_recovery_block_step(conn, ctx, store, breaker, cfg_override=cfg)
     ev = events.get(conn, event_id)
     if ev is None or ev["status"] != "open":
         return None
@@ -829,8 +1273,9 @@ def run_block_step(conn, ctx: runtime.Ctx, store, breaker: Optional[CircuitBreak
 
 
 def release_all_pending(conn, ctx: Optional[runtime.Ctx] = None, *,
-                        reason: str = "切换模式自动放行", in_tx: bool = False) -> int:
-    """将当前所有 audit_state='pending' 的事件安全放行（切换模式回退时调用）。"""
+                        reason: str = "切换模式自动放行", in_tx: bool = False,
+                        store=None) -> int:
+    """将当前所有首报 pending 及恢复 pending 的事件安全放行（切换模式回退时调用）。"""
     now = clock.now()
     rows = db.query(conn, "SELECT event_id, status, rule_code, boxes_json, ai_reason FROM ai_inspection_event "
                           "WHERE audit_state=%s ORDER BY id ASC", (events.AUDIT_PENDING,))
@@ -853,11 +1298,31 @@ def release_all_pending(conn, ctx: Optional[runtime.Ctx] = None, *,
             }, now)
         if events.release_after_audit(conn, ctx, ev["event_id"], events.AUDIT_FALLBACK_PASSED, in_tx=in_tx):
             released += 1
+
+    rec_rows = db.query(conn, "SELECT event_id, status FROM ai_inspection_event "
+                              "WHERE recovery_audit_state=%s ORDER BY id ASC", (events.AUDIT_PENDING,))
+    for ev in rec_rows:
+        if ev["status"] != "open":
+            db.update(conn, "ai_inspection_event",
+                      {"recovery_audit_state": events.AUDIT_SKIPPED_CLOSED, "updated_at": now},
+                      "event_id=%s AND recovery_audit_state=%s", (ev["event_id"], events.AUDIT_PENDING))
+            continue
+        existing = db.one(conn, "SELECT id FROM ai_inspection_recovery_audit WHERE event_id=%s", (ev["event_id"],))
+        if not existing:
+            _upsert_recovery_audit(conn, ev["event_id"], {
+                "mode": "block", "status": "fallback", "provider": "", "model": "",
+                "verdict": "", "what_seen": "", "reason": reason[:512],
+                "image_count": 0, "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0,
+                "attempts": 0, "last_error": reason[:512], "raw_response": "",
+            }, now)
+        if events.release_recovery_after_audit(conn, ctx, ev["event_id"], events.AUDIT_FALLBACK_PASSED,
+                                               store=store, in_tx=in_tx):
+            released += 1
     return released
 
 
 def release_stale_pending(conn, ctx: runtime.Ctx, store) -> int:
-    """主 worker 防卡单兜底巡检：审核超时、审核进程失联或已切出拦截模式时强制放行 pending 事件。"""
+    """主 worker 防卡单兜底巡检：审核超时、审核进程失联或已切出拦截模式时强制放行 pending（含恢复二审）。"""
     rows = db.query(
         conn,
         "SELECT e.event_id, e.status, e.rule_code, e.boxes_json, e.ai_reason, e.created_at, "
@@ -867,12 +1332,21 @@ def release_stale_pending(conn, ctx: runtime.Ctx, store) -> int:
         "WHERE e.audit_state=%s ORDER BY e.id ASC LIMIT 100",
         (events.AUDIT_PENDING,),
     )
-    if not rows:
+    rec_rows = db.query(
+        conn,
+        "SELECT e.event_id, e.status, e.updated_at, e.recovered_at, "
+        "i.created_at AS img_at "
+        "FROM ai_inspection_event e "
+        "LEFT JOIN ai_inspection_event_image i ON i.event_id=e.event_id AND i.kind='recovery' AND i.state='ready' "
+        "WHERE e.recovery_audit_state=%s ORDER BY e.id ASC LIMIT 100",
+        (events.AUDIT_PENDING,),
+    )
+    if not rows and not rec_rows:
         return 0
     cfg = effective_config(conn, ctx.cfg.audit)
     now = clock.now()
     if not (cfg.enabled and cfg.mode == "block"):
-        return release_all_pending(conn, ctx, reason="当前非拦截模式，自动放行")
+        return release_all_pending(conn, ctx, reason="当前非拦截模式，自动放行", store=store)
     alive = auditor_alive(conn, cfg.auditor_stale_sec)
     released = 0
     no_img_limit = max(cfg.max_block_wait_sec * 2, int(ctx.cfg.tianwen.first_image_wait_sec))
@@ -907,11 +1381,47 @@ def release_stale_pending(conn, ctx: runtime.Ctx, store) -> int:
         if events.release_after_audit(conn, ctx, eid, events.AUDIT_FALLBACK_PASSED):
             released += 1
             log.warning("二审超时/失联兜底放行 event=%s reason=%s", eid[:8], reason)
+
+    for r in rec_rows:
+        eid = r["event_id"]
+        if r["status"] != "open":
+            db.update(conn, "ai_inspection_event",
+                      {"recovery_audit_state": events.AUDIT_SKIPPED_CLOSED, "updated_at": now},
+                      "event_id=%s AND recovery_audit_state=%s", (eid, events.AUDIT_PENDING))
+            continue
+        reason = ""
+        if r["img_at"] is not None:
+            # 重复上报恢复时，以事件进入待审时间（updated_at）与恢复图入库时间（img_at）的较晚者起算，
+            # 防止历史恢复图残留旧 created_at 导致刚提交几秒就被误判超时降级放行。
+            ref_at = max(r["img_at"], r["updated_at"]) if r.get("updated_at") is not None else r["img_at"]
+            wait_sec = (now - ref_at).total_seconds()
+            if wait_sec >= cfg.max_block_wait_sec:
+                reason = f"恢复二审等待超过 {cfg.max_block_wait_sec} 秒，自动降级放行"
+            elif not alive and wait_sec >= cfg.auditor_stale_sec:
+                reason = f"独立审核进程失联超过 {cfg.auditor_stale_sec} 秒，恢复提醒自动降级放行"
+        else:
+            # recovered_at 来自现场客户端时钟，可能滞后；等待无图兜底应以中台入库时间 updated_at 为准
+            ref_at = r.get("updated_at") or r.get("recovered_at") or now
+            age_sec = (now - ref_at).total_seconds()
+            if age_sec >= no_img_limit:
+                reason = f"超过 {no_img_limit} 秒未收到恢复图，自动降级放行"
+        if not reason:
+            continue
+        _upsert_recovery_audit(conn, eid, {
+            "mode": "block", "status": "timeout", "provider": cfg.provider, "model": cfg.model,
+            "verdict": "", "what_seen": "", "reason": reason[:512],
+            "image_count": 0, "prompt_tokens": 0, "eval_tokens": 0, "cost_ms": 0,
+            "attempts": 0, "last_error": reason[:512], "raw_response": "",
+        }, now)
+        if events.release_recovery_after_audit(conn, ctx, eid, events.AUDIT_FALLBACK_PASSED, store=store):
+            released += 1
+            log.warning("恢复二审超时/失联兜底放行 event=%s reason=%s", eid[:8], reason)
+
     if released:
         outbox.ops_alert(
             conn,
             f"audit-stale:{now:%Y%m%d%H}",
-            f"AI 二审本小时触发 {released} 条超时/进程失联兜底放行（已照常派单，未丢告警）。"
+            f"AI 二审本小时触发 {released} 条超时/进程失联兜底放行（未丢提醒）。"
             f"请检查 ai-inspection-auditor 服务与本机 Ollama 状态。",
         )
     return released
@@ -920,11 +1430,12 @@ def release_stale_pending(conn, ctx: runtime.Ctx, store) -> int:
 def purge_old(conn, keep_days: int = 180, batch: int = 5000, max_batches: int = 20) -> int:
     cutoff = clock.now() - dt.timedelta(days=max(1, int(keep_days)))
     total = 0
-    for _ in range(max_batches):
-        n = db.execute(conn, "DELETE FROM ai_inspection_audit WHERE created_at<%s LIMIT %s", (cutoff, batch))
-        total += n
-        if n < batch:
-            break
+    for table in ("ai_inspection_audit", "ai_inspection_recovery_audit"):
+        for _ in range(max_batches):
+            n = db.execute(conn, f"DELETE FROM {table} WHERE created_at<%s LIMIT %s", (cutoff, batch))
+            total += n
+            if n < batch:
+                break
     return total
 
 
@@ -1004,6 +1515,35 @@ def list_audits(conn, *, verdict: str = "", status: str = "", audit_state: str =
     elif outcome == "shadow":
         sql += " AND a.mode='shadow'"
     sql += " ORDER BY a.id DESC LIMIT %s"
+    args.append(max(1, min(int(limit), 1000)))
+    return db.query(conn, sql, args)
+
+
+def list_recovery_audits(conn, *, verdict: str = "", status: str = "", plot: str = "",
+                         days: int = 7, limit: int = 200, allowed_plots=None) -> list:
+    cutoff = clock.now() - dt.timedelta(days=max(1, min(int(days), 365)))
+    sql = (
+        "SELECT r.id, r.event_id, r.mode, r.status, r.provider, r.model, r.verdict, "
+        "r.what_seen, r.reason, r.image_count, r.prompt_tokens, r.eval_tokens, "
+        "r.cost_ms, r.attempts, r.last_error, r.created_at, r.updated_at, "
+        "e.plot, e.sub_plot, e.point_name, e.rule_code, e.rule_name, e.status AS event_status, "
+        "e.close_reason, e.recovery_audit_state, o.tw_order_id, o.state AS order_state "
+        "FROM ai_inspection_recovery_audit r "
+        "LEFT JOIN ai_inspection_event e ON e.event_id=r.event_id "
+        "LEFT JOIN ai_inspection_order o ON o.event_id=r.event_id "
+        "WHERE r.created_at>=%s"
+    )
+    args: list = [cutoff]
+    if verdict:
+        sql += " AND r.verdict=%s"
+        args.append(verdict)
+    if status:
+        sql += " AND r.status=%s"
+        args.append(status)
+    scope, scope_args = audit_scope(allowed_plots, plot)
+    sql += scope
+    args.extend(scope_args)
+    sql += " ORDER BY r.id DESC LIMIT %s"
     args.append(max(1, min(int(limit), 1000)))
     return db.query(conn, sql, args)
 
@@ -1089,6 +1629,22 @@ def summary(conn, *, days: int = 7, allowed_plots=None, plot="", rule_code="") -
     decided_n = done_n + dedup_blocked
     pending_n = int(db.scalar(conn, "SELECT COUNT(*) FROM ai_inspection_event WHERE audit_state=%s AND status='open'",
                               (events.AUDIT_PENDING,)) or 0)
+    rec_pending_n = int(db.scalar(
+        conn, "SELECT COUNT(*) FROM ai_inspection_event WHERE recovery_audit_state=%s AND status='open'",
+        (events.AUDIT_PENDING,)) or 0)
+    rec_rows = db.query(
+        conn,
+        "SELECT r.status, r.verdict, r.cost_ms, e.recovery_audit_state "
+        "FROM ai_inspection_recovery_audit r "
+        "LEFT JOIN ai_inspection_event e ON e.event_id=r.event_id "
+        "WHERE r.created_at>=%s" + scope,
+        (cutoff, *args),
+    )
+    rec_verdicts: Dict[str, int] = {}
+    for rr in rec_rows:
+        if rr["status"] == "done":
+            rv = rr["verdict"] or VERDICT_PARSE_ERROR
+            rec_verdicts[rv] = rec_verdicts.get(rv, 0) + 1
     hb = heartbeat_at(conn)
     return {
         "days": days,
@@ -1116,6 +1672,15 @@ def summary(conn, *, days: int = 7, allowed_plots=None, plot="", rule_code="") -
         "fallback_passed": fallback_passed,
         "rescued": rescued,
         "pending": pending_n,
+        "recovery": {
+            "total": len(rec_rows),
+            "pending": rec_pending_n,
+            "by_verdict": rec_verdicts,
+            "passed": sum(1 for rr in rec_rows if rr.get("recovery_audit_state") == events.AUDIT_PASSED),
+            "blocked": sum(1 for rr in rec_rows if rr.get("recovery_audit_state") in (
+                events.AUDIT_BLOCKED, events.AUDIT_BLOCKED_UNCERTAIN)),
+            "fallback_passed": sum(1 for rr in rec_rows if rr.get("recovery_audit_state") == events.AUDIT_FALLBACK_PASSED),
+        },
         "auditor_heartbeat": hb.isoformat(" ") if hb else "",
         "auditor_alive": auditor_alive(conn),
     }

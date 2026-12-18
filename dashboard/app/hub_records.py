@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import os
 from typing import Any
 
 from . import db
@@ -37,8 +38,74 @@ def _table_exists(conn, name: str) -> bool:
         return False
 
 
-def mark_cutover(conn, plot: str, sub_plot: str, channel: str = "feishu",
+def sync_cutover_from_sites(conn) -> set[tuple[str, str]]:
+    """把 ai_inspection_site 的派单渠道配置自动同步到 dash_hub_cutover，避免两边配置漂移。
+
+    返回本次新增或渠道/site_id 发生变化的 (plot, sub_plot) 集合。
+    """
+    if not _table_exists(conn, "dash_hub_cutover") or not _table_exists(conn, "ai_inspection_site"):
+        return set()
+    points_only = os.environ.get("AI_INSPECTION_CONFIG_SOURCE") == "feishu_points_only"
+    sites = db.query(conn, "SELECT plot, sub_plot, channel, hub_records_only FROM ai_inspection_site")
+    if not sites:
+        return set()
+    dash_sites: dict[tuple[str, str], int] = {}
+    if _table_exists(conn, "dash_site"):
+        for row in db.query(conn, "SELECT id, std_site, COALESCE(sub_site, '') AS sub_site FROM dash_site ORDER BY id"):
+            dash_sites.setdefault((row["std_site"], row["sub_site"]), int(row["id"]))
+    existing = {
+        (row["plot"], row["sub_plot"]): row
+        for row in db.query(conn, "SELECT id, plot, sub_plot, site_id, channel FROM dash_hub_cutover")
+    }
+    now = dt.datetime.now().replace(microsecond=0)
+    changed: set[tuple[str, str]] = set()
+    for site in sites:
+        plot, sub_plot = site["plot"], site["sub_plot"] or ""
+        desired_channel = "tianwen" if site.get("channel") == "tianwen" else "feishu"
+        matched_site_id = dash_sites.get((plot, sub_plot))
+        cur = existing.get((plot, sub_plot))
+        if cur is not None:
+            new_site_id = matched_site_id if matched_site_id is not None else cur.get("site_id")
+            if cur.get("channel") != desired_channel or cur.get("site_id") != new_site_id:
+                db.execute(
+                    conn,
+                    "UPDATE dash_hub_cutover SET channel=%s, site_id=%s WHERE id=%s",
+                    (desired_channel, new_site_id, cur["id"]),
+                )
+                changed.add((plot, sub_plot))
+        elif points_only or desired_channel == "tianwen" or int(site.get("hub_records_only") or 0) == 1:
+            try:
+                db.execute(
+                    conn,
+                    "INSERT INTO dash_hub_cutover (plot, sub_plot, site_id, channel, cutover_at, created_at) "
+                    "VALUES (%s,%s,%s,%s,%s,%s)",
+                    (plot, sub_plot, matched_site_id, desired_channel, now, now),
+                )
+            except Exception as exc:
+                if not _duplicate_key(exc):
+                    raise
+                db.execute(
+                    conn,
+                    "UPDATE dash_hub_cutover SET channel=%s, site_id=COALESCE(%s, site_id) "
+                    "WHERE plot=%s AND sub_plot=%s",
+                    (desired_channel, matched_site_id, plot, sub_plot),
+                )
+            changed.add((plot, sub_plot))
+    return changed
+
+
+def mark_cutover(conn, plot: str, sub_plot: str, channel: str | None = None,
                  at: dt.datetime | None = None) -> dict:
+    if channel is None:
+        if _table_exists(conn, "ai_inspection_site"):
+            site_channel = db.scalar(
+                conn,
+                "SELECT channel FROM ai_inspection_site WHERE plot=%s AND sub_plot=%s",
+                (plot, sub_plot),
+            )
+            channel = "feishu" if site_channel is not None and site_channel != "tianwen" else "tianwen"
+        else:
+            channel = "tianwen"
     if channel not in ("feishu", "tianwen"):
         raise ValueError("channel 只能是 feishu 或 tianwen")
     if not _table_exists(conn, "dash_hub_cutover"):
@@ -204,7 +271,8 @@ def _duplicate_key(exc: Exception) -> bool:
     return "unique" in text or "duplicate" in text
 
 
-def _project_events(conn, hub_source: int, since: dt.datetime | None) -> int:
+def _project_events(conn, hub_source: int, since: dt.datetime | None,
+                    full_sites: set[tuple[str, str]] | None = None) -> int:
     sql = """
         SELECT e.*, c.site_id
           FROM ai_inspection_event e
@@ -214,9 +282,16 @@ def _project_events(conn, hub_source: int, since: dt.datetime | None) -> int:
     args: list = []
     if since is not None:
         # 存图不改事件更新时间。图比事件晚到时，靠图片自己的创建时间再扫一次。
-        sql += " AND (e.updated_at >= %s OR EXISTS (SELECT 1 FROM ai_inspection_event_image i " \
-               "WHERE i.event_id=e.event_id AND i.state='ready' AND i.created_at >= %s))"
+        cond = ("(e.updated_at >= %s OR EXISTS (SELECT 1 FROM ai_inspection_event_image i "
+                "WHERE i.event_id=e.event_id AND i.state='ready' AND i.created_at >= %s))")
         args.extend((since, since))
+        if full_sites:
+            site_conds = " OR ".join("(e.plot=%s AND e.sub_plot=%s)" for _ in full_sites)
+            sql += f" AND ({cond} OR {site_conds})"
+            for plot, sub_plot in sorted(full_sites):
+                args.extend((plot, sub_plot))
+        else:
+            sql += f" AND {cond}"
     events = db.query(conn, sql, args)
     if not events:
         return 0
@@ -278,7 +353,8 @@ def _order_status(order: dict) -> tuple[str, str]:
     return str(order.get("tw_status") or order.get("state") or "待整改"), "open"
 
 
-def _project_orders(conn, order_source: int, record_source: int, since: dt.datetime | None) -> int:
+def _project_orders(conn, order_source: int, record_source: int, since: dt.datetime | None,
+                    full_sites: set[tuple[str, str]] | None = None) -> int:
     sql = """
         SELECT o.*, e.fs_record_id, e.event_id, e.plot, e.sub_plot, e.scene, e.ai_reason, c.site_id, c.channel
           FROM ai_inspection_order o
@@ -288,8 +364,15 @@ def _project_orders(conn, order_source: int, record_source: int, since: dt.datet
     """
     args: list = []
     if since is not None:
-        sql += " AND o.updated_at >= %s"
-        args.append(since)
+        if full_sites:
+            site_conds = " OR ".join("(e.plot=%s AND e.sub_plot=%s)" for _ in full_sites)
+            sql += f" AND (o.updated_at >= %s OR {site_conds})"
+            args.append(since)
+            for plot, sub_plot in sorted(full_sites):
+                args.extend((plot, sub_plot))
+        else:
+            sql += " AND o.updated_at >= %s"
+            args.append(since)
     orders = db.query(conn, sql, args)
     n = 0
     for order in orders:
@@ -386,6 +469,34 @@ def _mark_projected(conn, started: dt.datetime) -> None:
                      "ON DUPLICATE KEY UPDATE v=VALUES(v)", (started.isoformat(sep=" "),))
 
 
+def _pending_sync_sites(conn) -> tuple[list[str], set[tuple[str, str]]]:
+    """读取中台写透时标记的待补投影地块，避免清全局水位引发全库扫描。"""
+    if not _table_exists(conn, "dash_hub_state") or not _table_exists(conn, "ai_inspection_site"):
+        return [], set()
+    rows = db.query(conn, "SELECT k FROM dash_hub_state WHERE k LIKE %s", ("cutover_sync:%",))
+    if not rows:
+        return [], set()
+    keys = [row["k"] for row in rows]
+    site_ids = []
+    for k in keys:
+        tail = k.split(":", 1)[1]
+        if tail.isdigit():
+            site_ids.append(int(tail))
+    sites: set[tuple[str, str]] = set()
+    if site_ids:
+        marks = ",".join(["%s"] * len(site_ids))
+        for row in db.query(conn, f"SELECT plot, sub_plot FROM ai_inspection_site WHERE id IN ({marks})", site_ids):
+            sites.add((row["plot"], row["sub_plot"] or ""))
+    return keys, sites
+
+
+def _clear_pending_sync_keys(conn, keys: list[str]) -> None:
+    if not keys:
+        return
+    marks = ",".join(["%s"] * len(keys))
+    db.execute(conn, f"DELETE FROM dash_hub_state WHERE k IN ({marks})", keys)
+
+
 def _acquire_project_lock(conn) -> bool:
     """看板接口有两个进程，各有一个投影线程。拿不到锁就让另一边做这一轮。"""
     try:
@@ -415,16 +526,21 @@ def refresh(conn) -> dict[str, Any]:
     if not _acquire_project_lock(conn):
         return {"events": 0, "orders": 0, "skipped": "busy"}
     try:
+        changed = sync_cutover_from_sites(conn)
+        pending_keys, pending_sites = _pending_sync_sites(conn)
+        backfill = changed | pending_sites
         if not db.scalar(conn, "SELECT COUNT(*) FROM dash_hub_cutover"):
             return {"events": 0, "orders": 0}
         started = dt.datetime.now().replace(microsecond=0)
-        since = _projection_since(conn)
+        since = None if len(backfill) > 20 else _projection_since(conn)
+        full_sites = None if since is None else (backfill or None)
         record_source = _source_id(conn, "record")
         order_source = _source_id(conn, "order")
-        events = _project_events(conn, record_source, since)
-        orders = _project_orders(conn, order_source, record_source, since)
+        events = _project_events(conn, record_source, since, full_sites=full_sites)
+        orders = _project_orders(conn, order_source, record_source, since, full_sites=full_sites)
         _project_runtime(conn)
         _mark_projected(conn, started)
+        _clear_pending_sync_keys(conn, pending_keys)
         return {"events": events, "orders": orders}
     except Exception:  # noqa: BLE001 - 投影失败不能把看板接口一起打挂
         log.exception("投影中台事件失败")
