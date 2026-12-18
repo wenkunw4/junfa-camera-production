@@ -20,6 +20,10 @@ from src.hub_runtime import HubRuntime
 from src.inspector import Inspector, InspectionReport
 from src.feishu_constants import FIELDS
 from app.execution import Window, publish
+from app.fleet_control import DueQueue, SiteLimit, site_capacity
+from src.utils import ZhipuRateLimitError, parse_work_start, parse_work_duration_hours, is_in_work_hours
+from src.utils import ConfigError
+from functools import partial
 
 log = logging.getLogger("fleet")
 ROOT = fleet_root()
@@ -40,6 +44,34 @@ MODEL = threading.BoundedSemaphore(limit("MODEL_INFLIGHT", 48, 256))
 def next_slot(owner, point, interval, now):
     phase = int.from_bytes(hashlib.sha256(f"{owner}/{point}".encode()).digest()[:8],"big") / 2**64
     return now + ((phase * interval - now) % interval)
+
+
+def work_filter(point):
+    fields = point.get("fields", {})
+    try:
+        start = parse_work_start(fields.get(FIELDS.F_POINTS_WORK_START) or "00:00")
+        duration = parse_work_duration_hours(fields.get(FIELDS.F_POINTS_WORK_DUR) or "24")
+    except (ValueError, TypeError, AttributeError, ConfigError):
+        return False
+    return partial(is_in_work_hours, start, duration) if duration < 24 else None
+
+
+class FleetInspector(Inspector):
+    # fleet_single runs the three stages synchronously in one pool thread.
+    observation = threading.local()
+
+    def inspect(self, point, rules, report):
+        self.observation.report = report
+        try:
+            return self._inspect_point_phased([point], rules, report=report)
+        finally:
+            del self.observation.report
+
+    def _write_point(self, point, cap, ai_result, *args, **kwargs):
+        report = getattr(self.observation, "report", None)
+        if report is not None and ai_result.status in ("正常", "违规"):
+            report.clear_at = time.time()
+        return super()._write_point(point, cap, ai_result, *args, **kwargs)
 
 
 class Site:
@@ -72,6 +104,8 @@ class Site:
         self.schedule = {}
         self.windows = {}
         self.busy = set()
+        self.queue = DueQueue(self.schedule, self.busy)
+        self.limit = None
         self.refreshing = None
         self.update_at = 0
         self.valid_until = 0
@@ -99,10 +133,11 @@ class Site:
         if result:
             version,model,provider,points,rules = result
             if self.inspector is None:
-                self.inspector = Inspector(self.cfg,self.api,provider,self.camera)
+                self.inspector = FleetInspector(self.cfg,self.api,provider,self.camera)
                 self.inspector.fleet_single = True
             if provider:
-                provider.fleet_limit = MODEL
+                self.limit = SiteLimit(MODEL, SITE_CAP, ZhipuRateLimitError)
+                provider.fleet_limit = self.limit
                 self.inspector._ai = provider
                 self.cfg.ai_provider = self.model = model
             sched = self.cfg.schedule
@@ -114,6 +149,12 @@ class Site:
                 due = old[0] if old and old[1]==freq else next_slot(self.owner,key,freq,now)
                 updated[key] = [due,freq,p]
             self.windows = {k: self.windows.get(k) or Window() for k in updated}
+            for key, (due, freq, point) in updated.items():
+                fields = point.get("fields", {})
+                hours = (fields.get(FIELDS.F_POINTS_WORK_START), fields.get(FIELDS.F_POINTS_WORK_DUR))
+                self.windows[key].configure(due, freq, hours, work_filter(point), now)
+            self.limit.resize(site_capacity(updated, SITE_CAP))
+            self.queue = DueQueue(updated, self.busy, {k for k,w in self.windows.items() if w.priority})
             self.schedule,self.rules,self.version = updated,rules,version
             log.info("地块 %s 加载 %d 路",self.name,len(updated))
         self.valid_until = now+100
@@ -131,12 +172,12 @@ class Site:
             self.update_at = now+30
 
     def take(self, now):
-        if self.valid_until<now or len(self.busy)>=SITE_CAP:
+        if self.valid_until < now or not self.limit or not self.limit.available(now, len(self.busy)):
             return None
-        due = min((x for k,x in self.schedule.items() if x[0]<=now and k not in self.busy),
-                  key=lambda x:x[0],default=None)
-        if due is None:
+        key = self.queue.pop(now)
+        if key is None:
             return None
+        due = self.schedule[key]
         at,freq,point = due
         missed = int((now-at)//freq)
         if missed:
@@ -186,6 +227,7 @@ def main():
                         site,key,window,stats=running.pop(task)
                         window.finish(now, stats, task.exception() is not None)
                         site.busy.discard(key)
+                        site.queue.complete(key, site.schedule, window.priority)
                         if task.exception():
                             log.error("巡检失败 %s %s",key,type(task.exception()).__name__)
                 for owner,site in list(sites.items()):
@@ -216,7 +258,8 @@ def main():
                         point=site.take(now)
                         if point:
                             stats = InspectionReport()
-                            task=pool.submit(site.inspector._inspect_point_phased,[point],site.rules,report=stats)
+                            stats.deadline = site.schedule[point["record_id"]][0]
+                            task=pool.submit(site.inspector.inspect, point, site.rules, stats)
                             running[task]=(site,point["record_id"],site.windows[point["record_id"]],stats)
                     if before==len(running):
                         break

@@ -4,6 +4,8 @@ import gzip
 import json
 import logging
 import time
+from datetime import datetime
+from math import floor
 
 COUNTS = ("ok", "capture", "analysis", "skipped", "error", "missed")
 
@@ -12,6 +14,44 @@ class Window:
     def __init__(self):
         self.events = deque()
         self.totals = Counter()
+        self.plan = None
+        self.priority = False
+        self.results = {}
+
+    def configure(self, due, interval, hours, working, now):
+        if self.plan != (interval, hours):
+            self.plan = (interval, hours)
+            self.first = due + interval
+            if self.first <= now:
+                self.first += (1 + floor((now-self.first)/interval))*interval
+            self.working = working
+            self.results.clear()
+            self.priority = False
+
+    def performance(self, now):
+        if not self.plan or self.working is False:
+            return dict(expected=0, actual=0, punctual=0, invalid_hours=int(self.plan is not None))
+        interval = self.plan[0]
+        low = max(0, 1+floor((now-3600-self.first)/interval))
+        high = floor((now-self.first)/interval)
+        for index in tuple(self.results):
+            if index < low:
+                del self.results[index]
+        # A slot is judged only after its next scheduled start. Include undispatched slots.
+        expected = max(0, high-low+1)
+        if self.working:
+            expected = sum(self.in_hours(i) for i in range(low, high+1))
+        actual = punctual = 0
+        for index, ok in self.results.items():
+            if index <= high:
+                actual += 1
+                punctual += ok
+        return dict(expected=expected, actual=actual, punctual=punctual, invalid_hours=0)
+
+    def in_hours(self, index):
+        if self.working is None:
+            return True
+        return self.working and self.working(datetime.fromtimestamp(self.first+(index-1)*self.plan[0]))
 
     def add(self, now, kind, count=1):
         self.events.append((now, kind, count))
@@ -31,6 +71,13 @@ class Window:
         else:
             kind = "error"
         self.add(now, kind)
+        deadline = getattr(report, "deadline", None)
+        if self.plan and deadline is not None and deadline >= self.first and kind != "skipped":
+            index = round((deadline-self.first)/self.plan[0])
+            if self.in_hours(index):
+                clear = getattr(report, "clear_at", None)
+                self.results[index] = int(clear is not None and clear <= deadline)
+                self.priority = clear is None and kind in ("ok", "analysis")
 
     def read(self, now):
         while self.events and self.events[0][0] <= now - 3600:
@@ -53,12 +100,15 @@ def publish(root, sites, enabled, started, now, fields):
                     for key, (due, freq, point) in site.schedule.items():
                         f = point.get("fields", {})
                         counts = site.windows[key].read(now)
+                        counts.update(site.windows[key].performance(now))
                         points.append(dict(id=key, name=str(f.get(fields.F_POINTS_NAME) or "")[:100],
                                            code=str(f.get(fields.F_POINTS_AUTO) or "")[:60],
                                            delay=max(0, int(now-due)), busy=int(key in site.busy),
                                            interval=freq, **counts))
                 item = dict(owner=owner, plot=row["plot"], sub=row["sub_plot"],
                             valid=bool(site and site.valid_until >= now), points=points)
+                if getattr(site, "limit", None):
+                    item.update(site.limit.snapshot(now))
                 print(json.dumps(item, ensure_ascii=False, separators=(",", ":")), file=out)
         tmp.replace(path)
     except Exception:
@@ -68,8 +118,9 @@ def publish(root, sites, enabled, started, now, fields):
 def summarize(points):
     totals = Counter()
     for p in points:
-        for key in COUNTS:
+        for key in COUNTS + ("expected", "actual", "punctual", "invalid_hours"):
             totals[key] += p.get(key, 0)
+        totals["below"] += p.get("expected", 0) > p.get("punctual", 0)
         totals["busy"] += p["busy"]
         totals["late"] += p["delay"] > 30
         attempts = sum(p.get(k, 0) for k in ("ok", "capture", "analysis", "error"))

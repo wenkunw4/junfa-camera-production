@@ -1,0 +1,93 @@
+from threading import BoundedSemaphore
+import pytest
+from app.fleet_control import DueQueue, SiteLimit
+
+
+class RateError(Exception):
+    pass
+
+
+def test_queue_refresh_and_removal():
+    schedule = {"late": [12], "first": [2], "busy": [1]}
+    q = DueQueue(schedule, {"busy"})
+    assert q.pop(1) is None
+    assert q.pop(2) == "first"
+    assert q.pop(11) is None
+    schedule = {"first": [30], "new": [15]}
+    q = DueQueue(schedule, {"first", "busy"})
+    q.complete("busy", schedule)
+    q.complete("first", schedule)
+    assert q.pop(20) == "new"
+    assert q.pop(29) is None
+    assert q.pop(30) == "first"
+    assert q.pop(40) is None
+
+
+def test_cooldown_isolated_and_recovers():
+    now = 100
+    shared = BoundedSemaphore(1)
+    a, b = [SiteLimit(shared, 6, RateError, lambda: now) for _ in range(2)]
+    for _ in range(3):
+        with pytest.raises(RateError), a:
+            raise RateError()
+    assert a.snapshot(now) == dict(limits=3, capacity=3, maximum=6, cooldown=2)
+    assert not a.available(now, 0) and b.available(now, 5)
+    assert shared.acquire(blocking=False)
+    shared.release()
+    now += 2
+    assert a.available(now, 2) and not a.available(now, 3)
+    for _ in range(5):
+        with pytest.raises(RateError), a:
+            raise RateError()
+        now += a.snapshot(now)["cooldown"]
+    assert a.capacity == 1 and a.penalty == 30
+    with pytest.raises(TimeoutError), a:
+        raise TimeoutError()
+    assert a.snapshot(now)["limits"] == 8
+    for _ in range(40):
+        with a:
+            pass
+    assert a.capacity == 6
+    assert a.snapshot(now+3600)["limits"] == 0
+
+
+def test_mixed_cadences_and_priority():
+    from app.fleet_control import site_capacity
+    schedule = {i:[0,600] for i in range(200)}
+    assert site_capacity(schedule, 6) == 5
+    assert site_capacity(schedule, 4) == 4
+    q = DueQueue(schedule, set(), set(range(100,200)))
+    assert [q.pop(0) for _ in range(4)] == [100,0,101,1]
+    assert len({q.pop(0) for _ in range(196)}) == 196
+    assert q.pop(0) is None
+
+
+def test_200_points_persistent_limit_then_recovery():
+    now = 0
+    limit = SiteLimit(BoundedSemaphore(1), 5, RateError, lambda: now)
+    schedule = {i:[i*3,600] for i in range(200)}
+    q = DueQueue(schedule, set())
+    seen = set()
+    snapshots = []
+    for now in range(9000):
+        if now % 600 == 0:
+            snapshots.append(len(seen))
+        if not limit.available(now, 0):
+            continue
+        key = q.pop(now)
+        if key is None:
+            continue
+        seen.add(key)
+        due, freq = schedule[key]
+        schedule[key][0] += (1+(now-due)//freq)*freq
+        if now < 7200:
+            with pytest.raises(RateError), limit:
+                raise RateError()
+        else:
+            with limit:
+                pass
+        q.complete(key, schedule, now < 7200)
+    assert 0 < snapshots[1] < snapshots[2] < 200
+    assert snapshots[12] == 200
+    assert limit.capacity == 5
+    assert min(v[0] for v in schedule.values()) >= 9000

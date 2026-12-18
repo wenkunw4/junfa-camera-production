@@ -33,3 +33,26 @@ def test_snapshot(tmp_path, monkeypatch):
     assert "secret" not in str(ex.read_snapshot(tmp_path, None, "1"))
     monkeypatch.setattr(ex.time, "time", lambda: 260)
     assert ex.read_snapshot(tmp_path, None)["stale"]
+
+
+def test_deadline_rollover_skips_and_late_results():
+    w = ex.Window()
+    w.configure(0,600,(),None,0)
+    w.finish(100, NS(ai_success=1, deadline=600, clear_at=99), False)
+    assert w.performance(599)["expected"] == 0
+    assert w.performance(600)["punctual"] == 1
+    w.finish(1201, NS(ai_success=1, deadline=1200, clear_at=1201), False)
+    w.finish(1300, NS(ai_success=1, deadline=1800), False)
+    assert w.priority
+    assert w.performance(2400) == dict(expected=4, actual=3, punctual=1, invalid_hours=0)
+    assert w.performance(4200)["punctual"] == 0
+    w.configure(4300,300,(),None,4200)
+    assert w.performance(4500)["expected"] == 0
+
+
+def test_exclude_inactive_hours():
+    w = ex.Window()
+    w.configure(86400,600,(),lambda dt: dt.timestamp() >= 87600,86400)
+    assert w.performance(88800)["expected"] == 2
+    w.configure(2400,600,("bad",),False,2400)
+    assert w.performance(3000)["invalid_hours"] == 1

@@ -10,6 +10,8 @@ ai_provider:
   model: GLM-4.1V-Thinking-Flash
   max_concurrency: 2
   max_retries: 0
+schedule:
+  default_point_freq_sec: 600
 screenshot:
   source: camera
   output_dir: ./screenshots

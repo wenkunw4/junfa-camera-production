@@ -1,10 +1,11 @@
-const keys = ['total','attempted','covered','ok','capture','analysis','error','skipped','missed','late','busy'];
+const keys = ['total','attempted','covered','ok','capture','analysis','error','skipped','missed','late','busy','limits','expected','actual','punctual','below'];
 const rate = (n,d) => d ? (100*n/d).toFixed(1)+'%' : '—';
 const count = n => Number(n||0).toLocaleString('zh-CN');
 const clock = t => new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'});
 export function totals(rows) {
   const s = Object.fromEntries(keys.map(k=>[k,rows.reduce((n,r)=>n+(r[k]||0),0)]));
   s.finished = s.ok+s.capture+s.analysis+s.error;
+  s.compliance = rate(s.punctual,s.expected);
   s.ai = rate(s.ok,s.ok+s.analysis);
   s.coverage = rate(s.covered,s.total);
   return s;
@@ -47,34 +48,38 @@ export function openMonitor(api, escape) {
     const detail=owner!==null, site=data.sites[0], s=totals(data.sites);
     el('back').hidden=!detail;
     if(detail&&!site){body.textContent="该地块已退出调度或不在可见范围";return}
+    const throttle=r=>r.maximum ?
+      `<small class="${r.capacity<r.maximum||r.cooldown?'ex-warn':''}">并发上限 ${count(r.capacity)}/${count(r.maximum)} · 限流 ${count(r.limits)} 次${r.cooldown?' · 暂缓 '+count(r.cooldown)+' 秒':''}</small>` : '';
     const label=r=>[r.plot,r.sub!==r.plot?r.sub:''].filter(Boolean).join(' / ');
     const rows=detail?(site?.points||[]):data.sites;
     const items=rows.map(r=>({...r,title:detail?[r.name,r.code||r.id].filter(Boolean).join(' · '):label(r),
+      below:detail?Number(r.expected>r.punctual):r.below,
       gap:detail?Number(!r.ok && !!(r.capture||r.analysis||r.error)):r.attempted-r.covered,
       lag:detail?Number(r.delay>30):r.late}));
-    items.sort((a,b)=>Number(a.valid!==false)-Number(b.valid!==false)||b.gap-a.gap||b.lag-a.lag);
-    const cards=[['调度点位',s.total],['已尝试点位',s.attempted],['有模型返回的点位',s.covered],
-      ['调度点位覆盖率',s.coverage],['结束轮次',s.finished],['模型返回率',s.ai],['在途',s.busy]];
-    body.innerHTML=`<p>${escape(detail&&site?label(site):'当前调度范围')}　${new Date(data.since*1000).toLocaleDateString("zh-CN",{timeZone:"Asia/Shanghai"})} ${clock(data.since)} – ${clock(data.stamp)} 北京时间 · 最长 60 分钟 · 每分钟生成快照</p>
+    items.sort((a,b)=>Number(a.valid!==false)-Number(b.valid!==false)||b.below-a.below||b.gap-a.gap||b.lag-a.lag);
+    const cards=[['按期达标率',s.compliance],['已截止应巡',s.expected],['实际执行',s.actual],['按期明确判断',s.punctual],['未达标点位',s.below],['调度点位',s.total],['已尝试点位',s.attempted],['有模型返回的点位',s.covered],
+      ['调度点位覆盖率',s.coverage],['结束轮次',s.finished],['模型返回率',s.ai],['在途',s.busy],['服务商限流',s.limits]];
+    body.innerHTML=`<p>${escape(detail&&site?label(site):'当前调度范围')}　${new Date(data.since*1000).toLocaleDateString("zh-CN",{timeZone:"Asia/Shanghai"})} ${clock(data.since)} – ${clock(data.stamp)} 北京时间 · 最长 60 分钟 · 每分钟生成快照 ${detail?throttle(site):''}</p>
       ${data.stale?'<p class="ex-warn">快照已过期，仅供回看，请检查中台调度服务。</p>':''}
       <div class="ex-cards">${cards.map(([k,v])=>`<div>${k}<b>${typeof v==='number'?count(v):v}</b></div>`).join('')}</div>
+      <p>按期达标率 = 下次到期前取得正常或违规结论的轮次 ÷ 工作时段内已截止应巡轮次。未下发和跳轮也计入应巡。周期或工作时段改变后重新累计。实际执行按已结束且未被预过滤的任务计。</p>
       <p>覆盖率 = 有模型返回的点位 ÷ 调度点位，含未到期点位。按任务结束时间统计。模型返回率 = 返回轮次 ÷ 模型调用轮次，含无法判断。取图失败含离线故障，不代表在线设备截图失败数。</p>
       <div class="ex-tools"><input aria-label="搜索" placeholder="${detail?'点位名称或编号':'地块名称'}"><select aria-label="筛选">
-      <option value="">全部</option><option value="gap">已尝试但无模型返回</option><option value="capture">取图失败</option>
+      <option value="">全部</option><option value="below">有未达标周期</option>${detail?'':'<option value="limits">发生过模型限流</option>'}<option value="gap">已尝试但无模型返回</option><option value="capture">取图失败</option>
       <option value="analysis">分析失败</option><option value="lag">延迟超 30 秒</option><option value="missed">调度跳轮</option>
       <option value="error">任务异常</option><option value="skipped">预过滤</option></select><span></span></div>
       <div class="ex-scroll"><table><thead><tr><th>${detail?'点位 / 编号':'地块 · 点击查看点位'}</th><th>${detail?'周期 / 秒':'调度点位'}</th>
-      <th>无返回点位</th><th>返回轮次</th><th>取图失败</th><th>分析失败</th><th>任务异常</th><th>预过滤</th><th>跳轮</th><th>${detail?'延迟 / 秒':'延迟点位'}</th><th>在途</th></tr></thead><tbody></tbody></table></div>
-      <footer>无返回仅统计已尝试但没有模型返回的点位。预过滤含非工作时段、规则缺失。跳轮为调度追赶时略过的周期。延迟点位按超过 30 秒统计。未接入调度的终端不计入。</footer>`;
+      <th>按期达标率</th><th>应巡 / 执行 / 达标</th><th>无返回点位</th><th>返回轮次</th><th>取图失败</th><th>分析失败</th><th>任务异常</th><th>预过滤</th><th>跳轮</th><th>${detail?'延迟 / 秒':'延迟点位'}</th><th>在途</th></tr></thead><tbody></tbody></table></div>
+      <footer>无返回仅统计已尝试但没有模型返回的点位。预过滤含非工作时段、规则缺失。跳轮为调度追赶时略过的周期。延迟点位按超过 30 秒统计。未接入调度的终端不计入。限流按当前模型配置收到的服务商限流响应计数，含复核请求。并发上限和暂缓时间以快照时刻为准。</footer>`;
     const input=body.querySelector('input'), filter=body.querySelector('select');
     function draw(){
       const list=items.filter(r=>r.title.includes(input.value.trim())&&(!filter.value||r[filter.value]>0));
       body.querySelector('.ex-tools span').textContent=list.length+' 条';
       body.querySelector('tbody').innerHTML=list.map(r=>`<tr><td>${detail?escape(r.title):
-        `<button data-owner="${escape(r.owner)}">${escape(r.title)}</button>`}${r.valid===false?' <b class="ex-warn">配置未就绪</b>':''}</td>
-        <td>${count(detail?r.interval:r.total)}</td>${['gap','ok','capture','analysis','error','skipped','missed',detail?'delay':'late','busy'].map(k=>
+        `<button data-owner="${escape(r.owner)}">${escape(r.title)}</button><br>${throttle(r)}`}${r.valid===false?' <b class="ex-warn">配置未就绪</b>':''}</td>
+        <td>${count(detail?r.interval:r.total)}</td><td>${r.invalid_hours?'时段异常':rate(r.punctual,r.expected)}</td><td>${count(r.expected)} / ${count(r.actual)} / ${count(r.punctual)}</td>${['gap','ok','capture','analysis','error','skipped','missed',detail?'delay':'late','busy'].map(k=>
           `<td class="${r[k]&&['gap','capture','analysis','error','missed','late'].includes(k)?'ex-warn':''}">${count(r[k])}</td>`).join('')}</tr>`).join('')||
-        '<tr><td colspan="11">暂无匹配记录</td></tr>';
+        '<tr><td colspan="13">暂无匹配记录</td></tr>';
     }
     input.oninput=filter.onchange=draw;
     body.querySelector('tbody').onclick=event=>{
