@@ -226,3 +226,42 @@ def test_mark_cutover_defaults_to_site_channel_or_tianwen(conn, dataset):
     assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot='A' AND sub_plot='同名地块'") == "feishu"
     mark_cutover(conn, "B", "同名地块")
     assert db.scalar(conn, "SELECT channel FROM dash_hub_cutover WHERE plot='B' AND sub_plot='同名地块'") == "tianwen"
+
+
+def test_pending_sync_sites_uses_pymysql_safe_like_placeholder(conn, dataset):
+    """回归：PyMySQL 执行 cur.execute(sql, ()) 会对 SQL 做 % 格式化，LIKE 必须参数化而不能裸写单个 %。"""
+    from app import hub_records
+
+    _hub_tables(conn)
+    conn.raw.execute("CREATE TABLE IF NOT EXISTS dash_hub_state (k TEXT PRIMARY KEY, v TEXT)")
+    conn.raw.execute("CREATE TABLE ai_inspection_site (id INTEGER PRIMARY KEY AUTOINCREMENT, plot TEXT, sub_plot TEXT)")
+    conn.raw.execute("INSERT INTO ai_inspection_site (id, plot, sub_plot) VALUES (7, 'A', '子地块1')")
+    conn.raw.execute("INSERT INTO dash_hub_state (k, v) VALUES ('cutover_sync:7', '1')")
+
+    class _PyMySQLStrictConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def cursor(self):
+            inner_cur = self._inner.cursor()
+
+            class _Cur:
+                def __enter__(self_c):
+                    return self_c
+
+                def __exit__(self_c, *a):
+                    return False
+
+                def execute(self_c, sql, args=()):
+                    # 模拟 PyMySQL mogrify(sql, args)：任何裸露的单个 % 在 args=() 时直接抛 TypeError
+                    sql % tuple(args or ())
+                    return inner_cur.execute(sql, args)
+
+                def fetchall(self_c):
+                    return inner_cur.fetchall()
+
+            return _Cur()
+
+    keys, sites = hub_records._pending_sync_sites(_PyMySQLStrictConn(conn))
+    assert keys == ["cutover_sync:7"]
+    assert sites == {("A", "子地块1")}

@@ -158,9 +158,15 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
                                "recovered_at": at, "closed_at": now})
                 if ev.get("audit_state") == AUDIT_PENDING:
                     values["audit_state"] = AUDIT_SKIPPED_CLOSED
+        prev_rec_state = ev.get("recovery_audit_state") or ""
         # 带上序号条件：两个请求同时到，只有一个能改成功
         if not db.update(conn, "ai_inspection_event", values, "event_id=%s AND last_seq<%s", (event_id, seq)):
             return public(get(conn, event_id), duplicate=True)
+        if hold_recovery and prev_rec_state in (AUDIT_BLOCKED, AUDIT_BLOCKED_UNCERTAIN):
+            # 曾被恢复二审拦截的事件再次上报恢复：先把历史恢复图置为 replaced，
+            # 防止新恢复图到达前被拿旧图重审或用旧 created_at 误判超时放行。
+            db.update(conn, "ai_inspection_event_image", {"state": "replaced"},
+                      "event_id=%s AND kind='recovery' AND state='ready'", (event_id,))
         ev = get(conn, event_id)
         _record(conn, machine, body, event_id, seq, at, now)
         if action == "close" and not hold_recovery:

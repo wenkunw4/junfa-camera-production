@@ -773,3 +773,76 @@ def test_guard_post_never_triggers_static_box_misjudge_cooldown(client, conn, ct
     auditor.tick(conn, ctx, store, sched, breaker)
     assert len(fake.calls) == 2
     assert events.get(conn, e2)["audit_state"] == events.AUDIT_PASSED
+
+
+def test_repeat_recovery_reupload_refreshes_timestamp_and_never_false_timeouts(client, conn, ctx, store, machine, now):
+    """被恢复二审拦截后隔天再次上报恢复，不能因复用旧恢复图 created_at 而被 worker 误判超 120s 抢先放行。"""
+    _setup_tianwen_site(client)
+    ai_audit.save_settings(conn, {"mode": "block", "max_block_wait_sec": 120, "auditor_stale_sec": 60})
+    fake = FakeAuditClient([
+        # 首报确认
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"白色塑料袋","reason":"地面确有塑料袋"}', 1200, 30, 3000),
+        # 第 1 次恢复：未恢复 → 拦截
+        ai_audit.AuditResponse('{"verdict":"未恢复","what_seen":"塑料袋仍在","reason":"现场未清理"}', 1500, 35, 3500),
+        # 第 2 次恢复（18 小时后新图）：未恢复 → 继续拦截
+        ai_audit.AuditResponse('{"verdict":"未恢复","what_seen":"依然有垃圾","reason":"仍未清理"}', 1500, 35, 3500),
+        # 第 3 次恢复（再 6 小时后）：已恢复 → 放行推送
+        ai_audit.AuditResponse('{"verdict":"已恢复","what_seen":"地面干净","reason":"已清理完毕"}', 1500, 35, 3500),
+    ])
+    ctx.auditor = fake
+    sched = worker.Schedule()
+    breaker = ai_audit.CircuitBreaker()
+
+    eid = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, eid, seq=2)
+    assert "未恢复->拦截" in (auditor.tick(conn, ctx, store, sched, breaker) or "")
+    assert events.get(conn, eid)["recovery_audit_state"] == events.AUDIT_BLOCKED
+    img1 = db.one(conn, "SELECT state, created_at FROM ai_inspection_event_image WHERE event_id=%s AND kind='recovery'", (eid,))
+    assert img1["state"] == "ready"
+    first_rec_at = img1["created_at"]
+
+    # 18 小时后客户端再次报 close（尚未传新图）：旧恢复图立即置为 replaced，auditor 不拿旧图重审，worker 不误判超时
+    now.tick(hours=18)
+    ai_audit.touch_heartbeat(conn)
+    _close_with_recovery(client, machine, eid, seq=3, with_image=False)
+    img_mid = db.one(conn, "SELECT state FROM ai_inspection_event_image WHERE event_id=%s AND kind='recovery'", (eid,))
+    assert img_mid["state"] == "replaced"
+    before_calls = len(fake.calls)
+    assert auditor.tick(conn, ctx, store, sched, breaker) is None
+    assert len(fake.calls) == before_calls
+    assert ai_audit.release_stale_pending(conn, ctx, store) == 0
+
+    # 2 秒后客户端上传新恢复图（不同像素）：created_at 刷新为当前时间，30 秒后 worker 绝不能误判超时放行
+    now.tick(seconds=2)
+    r2 = client.put(
+        f"{API}/events/{eid}/images/recovery", headers=machine,
+        params={"taken_at": clock.to_ms(now.now())},
+        content=jpeg(1280, 720, color=(125, 145, 125)),
+    )
+    assert r2.status_code == 200, r2.text
+    img2 = db.one(conn, "SELECT state, created_at FROM ai_inspection_event_image WHERE event_id=%s AND kind='recovery'", (eid,))
+    assert img2["state"] == "ready" and img2["created_at"] > first_rec_at
+
+    now.tick(seconds=30)
+    ai_audit.touch_heartbeat(conn)
+    assert ai_audit.release_stale_pending(conn, ctx, store) == 0
+    assert events.get(conn, eid)["recovery_audit_state"] == events.AUDIT_PENDING
+    assert "未恢复->拦截" in (auditor.tick(conn, ctx, store, sched, breaker) or "")
+    assert len(_recovered_cards(ctx)) == 0
+
+    # 再过 6 小时，即使客户端重传相同字节（同 sha256）恢复图，仍正确刷新 created_at 并在确认已恢复后推群
+    now.tick(hours=6)
+    ai_audit.touch_heartbeat(conn)
+    _close_with_recovery(client, machine, eid, seq=4, with_image=False)
+    r3 = client.put(
+        f"{API}/events/{eid}/images/recovery", headers=machine,
+        params={"taken_at": clock.to_ms(now.now())},
+        content=jpeg(1280, 720, color=(125, 145, 125)),
+    )
+    assert r3.status_code == 200, r3.text
+    now.tick(seconds=20)
+    ai_audit.touch_heartbeat(conn)
+    assert ai_audit.release_stale_pending(conn, ctx, store) == 0
+    assert "已恢复->放行" in (auditor.tick(conn, ctx, store, sched, breaker) or "")
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 1

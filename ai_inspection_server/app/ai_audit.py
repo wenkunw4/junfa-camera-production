@@ -1391,13 +1391,17 @@ def release_stale_pending(conn, ctx: runtime.Ctx, store) -> int:
             continue
         reason = ""
         if r["img_at"] is not None:
-            wait_sec = (now - r["img_at"]).total_seconds()
+            # 重复上报恢复时，以事件进入待审时间（updated_at）与恢复图入库时间（img_at）的较晚者起算，
+            # 防止历史恢复图残留旧 created_at 导致刚提交几秒就被误判超时降级放行。
+            ref_at = max(r["img_at"], r["updated_at"]) if r.get("updated_at") is not None else r["img_at"]
+            wait_sec = (now - ref_at).total_seconds()
             if wait_sec >= cfg.max_block_wait_sec:
                 reason = f"恢复二审等待超过 {cfg.max_block_wait_sec} 秒，自动降级放行"
             elif not alive and wait_sec >= cfg.auditor_stale_sec:
                 reason = f"独立审核进程失联超过 {cfg.auditor_stale_sec} 秒，恢复提醒自动降级放行"
         else:
-            ref_at = r.get("recovered_at") or r.get("updated_at") or now
+            # recovered_at 来自现场客户端时钟，可能滞后；等待无图兜底应以中台入库时间 updated_at 为准
+            ref_at = r.get("updated_at") or r.get("recovered_at") or now
             age_sec = (now - ref_at).total_seconds()
             if age_sec >= no_img_limit:
                 reason = f"超过 {no_img_limit} 秒未收到恢复图，自动降级放行"

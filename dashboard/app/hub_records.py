@@ -473,7 +473,7 @@ def _pending_sync_sites(conn) -> tuple[list[str], set[tuple[str, str]]]:
     """读取中台写透时标记的待补投影地块，避免清全局水位引发全库扫描。"""
     if not _table_exists(conn, "dash_hub_state") or not _table_exists(conn, "ai_inspection_site"):
         return [], set()
-    rows = db.query(conn, "SELECT k FROM dash_hub_state WHERE k LIKE 'cutover_sync:%'")
+    rows = db.query(conn, "SELECT k FROM dash_hub_state WHERE k LIKE %s", ("cutover_sync:%",))
     if not rows:
         return [], set()
     keys = [row["k"] for row in rows]

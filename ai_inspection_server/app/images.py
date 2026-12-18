@@ -86,6 +86,10 @@ class Store:
         cur = db.one(conn, "SELECT * FROM ai_inspection_event_image WHERE event_id=%s AND kind=%s",
                      (event["event_id"], kind))
         if cur and cur["state"] == "ready" and cur["sha256"] == digest:
+            if kind != "first":
+                db.update(conn, "ai_inspection_event_image",
+                          {"taken_at": taken_at, "created_at": clock.now()}, "id=%s", (cur["id"],))
+                cur = db.one(conn, "SELECT * FROM ai_inspection_event_image WHERE id=%s", (cur["id"],))
             self._touch_event(conn, event["event_id"])
             return dict(cur, duplicate=True)          # 现场网络不稳重复传的同一张
         if kind == "first" and cur and cur["state"] == "ready":
@@ -112,7 +116,8 @@ class Store:
             "expire_at": self._expiry(event), "deleted_at": None,
         }
         if cur:
-            db.update(conn, "ai_inspection_event_image", values, "id=%s", (cur["id"],))
+            upd = dict(values, created_at=clock.now()) if kind != "first" else values
+            db.update(conn, "ai_inspection_event_image", upd, "id=%s", (cur["id"],))
         else:
             db.insert(conn, "ai_inspection_event_image",
                       dict(values, event_id=event["event_id"], kind=kind, created_at=clock.now()), ignore=True)
