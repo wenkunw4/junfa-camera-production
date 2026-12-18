@@ -12,7 +12,7 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = new Intl.NumberFormat('zh-CN');
   const fmtCount = v => v == null ? '—' : num.format(v);
-  const fmtPct = (part, total) => total ? `${(part / total * 100).toFixed(1)}%` : '0.0%';
+  const fmtPct = (part, total, digits=1) => total ? `${(part / total * 100).toFixed(digits)}%` : '0.0%';
 
   const runtimeErrors = {
     stream_auth: '账号或密码校验失败',
@@ -67,6 +67,7 @@
     function filteredSites() {
       const all = (state.snapshot?.sites || []).filter(s => s.plot);
       return all.filter(s => {
+        if (state.statusFilter === 'healthy' && !s.healthy) return false;
         if (state.statusFilter === 'offline' && !s.offline_total) return false;
       if (state.statusFilter === 'unknown' && !s.unknown) return false;
         if (state.statusFilter === 'incomplete' && !(s.incomplete > 0)) return false;
@@ -107,10 +108,10 @@
         const onTerm = s.machines_online || 0;
         const totTerm = onTerm + (s.machines_offline ?? Math.max(0, (s.machines || 0) - onTerm));
         kpis.innerHTML = `
-          <div class="ov3d-kpi"><span>设备总数</span><b>${fmtCount(total)}</b></div>
-          <div class="ov3d-kpi"><span>在线率</span><b class="ov3d-t-healthy">${fmtPct(healthy, total)}</b></div>
-          <div class="ov3d-kpi"><span>离线告警</span><b class="ov3d-t-offline">${fmtCount(offline)}</b></div>
-          <div class="ov3d-kpi"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></div>
+          <button type="button" class="ov3d-kpi" data-map-metric="total"><span>设备总数</span><b>${fmtCount(total)}</b></button>
+          <button type="button" class="ov3d-kpi" data-map-metric="healthy"><span>在线率</span><b class="ov3d-t-healthy">${fmtPct(healthy, total,2)}</b></button>
+          <button type="button" class="ov3d-kpi" data-map-metric="offline_total"><span>离线告警</span><b class="ov3d-t-offline">${fmtCount(offline)}</b></button>
+          <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
         `;
       }
     }
@@ -374,6 +375,7 @@
           stage.setPaused(!visible || !!state.selectedPlot);
         }
         stage.setGeography(geo);
+        if(state.snapshot)window.TwinDisplay.update(state.snapshot,state.coords,p=>selectPlot(p.plot),callbacks.onMetric);
         syncStageData();
         renderPlotList();
         if (overlay) overlay.hidden = true;
@@ -388,6 +390,22 @@
     }
 
     function bindEvents() {
+      $('ov3d-kpis').onclick=async e=>{
+        const key=e.target.closest('[data-map-metric]')?.dataset.mapMetric;
+        if(!key)return;
+        if(document.fullscreenElement)await document.exitFullscreen();
+        callbacks.onMetric?.(key);
+      };
+      $('ov3d-scope-badge').onclick=()=>{
+        if($('ov3d-rail').classList.contains('collapsed'))$('ov3d-rail-toggle').click();
+        $('ov3d-search').focus();
+      };
+      document.querySelectorAll('.ov3d-legend span').forEach((el,i)=>{
+        const key=['healthy','offline','incomplete','unlaunched','unknown'][i];
+        el.tabIndex=0;el.setAttribute('role','button');
+        el.onclick=()=>$('ov3d-chips').querySelector('[data-ov3d-filter="'+(state.statusFilter===key?'all':key)+'"]')?.click();
+        el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click()}};
+      });
       $('ov3d-chips')?.addEventListener('click', e => {
         const btn = e.target.closest('[data-ov3d-filter]');
         if (!btn) return;
@@ -501,6 +519,7 @@
 
     function update(snapshot, { canManage = false, selectedPlot = '' } = {}) {
       state.snapshot = snapshot;
+      window.TwinDisplay.update(snapshot,state.coords,p=>selectPlot(p.plot),callbacks.onMetric);
       state.canManage = !!canManage;
       if (visible) ensureGeography();
 

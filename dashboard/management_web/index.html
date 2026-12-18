@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>俊巡 · 设备管理中心</title><link rel="stylesheet" href="./admin.css"><link rel="stylesheet" href="./searchable-select.css"><script src="./searchable-select.js" defer></script><link rel="stylesheet" href="./estate.css"></head>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>俊巡 · 设备管理中心</title><link rel="stylesheet" href="./admin.css"><link rel="stylesheet" href="./searchable-select.css"><script src="./searchable-select.js" defer></script><link rel="stylesheet" href="./estate.css"><link rel="stylesheet" href="./twin-display.css"></head>
 <body>
 <svg class="icon-defs" aria-hidden="true"><defs>
 <symbol id="i-camera" viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="11" rx="3"/><path d="m16 11 5-3v9l-5-3M7 7l1-3h4l1 3"/></symbol>
@@ -68,6 +68,13 @@
  <div id="content" hidden>
  <div id="analysis-scope" class="analysis-scope"></div>
  <section id="overview-3d-panel" class="panel ov3d-panel" aria-labelledby="ov3d-title">
+  <div class="twin-top">
+    <div class="twin-brand"><i></i><div>AI 视频巡检 · 数字孪生展台<small>PROPERTY INTELLIGENCE OPERATIONS</small></div></div>
+    <div class="twin-nav"><button id="twin-home">综合态势</button><button id="twin-events">事件中心</button><button data-view="cameras">设备管理</button><button id="twin-report">巡检报告</button></div>
+    <button id="twin-refresh">刷新数据</button><div id="twin-clock"></div>
+  </div>
+  <div class="twin-grid">
+  <div id="twin-kpi"></div>
   <div class="ov3d-stage-wrap" id="ov3d-stage-wrap">
    <canvas id="ov3d-canvas" aria-label="昆明 3D 地块设备态势地图"></canvas>
    <div id="ov3d-loading" class="ov3d-loading" role="status">正在加载昆明 3D 立体底图…</div>
@@ -85,7 +92,7 @@
 
     <div class="ov3d-controls">
      <div class="ov3d-chips" id="ov3d-chips" role="group" aria-label="地图状态筛选">
-      <button type="button" class="active" data-ov3d-filter="all">全部</button>
+      <button type="button" class="active" data-ov3d-filter="all">全部</button><button data-ov3d-filter="healthy">在线</button>
       <button type="button" data-ov3d-filter="offline">离线</button><button type="button" data-ov3d-filter="unknown">待确认</button>
       <button type="button" data-ov3d-filter="incomplete">缺失</button>
       <button type="button" data-ov3d-filter="unlaunched">未上线</button>
@@ -164,6 +171,15 @@
     </div>
    </aside>
   </div>
+ <div id="twin-bottom" class="twin-panel"></div>
+  <div class="twin-side">
+   <div id="twin-health" class="twin-panel"></div>
+   <div id="twin-live" class="twin-panel"></div>
+   <div id="twin-ranking" class="twin-panel"></div>
+   <div id="twin-stamp" class="twin-panel"></div>
+  </div>
+  </div>
+  <dialog id="twin-modal"><button id="twin-dismiss">×</button><div id="twin-body"></div></dialog>
  </section>
  <section id="metrics" class="metrics" aria-label="设备统计"></section>
  <section id="overview-panels" class="overview-panels">
@@ -205,7 +221,7 @@
  <header><div><h2 id="terminal-title"></h2><p id="terminal-scope" class="muted"></p></div><button id="close-terminals" class="close-button" aria-label="关闭终端明细">×</button></header>
  <div class="table-scroll"><table><thead><tr><th>终端编号</th><th>标准地块</th><th>子地块</th><th>客户端版本</th><th>最近心跳</th></tr></thead><tbody id="terminal-rows"></tbody></table></div>
 </dialog>
-<script src="./runtime-filters.js" defer></script><script src="./command-screen-3d.js" defer></script><script src="./estate.js" defer></script><script src="./overview-3d.js" defer></script><script src="./admin.js" defer></script><dialog id="password-dialog">
+<script src="./runtime-filters.js" defer></script><script src="./command-screen-3d.js" defer></script><script src="./estate.js" defer></script><script src="./twin-display.js" defer></script><script src="./overview-3d.js" defer></script><script src="./admin.js" defer></script><dialog id="password-dialog">
  <form id="password-form" class="detail-body">
   <h2>修改管理员密码</h2>
   <p><label>当前密码 <input name="current_password" type="password" required maxlength="256" autocomplete="current-password"></label></p>

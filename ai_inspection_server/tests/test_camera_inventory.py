@@ -307,3 +307,23 @@ def test_project_selection_limits_inventory_and_counts(client, synced, conn):
     assert result["options"]["plots"] == [PLOT_A]
     assert result["total"] == result["summary"]["total"] == 2
     assert {row["plot"] for row in result["rows"]} == {PLOT_A}
+
+def test_sandbox_events_are_open_not_misjudged_and_scoped(client, machine, conn):
+    from app import db
+    from test_events_feishu import new_event
+    for state, misjudge, alarms in [('open', 0, 5), ('open', 0, 2), ('closed', 0, 9), ('open', 1, 11)]:
+        event_id = new_event(client, machine)
+        db.update(conn, 'ai_inspection_event', dict(status=state, is_misjudge=misjudge, alarm_count=alarms),
+                  'event_id=%s', (event_id,))
+    sites = client.get(API, headers=ADMIN).json()['sites']
+    assert sum(s['pending_events'] for s in sites) == 2
+    assert max(s['peak_alarms'] for s in sites) == 5
+    assert not client.get(API, headers=ADMIN, params={'sub_plot': '未登记子地块'}).json()['sites']
+
+
+def test_overview_offline_total_link_matches_inventory(client, synced):
+    overview = client.get(API, headers=ADMIN).json()
+    response = client.get(API, headers=ADMIN, params={'status':'offline_total'})
+    assert response.status_code == 200
+    assert response.json()['total'] == overview['summary']['offline_total']
+    assert all(r['status'] in ('offline','unlaunched','incomplete') for r in response.json()['rows'])

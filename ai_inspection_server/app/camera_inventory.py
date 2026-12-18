@@ -276,7 +276,45 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             group["total"] += 1
             group[r["status"]] += 1
             group["missing"] += bool(r["missing"])
+        # The map counts events once, independently of dispatch attempts and order rows.
+        open_events = {}
+        if groups:
+            query = ("SELECT plot, COUNT(*) AS pending_events, MAX(alarm_count) AS peak_alarms "
+                     "FROM ai_inspection_event WHERE status='open' AND is_misjudge=0 "
+                     f"AND plot IN ({db.placeholders(len(groups))})")
+            params = list(groups)
+            if sub_plot is not None:
+                query += " AND sub_plot=%s"
+                params.append(sub_plot)
+            open_events = {r["plot"]: r for r in db.query(conn, query + " GROUP BY plot", tuple(params))}
+        day = dict(detected=0, awaiting=0, processing=0, closed=0, types={}, alerts=[])
+        if groups:
+            scope = f" AND plot IN ({db.placeholders(len(groups))})"
+            if sub_plot is not None:
+                scope += " AND sub_plot=%s"
+            recent = db.query(conn, "SELECT plot, point_name, rule_name, scene, alarm_count, last_alarm_at "
+                              "FROM ai_inspection_event WHERE status='open' AND is_misjudge=0" + scope +
+                              " ORDER BY last_alarm_at DESC LIMIT 50", tuple(params))
+            day["alerts"] = [dict(plot=r["plot"], point=r["point_name"], name=r["rule_name"] or r["scene"],
+                                  alarms=r["alarm_count"], at=stamp(r["last_alarm_at"])) for r in recent]
+            start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            daily = db.query(conn, "SELECT rule_name, scene, status, "
+                             "CASE WHEN EXISTS(SELECT 1 FROM ai_inspection_order o WHERE o.event_id=e.event_id "
+                             "AND o.state='created' AND o.sent_at IS NOT NULL) THEN 1 ELSE 0 END AS sent, "
+                             "COUNT(*) AS amount FROM ai_inspection_event e WHERE is_misjudge=0 "
+                             "AND first_alarm_at>=%s AND first_alarm_at<%s" + scope +
+                             " GROUP BY rule_name, scene, status, sent", (start,start+dt.timedelta(days=1),*params))
+            for r in daily:
+                key = "closed" if r["status"] == "closed" else "processing" if r["sent"] else "awaiting"
+                amount = int(r["amount"])
+                day[key] += amount
+                day["detected"] += amount
+                category = r["rule_name"] or r["scene"] or "其他"
+                day["types"][category] = day["types"].get(category, 0) + amount
         for group in groups.values():
+            event = open_events.get(group["plot"], {})
+            group["pending_events"] = int(event.get("pending_events") or 0)
+            group["peak_alarms"] = int(event.get("peak_alarms") or 0)
             group["offline_total"] = group["offline"] + group["incomplete"] + group["unlaunched"]
         sites = sorted(groups.values(), key=lambda g: (-g["offline_total"], -g["total"], g["plot"], g["sub_plot"]))
         distinct_hosts = {
@@ -294,6 +332,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         offline_count = sum(bool(m["heartbeat"]) and not m["online"] for m in terminals)
         selected = {k: counts.get(k, 0) for k in LABELS}
         detail_counts = Counter(r["runtime_detail"] for r in scope_rows)
+        selected["inspection_day"] = day
         selected["runtime_details"] = {parent: {label: detail_counts[label] for label in labels}
                                        for parent, labels in RUNTIME_DETAILS.items()}
         selected.update(total=len(scope_rows), sites=len(rollout_sites) if track_rollout else sum(bool(g['plot']) for g in sites),

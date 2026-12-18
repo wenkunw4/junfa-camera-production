@@ -728,7 +728,14 @@ if (typeof document !== 'undefined') (() => {
     $('feishu-unavailable').hidden=!!o.point_feishu;
   }).catch(()=>$('feishu-unavailable').hidden=false);
   if (typeof Overview3D !== 'undefined') {
-    Overview3D.init({ onInspect: row=>showDetail(row.id,row), onNavigateToCameras: navigateFromCommandScreen });
+    Overview3D.init({ onMetric: key=>{
+      if(key==='terminals'){
+        const link=$('terminal-legend').querySelector('[data-terminal-status="online"]');
+        if(link)link.click();else $('terminal-legend').scrollIntoView({block:'center'});
+      }else if(key==='total'){
+        $('brand').value='';$('scene').value='';$('search').value='';switchView('cameras');
+      }else $('status-legend').querySelector('[data-camera-status="'+key+'"]')?.click();
+    }, onInspect: row=>showDetail(row.id,row), onNavigateToCameras: navigateFromCommandScreen });
   }
   start();
 })();
