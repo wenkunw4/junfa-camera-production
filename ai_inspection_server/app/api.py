@@ -564,8 +564,8 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         with closing(sqlite3.connect(history.as_uri()+"?mode=ro", uri=True)) as history_db:
             history_db.row_factory = sqlite3.Row
             rows = history_db.execute("SELECT * FROM rounds WHERE point=? ORDER BY at DESC LIMIT 10", (record_id,))
-            from .capture_status import round_outcome
-            return {"rows": [dict(row, outcome=round_outcome(row["outcome"], row["reason"])) for row in rows]}
+            from .capture_status import round_view
+            return {"rows": [round_view(row) for row in rows]}
 
     @ops.post("/cameras/{record_id}/credentials")
     def camera_credentials(record_id: str, conn=Depends(get_conn)):

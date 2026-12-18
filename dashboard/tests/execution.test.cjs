@@ -17,3 +17,9 @@ test('deadline rates use summed slots, with no rate while warming up', async () 
   assert.equal(totals([]).compliance,'—');
   assert.equal(totals([{expected:9,punctual:8},{expected:1,punctual:0}]).compliance,'80.0%');
 });
+
+test('capture counts use failed rounds across sites, including recovered points', async () => {
+  const {failureCounts} = await import('../management_web/execution.mjs');
+  assert.deepEqual(failureCounts([{causes:{鉴权失败:2}},{causes:{网络不通:2,鉴权失败:1},ok:1},{}]),
+                   [['鉴权失败',3],['网络不通',2]]);
+});

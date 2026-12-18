@@ -52,6 +52,10 @@ def relay_ready(machine):
         return False
 
 
+class FrameWaitError(Exception):
+    """Timeout evidence for the local fleet worker only."""
+
+
 class FrameQueue:
     def __init__(self, root):
         self.path = Path(root) / "_a15_frames" / "jobs.db"
@@ -70,6 +74,9 @@ class FrameQueue:
                      "expires REAL, claimed INTEGER DEFAULT 0, result BLOB, error TEXT)")
         return conn
 
+    def wait_error(self, error_type, claimed):
+        return error_type(504, "终端未及时返回视频帧")
+
     def capture(self, owner, point, error_type=HTTPException):
         ticket = secrets.token_hex(16)
         with closing(self.connect()) as conn:
@@ -77,17 +84,24 @@ class FrameQueue:
             conn.execute("INSERT INTO jobs(id,owner,point,expires) VALUES(?,?,?,?)",
                          (ticket, owner, point, time.time()+20))
             try:
+                claimed = None
                 deadline = time.monotonic()+20
                 while time.monotonic()<deadline:
-                    row = conn.execute("SELECT result,error FROM jobs WHERE id=?", (ticket,)).fetchone()
+                    row = conn.execute("SELECT result,error,claimed FROM jobs WHERE id=?", (ticket,)).fetchone()
                     if not row:
                         break
+                    claimed = row["claimed"]
                     if row["error"]:
                         raise error_type(502, row["error"])
                     if row["result"]:
                         return row["result"]
                     time.sleep(0.15)
-                raise error_type(504, "终端未及时返回视频帧")
+                # A concurrent cleanup may have removed this expired job.
+                # Never infer non-claim from a missing row.
+                if not claimed:
+                    last = conn.execute("SELECT claimed FROM jobs WHERE id=?", (ticket,)).fetchone()
+                    claimed = last["claimed"] if last else None
+                raise self.wait_error(error_type, claimed)
             finally:
                 conn.execute("DELETE FROM jobs WHERE id=?", (ticket,))
 
@@ -110,3 +124,10 @@ class FrameQueue:
                                 "AND expires>? AND result IS NULL",
                                 (data,error,ticket,owner,time.time())).rowcount:
                 raise HTTPException(404, "取帧任务已结束")
+
+class FleetFrameQueue(FrameQueue):
+    def wait_error(self, error_type, claimed):
+        from .capture_status import NO_RETURN, UNCLAIMED
+        if claimed is None:
+            return super().wait_error(error_type, claimed)
+        return FrameWaitError(NO_RETURN if claimed else UNCLAIMED)

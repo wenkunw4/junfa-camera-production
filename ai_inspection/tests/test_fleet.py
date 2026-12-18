@@ -30,10 +30,13 @@ def test_fleet_pipeline(tmp_path,monkeypatch):
     now=time.time()
     site.apply(site.refresh(),now)
     assert site.cfg.plot_key()==("标准","子")
-    assert site.take(now) is None
-    site.valid_until=now+500
-    point=site.take(now+301)
-    assert point and not site.take(now+301)
+    due, interval, _ = site.schedule["abc"]
+    assert interval == 600 and now <= due < now + interval
+    site.valid_until = due + 1
+    assert site.take(due - 0.01) is None
+    point = site.take(due)
+    assert point and not site.take(due)
+    assert site.schedule["abc"][0] == due + interval
     path=tmp_path/"sample.jpg"
     path.write_bytes(b"image")
     monkeypatch.setattr(site.camera,"capture_frame",lambda *a,**kw:CaptureResult(True,str(path),None,12))

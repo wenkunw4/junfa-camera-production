@@ -476,6 +476,7 @@ if (typeof document !== 'undefined') (() => {
         <div class="lens-log" aria-live="polite"></div>
         <details><summary>全部 ${rows.length} 轮日志</summary></details>`;
       const log=r=>`<article><b>${e(r.outcome)}</b><time>${e(time(r.at))}</time><p>${e(runtimeErrors[r.reason] || r.reason || '无补充说明')}</p>
+        ${r.cause?`<p><b>${e(r.cause)}</b> · ${e(r.suggestion)}</p>`:''}
         <small>取图 ${e(r.capture_ms)} ms　·　${['截图失败','离线','连接待确认','取流路径不存在'].includes(r.outcome)?'未进入分析':'分析 '+e(r.analysis_ms)+' ms'}</small></article>`;
       const buttons=rounds.querySelectorAll("button");
       buttons.forEach((button,i)=>button.onclick=()=>{

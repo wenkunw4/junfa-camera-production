@@ -4,12 +4,15 @@ import hashlib
 import logging
 import os
 import signal
+import sqlite3
 import threading
 import time
 from contextlib import closing
 from pathlib import Path
 
-from app.central_frames import FrameQueue, fleet_root, site_token
+from app.central_frames import FleetFrameQueue, FrameWaitError, fleet_root, site_token
+from app.capture_status import QUEUE_ERROR, diagnosis
+from src.rtsp_capture import CaptureResult
 from main import _resolve_point_frequency
 from src.ai_provider import get_ai_provider
 from src.central_capture import CentralCapture
@@ -56,6 +59,20 @@ def work_filter(point):
     return partial(is_in_work_hours, start, duration) if duration < 24 else None
 
 
+class FleetCapture(CentralCapture):
+    def _capture_frame(self, point_id, rtsp_url, detect_regions):
+        start = time.monotonic()
+        try:
+            result = super()._capture_frame(point_id, rtsp_url, detect_regions)
+        except (FrameWaitError, sqlite3.Error) as exc:
+            reason = str(exc) if isinstance(exc, FrameWaitError) else QUEUE_ERROR
+            result = CaptureResult(False, None, reason, int((time.monotonic()-start)*1000))
+        report = getattr(FleetInspector.observation, "report", None)
+        if report is not None and not result.success:
+            report.capture_cause = diagnosis(result.error)
+        return result
+
+
 class FleetInspector(Inspector):
     # fleet_single runs the three stages synchronously in one pool thread.
     observation = threading.local()
@@ -94,8 +111,8 @@ class Site:
         self.hub.client.timeout = 10
         self.api = FeishuAPI(cfg.feishu)
         self.api.hub = self.hub
-        self.camera = CentralCapture(cfg,self.api)
-        self.camera.local_queue = FrameQueue.fleet(self.owner)
+        self.camera = FleetCapture(cfg,self.api)
+        self.camera.local_queue = FleetFrameQueue.fleet(self.owner)
         self.camera.owner = self.owner
         self.camera.decoders = DECODERS
         with closing(self.camera.local_queue.connect()) as conn:

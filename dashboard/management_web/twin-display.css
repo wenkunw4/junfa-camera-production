@@ -106,3 +106,8 @@
 #execution-dialog th{position:sticky;top:0;background:#153248;z-index:1}
 #execution-dialog td button{background:none;border:none;color:#46dbc1;padding:0}
 #execution-dialog .ex-warn{color:#ffbb61}
+
+#execution-dialog .ex-causes strong{font-size:14px;margin-right:4px}
+#execution-dialog .ex-causes button[aria-pressed=true]{background:#14504e;border-color:#39ccaf;color:#adffef}
+#execution-dialog .ex-scroll tr>:first-child{position:sticky;left:0;z-index:1}
+#execution-dialog .ex-scroll thead tr>:first-child{z-index:2}

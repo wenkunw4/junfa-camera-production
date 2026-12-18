@@ -1,5 +1,6 @@
 """One bounded, single-writer observation window per scheduled point."""
 from collections import Counter, deque
+from .capture_status import GUIDE
 import gzip
 import json
 import logging
@@ -14,6 +15,7 @@ class Window:
     def __init__(self):
         self.events = deque()
         self.totals = Counter()
+        self.latest_capture = None
         self.plan = None
         self.priority = False
         self.results = {}
@@ -70,7 +72,16 @@ class Window:
             kind = "skipped"
         else:
             kind = "error"
-        self.add(now, kind)
+        if kind == "capture":
+            cause = getattr(report, "capture_cause", "原因待确认")
+            if cause not in GUIDE:
+                cause = "原因待确认"
+            self.add(now, cause)
+            self.latest_capture = (now, cause)
+        else:
+            self.add(now, kind)
+            if getattr(report, "screenshot_success", 0):
+                self.latest_capture = None
         deadline = getattr(report, "deadline", None)
         if self.plan and deadline is not None and deadline >= self.first and kind != "skipped":
             index = round((deadline-self.first)/self.plan[0])
@@ -83,7 +94,16 @@ class Window:
         while self.events and self.events[0][0] <= now - 3600:
             _, kind, count = self.events.popleft()
             self.totals[kind] -= count
-        return dict(self.totals)
+            if not self.totals[kind] and kind in GUIDE:
+                del self.totals[kind]
+        counts = dict(self.totals)
+        causes = {k:counts.pop(k) for k in self.totals if k in GUIDE}
+        if causes:
+            counts["capture"] = sum(causes.values())
+            counts["causes"] = causes
+            if self.latest_capture and self.latest_capture[0] > now-3600:
+                counts["last_failure"], counts["cause"] = self.latest_capture
+        return counts
 
 
 def publish(root, sites, enabled, started, now, fields):
@@ -117,7 +137,10 @@ def publish(root, sites, enabled, started, now, fields):
 
 def summarize(points):
     totals = Counter()
+    causes = Counter()
     for p in points:
+        if p.get("causes"):
+            causes.update(p["causes"])
         for key in COUNTS + ("expected", "actual", "punctual", "invalid_hours"):
             totals[key] += p.get(key, 0)
         totals["below"] += p.get("expected", 0) > p.get("punctual", 0)
@@ -126,7 +149,7 @@ def summarize(points):
         attempts = sum(p.get(k, 0) for k in ("ok", "capture", "analysis", "error"))
         totals["attempted"] += bool(attempts)
         totals["covered"] += bool(p.get("ok"))
-    return dict(totals, total=len(points))
+    return dict(totals, total=len(points), causes=dict(causes))
 
 
 def read_snapshot(root, allowed, owner=None):
@@ -144,5 +167,5 @@ def read_snapshot(root, allowed, owner=None):
             if owner is not None:
                 rows[-1]["points"] = points
                 break
-    return dict(sites=rows, since=max(started, stamp-3600), stamp=stamp,
+    return dict(sites=rows, guide=GUIDE, since=max(started, stamp-3600), stamp=stamp,
                 stale=not 0 <= time.time()-stamp <= 150)
