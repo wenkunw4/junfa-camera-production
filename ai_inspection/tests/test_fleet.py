@@ -40,10 +40,40 @@ def test_fleet_pipeline(tmp_path,monkeypatch):
     path=tmp_path/"sample.jpg"
     path.write_bytes(b"image")
     monkeypatch.setattr(site.camera,"capture_frame",lambda *a,**kw:CaptureResult(True,str(path),None,12))
-    site.inspector._inspect_point_phased([point],site.rules)
+    stats = fleet.InspectionReport()
+    stats.deadline = now + 600
+    stats.planned = now
+    stats.dispatch_ms = 0
+    with fleet.Stages(4,2) as stages:
+        stages.submit(site.inspector,point,site.rules,stats).result(5)
+    site.limit.record(stats)
+    assert stats.ai_success == 1 and stats.clear_at and not path.exists()
+    assert "total" in site.limit.snapshot(time.time())["timing"]
     with sqlite3.connect("rounds.db") as conn:
         assert conn.execute("select point,outcome from rounds").fetchall()==[("abc","正常")]
     conn.close()
+    attempts = []
+    def fake_analyze(*args, **kwargs):
+        with site.limit:
+            attempts.append(kwargs["point_id"])
+            if len(attempts) == 1:
+                raise fleet.ZhipuRateLimitError("429")
+            return AIResult("正常", "ok", "{}")
+    monkeypatch.setattr(site.inspector._ai, "analyze", fake_analyze)
+    with fleet.Stages(4,2) as stages:
+        for name in ("limited","next","expired"):
+            path.write_bytes(b"frame")
+            stats = fleet.InspectionReport()
+            stats.deadline = now-1 if name=="expired" else now+600
+            stats.planned = now
+            stats.dispatch_ms = 0
+            stages.submit(site.inspector,dict(point,record_id=name),site.rules,stats).result(5)
+            assert stats.ai_success == int(name=="next")
+            assert stats.expired == (name=="expired")
+            assert not path.exists()
+            assert site.limit.available(time.time(),1)
+    assert attempts == ["limited","next"]
+    assert site.limit.snapshot(time.time())["limits"] == 1
     site.close()
     bins=[0]*300
     for i in range(10000):

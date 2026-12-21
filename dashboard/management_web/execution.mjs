@@ -57,7 +57,10 @@ export function openMonitor(api, escape) {
     el('back').hidden=!detail;
     if(detail&&!site){body.textContent="该地块已退出调度或不在可见范围";return}
     const throttle=r=>r.maximum ?
-      `<small class="${r.capacity<r.maximum||r.cooldown?'ex-warn':''}">并发上限 ${count(r.capacity)}/${count(r.maximum)} · 限流 ${count(r.limits)} 次${r.cooldown?' · 暂缓 '+count(r.cooldown)+' 秒':''}</small>` : '';
+      `<small>并发上限 ${count(r.maximum)} · 限流 ${count(r.limits)} 次 · 过期 ${count(r.expired)}</small>` : '';
+    const duration=ms=>Number.isFinite(ms)?(ms/1000).toFixed(2)+' 秒':'—';
+    const delays=detail&&site.timing?Object.entries({dispatch:'调度等待',capture:'取图排队',frame:'取图全程',model:'送模等待',response:'模型请求',write:'结果排队',total:'计划至结束'})
+      .map(([key,name])=>`<div>${name}<b>${duration(site.timing[key])}</b></div>`).join(''):'';
     const label=r=>[r.plot,r.sub!==r.plot?r.sub:''].filter(Boolean).join(' / ');
     const rows=detail?(site?.points||[]):data.sites;
     const causes=failureCounts(rows);
@@ -79,6 +82,7 @@ export function openMonitor(api, escape) {
     body.innerHTML=`<p>${escape(detail&&site?label(site):'当前调度范围')}　${new Date(data.since*1000).toLocaleDateString("zh-CN",{timeZone:"Asia/Shanghai"})} ${clock(data.since)} – ${clock(data.stamp)} 北京时间 · 最长 60 分钟 · 每分钟生成快照 ${detail?throttle(site):''}</p>
       ${data.stale?'<p class="ex-warn">快照已过期，仅供回看，请检查中台调度服务。</p>':''}
       <div class="ex-cards">${cards.map(([k,v])=>`<div>${k}<b>${typeof v==='number'?count(v):v}</b></div>`).join('')}</div>
+      ${delays?`<p>本地块耗时 P95 · 送模等待含排队和配额等待，模型请求含复核，未进入对应阶段显示 —</p><div class="ex-cards">${delays}</div>`:''}
       <p>按期达标率 = 下次到期前取得正常或违规结论的轮次 ÷ 工作时段内已截止应巡轮次。未下发和跳轮也计入应巡。周期或工作时段改变后重新累计。实际执行按已结束且未被预过滤的任务计。</p>
       <p>覆盖率 = 有模型返回的点位 ÷ 调度点位，含未到期点位。按任务结束时间统计。模型返回率 = 返回轮次 ÷ 模型调用轮次，含无法判断。取图失败含离线故障，不代表在线设备截图失败数。</p>
       ${causes.length?`<div class="ex-tools ex-causes"><strong>取图失败归因</strong>
@@ -90,7 +94,7 @@ export function openMonitor(api, escape) {
       <option value="error">任务异常</option><option value="skipped">预过滤</option></select><span></span></div>
       <div class="ex-scroll"><table><thead><tr><th>${detail?'点位 / 编号':'地块 · 点击查看点位'}</th><th>${detail?'周期 / 秒':'调度点位'}</th>
       <th>${detail?'近期取图状态':'主要取图故障'}</th><th>按期达标率</th><th>应巡 / 执行 / 达标</th><th>无返回点位</th><th>返回轮次</th><th>取图失败</th><th>分析失败</th><th>任务异常</th><th>预过滤</th><th>跳轮</th><th>${detail?'延迟 / 秒':'延迟点位'}</th><th>在途</th></tr></thead><tbody></tbody></table></div>
-      <footer>无返回仅统计已尝试但没有模型返回的点位。预过滤含非工作时段、规则缺失。跳轮为调度追赶时略过的周期。延迟点位按超过 30 秒统计。未接入调度的终端不计入。限流按当前模型配置收到的服务商限流响应计数，含复核请求。并发上限和暂缓时间以快照时刻为准。</footer>`;
+      <footer>无返回仅统计已尝试但没有模型返回的点位。预过滤含非工作时段、规则缺失。跳轮为调度追赶时略过的周期。延迟点位按超过 30 秒统计。未接入调度的终端不计入。限流按当前模型配置收到的服务商限流响应计数，含复核请求。点击地块查看各环节耗时。过期指送模前已到下一巡检周期。</footer>`;
     const input=body.querySelector('input'), filter=body.querySelector('select');
     function draw(){
       const guide=el('guide');

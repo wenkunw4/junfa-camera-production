@@ -23,9 +23,9 @@ from src.hub_runtime import HubRuntime
 from src.inspector import Inspector, InspectionReport
 from src.feishu_constants import FIELDS
 from app.execution import Window, publish
-from app.fleet_control import DueQueue, SiteLimit, site_capacity
+from app.fleet_control import DueQueue, SiteLimit, site_capacity, Stages, observation
 from src.utils import ZhipuRateLimitError, parse_work_start, parse_work_duration_hours, is_in_work_hours
-from src.utils import ConfigError
+from src.utils import ConfigError, ZhipuTimeoutError
 from functools import partial, lru_cache
 
 log = logging.getLogger("fleet")
@@ -41,7 +41,8 @@ def limit(name, default, maximum):
 CAPACITY = limit("INFLIGHT", 96, 512)
 SITE_CAP = limit("SITE_INFLIGHT", 6, 16)
 DECODERS = threading.BoundedSemaphore(limit("DECODERS", 4, 32))
-MODEL = threading.BoundedSemaphore(limit("MODEL_INFLIGHT", 48, 256))
+MODEL_SLOTS = limit("MODEL_INFLIGHT", 48, 256)
+MODEL = threading.BoundedSemaphore(MODEL_SLOTS)
 
 
 def next_slot(owner, point, interval, now):
@@ -67,29 +68,17 @@ class FleetCapture(CentralCapture):
         except (FrameWaitError, sqlite3.Error) as exc:
             reason = str(exc) if isinstance(exc, FrameWaitError) else QUEUE_ERROR
             result = CaptureResult(False, None, reason, int((time.monotonic()-start)*1000))
-        report = getattr(FleetInspector.observation, "report", None)
+        report = getattr(observation, "report", None)
+        if report is not None:
+            report.frame_ms = round((time.monotonic()-start)*1000)
         if report is not None and not result.success:
             report.capture_cause = diagnosis(result.error)
         return result
 
 
 class FleetInspector(Inspector):
-    # fleet_single runs the three stages synchronously in one pool thread.
-    observation = threading.local()
-
     def inspect(self, point, rules, report):
-        self.observation.report = report
-        try:
-            return self._inspect_point_phased([point], rules, report=report)
-        finally:
-            del self.observation.report
-
-    def _write_point(self, point, cap, ai_result, *args, **kwargs):
-        report = getattr(self.observation, "report", None)
-        if report is not None and ai_result.status in ("正常", "违规"):
-            report.clear_at = time.time()
-        return super()._write_point(point, cap, ai_result, *args, **kwargs)
-
+        return self._inspect_point_phased([point], rules, report=report, staged=True)
 
 class Site:
     def __init__(self, row, secret):
@@ -153,7 +142,7 @@ class Site:
                 self.inspector = FleetInspector(self.cfg,self.api,provider,self.camera)
                 self.inspector.fleet_single = True
             if provider:
-                self.limit = SiteLimit(MODEL, SITE_CAP, ZhipuRateLimitError)
+                self.limit = SiteLimit(MODEL, SITE_CAP, ZhipuRateLimitError, expired_error=ZhipuTimeoutError)
                 provider.fleet_limit = self.limit
                 self.inspector._ai = provider
                 self.cfg.ai_provider = self.model = model
@@ -239,7 +228,7 @@ def main():
     check = last = report = turn = 0
     ready = ROOT/"ready"
     try:
-        with futures.ThreadPoolExecutor(8) as control, futures.ThreadPoolExecutor(CAPACITY) as pool:
+        with futures.ThreadPoolExecutor(8) as control, Stages(CAPACITY, MODEL_SLOTS) as pool:
             while not STOP.is_set():
                 now=time.time()
                 if now>=check:
@@ -256,6 +245,7 @@ def main():
                     if task.done():
                         site,key,window,stats=running.pop(task)
                         window.finish(now, stats, task.exception() is not None)
+                        site.limit.record(stats)
                         site.busy.discard(key)
                         site.queue.complete(key, site.schedule, window.priority)
                         if task.exception():
@@ -289,7 +279,9 @@ def main():
                         if point:
                             stats = InspectionReport()
                             stats.deadline = site.schedule[point["record_id"]][0]
-                            task=pool.submit(site.inspector.inspect, point, site.rules, stats)
+                            stats.planned = stats.deadline - site.schedule[point["record_id"]][1]
+                            stats.dispatch_ms = max(0, round((time.time()-stats.planned)*1000))
+                            task=pool.submit(site.inspector, point, site.rules, stats)
                             running[task]=(site,point["record_id"],site.windows[point["record_id"]],stats)
                     if before==len(running):
                         break

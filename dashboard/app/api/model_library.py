@@ -61,15 +61,43 @@ def public(items):
     return [{"id":k, **v} for k,v in items.items()]
 
 
+def inventory(conn, items):
+    from ai_inspection_server.app import digital_scope
+    from ai_inspection_server.app.cells import field
+    entries = public(items)
+    def identity(d):
+        return (d["provider"].strip().lower(), d["model"].strip(), d["base"].strip().rstrip("/"))
+    known = {identity(d) for d in entries}
+    rows = db.query(conn, "SELECT plot,fields_enc FROM ai_inspection_config_row "
+                          "WHERE table_key='models' AND is_deleted=0")
+    vault = _vault()
+    for row in digital_scope.filter_plots(rows, digital_scope.plots(conn)):
+        fields = vault.open(row["fields_enc"])
+        provider, model, address = (field(fields, k).strip() for k in IDENTITY)
+        if not provider or not model or fields.get(LINK) in items:
+            continue
+        try:
+            base = endpoint(address)
+        except HTTPException:
+            base = ""  # Never expose credentials embedded in legacy URLs.
+        entry = dict(name=model, provider=provider, model=model, base=base)
+        key = identity(entry)
+        if key not in known:
+            entries.append(entry)
+            known.add(key)
+    return entries
+
+
 @router.get("")
-def library(request: Request):
+def library(request: Request, include_existing: bool = False):
     with db.session(request.app.state.cfg.db,autocommit=True) as conn:
-        return public(catalog(conn))
+        items = catalog(conn)
+        return inventory(conn, items) if include_existing else public(items)
 
 
 @router.post("")
 def maintain(body: Definition, request: Request):
-    from ai_inspection_server.app import runtime, sync, db as hub, clock, digital_scope
+    from ai_inspection_server.app import runtime, digital_scope
     writable(request)
     vault = _vault()
     value = dict(name=body.name.strip(), provider=body.provider.strip(), model=body.model.strip(),
@@ -92,16 +120,10 @@ def maintain(body: Definition, request: Request):
                 fields = vault.open(row["fields_enc"])
                 if fields.get(LINK) != key:
                     continue
-                if body.remove or value["base"] != old["base"] or value["provider"] != old["provider"]:
-                    raise HTTPException(409,"已有地块使用。更换厂商或地址请新增模型并为地块重新填写 Key")
+                if body.remove or any(value[k] != old[k] for k in ("provider", "model", "base")):
+                    raise HTTPException(409,"模型已被引用，无法删除或替换。请新增模型后在「模型与远程维护」切换。")
                 if allowed is not None and row["plot"] not in allowed:
                     raise HTTPException(409,"存在范围外关联地块")
-                if value["model"] != old["model"]:
-                    fields["模型版本"] = value["model"]
-                    hub.update(conn,"ai_inspection_config_row",dict(fields_enc=vault.seal(fields),
-                               content_hash=vault.digest(sync._stable("models",fields)),synced_at=clock.now()),
-                               "id=%s",(row["id"],))
-                    sync.bump_site(conn,row["plot"],row["sub_plot"])
         if body.remove:
             items.pop(key,None)
         else:

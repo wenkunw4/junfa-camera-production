@@ -13,7 +13,7 @@ const kind = isLibrary?"models":new URLSearchParams(location.search).get("kind")
 let definitions=[];
 const postJSON=data=>({method:"POST",headers:{"Content-Type":"application/json","X-Admin-Intent":"maintain-config"},body:JSON.stringify(data)});
 const [title, headings, columns] = sections[kind];
-const hasProjects = columns.includes("plot");
+const hasProjects = !isLibrary && columns.includes("plot");
 if (hasProjects) {
   headings.unshift("项目");
   columns.unshift("project");
@@ -41,8 +41,7 @@ function render() {
     projectSelect.replaceChildren(new Option("所有项目",""),...names.map(name=>new Option(name,name)));
     projectSelect.value = names.includes(project) ? project : "";
   }
-  const selected=$("library-filter")?.value;
-  const matches=rows.filter(row=>(!selected || (selected==="manual"?!row.model_id:row.model_id===selected)) &&(!projectSelect.value || row.project===projectSelect.value) &&
+  const matches=rows.filter(row=>(!projectSelect.value || row.project===projectSelect.value) &&
     columns.some(k=>String(row[k]??"").toLowerCase().includes(query)));
   for(const row of matches) {
     const tr=body.insertRow();
@@ -59,17 +58,6 @@ function render() {
     const actions = tr.insertCell();
     actions.append(btn);
     if (kind==="models") {
-      if(isLibrary && row.item_key && !row.model_id && row.model_name){
-        const copy=document.createElement("button");copy.className="secondary";copy.textContent="存入模型库";
-        copy.onclick=async()=>{
-          try{
-            const detail=await api("/form?key="+encodeURIComponent(row.item_key));
-            const base=detail.fields.find(f=>f.label==="接口地址")?.value||"";
-            definitionDialog({name:row.model_name,provider:row.provider,model:row.model_name,base});
-          }catch(err){$("message").textContent=err.message;}
-        };
-        actions.append(copy);
-      }
       for (const [label,field] of [["改 Key","API KEY"],["改群 ID","推送群"]]) {
         if ((field==="API KEY" && !row.item_key) || (field==="推送群" && !row.site_id)) continue;
         const quick = document.createElement("button");
@@ -141,11 +129,14 @@ async function editModelInline(tr,row,field) {
 }
 
 async function refresh() {
-  rows=await api();
-  if(kind==="models"){
-    definitions=await api("/catalog");
-    if(isLibrary) drawLibrary();
+  if(isLibrary){
+    definitions=await api("/catalog?include_existing=true");
+    drawLibrary();
+    $("add").disabled=false;
+    return;
   }
+  rows=await api();
+  if(kind==="models") definitions=await api("/catalog");
   render(); $("add").disabled=false;
 }
 const modelFields = new Set(["厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限"]);
@@ -311,11 +302,11 @@ if(isLibrary) {
   $("title").textContent=document.title="大模型管理";
   $("add").textContent="新增模型";$("add").onclick=()=>definitionDialog();
   const block=document.createElement("section");block.id="model-library";
-  $("generic-config").before(block);
-  const filter=document.createElement("label");filter.innerHTML='分配模型<select id="library-filter"></select>';
-  $("filter").before(filter);
-  $("library-filter").onchange=render;
-  $("filter").placeholder="搜索地块、厂商或模型";
+  $("hint").textContent="统一管理视觉模型的厂商、模型 ID 和接口地址。已有独立模型存入模型库后可供选择，原配置保持不变。";
+  $("generic-config").querySelector(".table-scroll").remove();
+  $("generic-config").append(block);
+  $("filter").placeholder="搜索名称、厂商、模型 ID 或接口";
+  $("filter").oninput=drawLibrary;
 }
 if (kind!=="releases") refresh().catch(error=>{$("message").textContent=error.message;});
 
@@ -592,27 +583,28 @@ if (kind==="releases") {
 
 function drawLibrary(){
   const root=$("model-library");
-  const filter=$("library-filter"),previous=filter.value;
-  filter.replaceChildren(new Option("所有模型",""),new Option("尚未关联模型库","manual"),...definitions.map(d=>new Option(d.name,d.id)));
-  if([...filter.options].some(o=>o.value===previous))filter.value=previous;
-  root.innerHTML='<h2>模型库</h2><div class="model-cards"></div><h2>地块分配</h2>';
-  const grid=root.querySelector("div");
-  if(!definitions.length)grid.textContent="尚未添加共享模型。已有地块保持原配置，可从下方选择地块继续维护。";
-  for(const d of definitions){
+  const query=$("filter").value.trim().toLowerCase();
+  const matches=definitions.filter(d=>[d.name,d.provider,d.model,d.base,d.provider.toLowerCase()==="zhipu"?"智谱":""].some(v=>v.toLowerCase().includes(query)));
+  $("message").textContent="共 "+definitions.length+" 个模型"+(query?" · 匹配 "+matches.length+" 个":"");
+  root.innerHTML='<div class="model-cards"></div>';
+  const grid=root.firstElementChild;
+  if(!matches.length) grid.textContent=query?"未找到匹配的模型":"暂无模型，请点击新增模型。";
+  for(const d of matches){
     const card=document.createElement("article");card.className="panel";
-    for(const [tag,value] of [["small",d.provider],["h3",d.name],["p",d.model],["small",d.base],["p","已关联 "+rows.filter(r=>r.model_id===d.id).length+" 个地块"]]){
+    const provider=d.provider.toLowerCase()==="zhipu"?"智谱 · zhipu":d.provider;
+    for(const [tag,value] of [["small",provider+" · "+(d.id?"共享模型":"已有独立模型")],["h3",d.name],
+        ["p","模型 ID　"+d.model],["small",d.base||"接口地址待核对"]]){
       const node=document.createElement(tag);node.textContent=value;card.append(node);
     }
-    const btn=document.createElement("button");btn.className="secondary";btn.textContent="维护模型";
+    const btn=document.createElement("button");btn.className="secondary";
+    btn.textContent=d.id?"维护模型":"存入模型库";
     btn.onclick=()=>definitionDialog(d);
-    const view=document.createElement("button");view.className="secondary";view.textContent="查看地块";
-    view.onclick=()=>{filter.value=d.id;filter.dispatchEvent(new Event("change",{bubbles:true}));$("generic-config").scrollIntoView({block:"nearest"});};
-    card.append(btn,view);grid.append(card);
+    card.append(btn);grid.append(card);
   }
 }
 function definitionDialog(d={}){
   const dialog=document.createElement("dialog");dialog.className="detail-dialog";
-  dialog.innerHTML='<header><h2>视觉模型配置</h2><button class="close-button">×</button></header><form class="detail-body library-fields"><p>使用兼容 OpenAI 的视觉接口。本地部署请提供巡检机器可访问的 HTTPS 地址。修改模型版本会同步到所有关联地块。</p><label>显示名称<input name="name" required placeholder="例如 A15 本地视觉模型"></label><label>厂商标识<input name="provider" required placeholder="zhipu、tongyi、doubao 或 custom"></label><label>模型 ID<input name="model" required placeholder="填写服务端实际模型名"></label><label>接口根地址<input type="url" name="base" required placeholder="https://vision.example.com/v1"></label><output></output><footer><button type="submit" class="primary">保存模型</button><button type="button" class="secondary">删除</button></footer></form>';
+  dialog.innerHTML='<header><h2>视觉模型配置</h2><button class="close-button">×</button></header><form class="detail-body library-fields"><p>使用兼容 OpenAI 的视觉接口。本地部署请提供巡检机器可访问的 HTTPS 地址。已引用的模型仅可改显示名称，更换版本请新增模型。</p><label>显示名称<input name="name" required placeholder="例如 A15 本地视觉模型"></label><label>厂商标识<input name="provider" required placeholder="zhipu、tongyi、doubao 或 custom"></label><label>模型 ID<input name="model" required placeholder="填写服务端实际模型名"></label><label>接口根地址<input type="url" name="base" required placeholder="https://vision.example.com/v1"></label><output></output><footer><button type="submit" class="primary">保存模型</button><button type="button" class="secondary">删除</button></footer></form>';
   document.body.append(dialog);
   dialog.onclose=()=>dialog.remove();dialog.querySelector("header button").onclick=()=>dialog.close();
   const f=dialog.querySelector("form"),del=f.querySelector(".secondary");

@@ -23,31 +23,20 @@ def test_queue_refresh_and_removal():
     assert q.pop(40) is None
 
 
-def test_cooldown_isolated_and_recovers():
+def test_limit_does_not_block_following_requests():
     now = 100
     shared = BoundedSemaphore(1)
-    a, b = [SiteLimit(shared, 6, RateError, lambda: now) for _ in range(2)]
+    a = SiteLimit(shared, 6, RateError, lambda: now)
     for _ in range(3):
         with pytest.raises(RateError), a:
             raise RateError()
-    assert a.snapshot(now) == dict(limits=3, capacity=3, maximum=6, cooldown=2)
-    assert not a.available(now, 0) and b.available(now, 5)
-    assert shared.acquire(blocking=False)
-    shared.release()
-    now += 2
-    assert a.available(now, 2) and not a.available(now, 3)
-    for _ in range(5):
-        with pytest.raises(RateError), a:
-            raise RateError()
-        now += a.snapshot(now)["cooldown"]
-    assert a.capacity == 1 and a.penalty == 30
+        assert a.available(now, 5)
+        assert not a.available(now, 6)
+        assert shared.acquire(blocking=False)
+        shared.release()
     with pytest.raises(TimeoutError), a:
         raise TimeoutError()
-    assert a.snapshot(now)["limits"] == 8
-    for _ in range(40):
-        with a:
-            pass
-    assert a.capacity == 6
+    assert a.snapshot(now)["limits"] == 3
     assert a.snapshot(now+3600)["limits"] == 0
 
 
@@ -87,7 +76,41 @@ def test_200_points_persistent_limit_then_recovery():
             with limit:
                 pass
         q.complete(key, schedule, now < 7200)
-    assert 0 < snapshots[1] < snapshots[2] < 200
+    assert snapshots[1] == snapshots[2] == 200
     assert snapshots[12] == 200
-    assert limit.capacity == 5
+    assert limit.maximum == 5
     assert min(v[0] for v in schedule.values()) >= 9000
+
+def test_expired_image_does_not_consume_model_slot():
+    from app.fleet_control import observation
+    from types import SimpleNamespace
+    gate = SiteLimit(BoundedSemaphore(1), 1, RateError, lambda: 99)
+    observation.report = SimpleNamespace(deadline=98)
+    try:
+        with pytest.raises(TimeoutError), gate:
+            pytest.fail("expired image sent")
+        assert observation.report.expired
+        assert gate.snapshot(100)["limits"] == 0
+    finally:
+        del observation.report
+
+
+def test_stages_release_upstream_threads():
+    from app.fleet_control import Stages
+    from types import SimpleNamespace
+    from threading import Event
+    release, pending = Event(), Event()
+    def write():
+        pending.set()
+        assert release.wait(3)
+    def inspect(point, rules, stats):
+        return (lambda: write) if point else None
+    with Stages(1,1) as stages:
+        worker = SimpleNamespace(inspect=inspect)
+        first = stages.submit(worker, True, {}, SimpleNamespace())
+        try:
+            assert pending.wait(2)
+            stages.submit(worker, False, {}, SimpleNamespace()).result(2)
+        finally:
+            release.set()
+        first.result(2)

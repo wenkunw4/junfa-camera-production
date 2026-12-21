@@ -79,6 +79,10 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     assert configpkg.get(conn, ctx, "A", "B")[1]["push_group"] == []
     monkeypatch.setattr(config.library,"_vault",lambda:ctx.vault)
     library = models + "/catalog"
+    inventory = client.get(library+"?include_existing=true")
+    assert inventory.status_code == 200 and "private-test-key" not in inventory.text
+    assert inventory.json()[0]["model"] == package["model"]["fields"]["模型版本"]
+    assert client.get(library).json() == []
     definition = dict(name="本地",provider="custom",model="vision-1",base="https://vision.example.com/v1")
     assert client.post(library,json=definition).status_code==403
     [entry] = client.post(library,json=definition,headers=headers).json()
@@ -91,10 +95,10 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     assert assign(**changes).status_code==200
     assert "new-private-key" not in client.get(library).text
     assert client.post(library,headers=headers,json=dict(entry,remove=True)).status_code==409
-    assert client.post(library,headers=headers,json=dict(entry,model="vision-2")).status_code==200
+    assert client.post(library,headers=headers,json=dict(entry,model="vision-2")).status_code==409
     updated=configpkg.get(conn,ctx,"A","B")[1]["model"]["fields"]
-    assert updated["模型版本"]=="vision-2" and updated["API KEY"]=="new-private-key"
-    assert client.post(library+"/probe",headers=headers,json=dict(base=entry["base"],model="vision-2",key=model["item_key"])).status_code==422
+    assert updated["模型版本"]=="vision-1" and updated["API KEY"]=="new-private-key"
+    assert client.post(library+"/probe",headers=headers,json=dict(base=entry["base"],model="vision-1",key=model["item_key"])).status_code==422
     monkeypatch.setenv("DASH_MODEL_TEST_BASES",entry["base"])
     class MockVision:
         status_code = 200
@@ -108,7 +112,7 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
         assert not kwargs["allow_redirects"]
         return MockVision()
     monkeypatch.setattr(config.library.requests,"post",fake_post)
-    check=client.post(library+"/probe",headers=headers,json=dict(base=entry["base"],model="vision-2",key=model["item_key"]))
+    check=client.post(library+"/probe",headers=headers,json=dict(base=entry["base"],model="vision-1",key=model["item_key"]))
     assert check.json()["found"] and "new-private-key" not in check.text
     from app import clock, runtime
     from app import digital_scope as local_scope

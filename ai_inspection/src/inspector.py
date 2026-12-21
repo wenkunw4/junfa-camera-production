@@ -7,6 +7,7 @@ v2.9 起一条巡检记录对应一个事件（《报警事件化改造方案》
 常驻调度（main.build_per_point_scheduler）和 --once（run_cycle）走同一条流水线。
 """
 from __future__ import annotations
+from collections.abc import Callable
 
 import queue
 import threading
@@ -358,7 +359,8 @@ class Inspector:
         points: list[dict],
         rules: dict[str, dict],
         report: "InspectionReport | None" = None,
-    ) -> int:
+        *, staged: bool = False,
+    ) -> int | Callable:
         """三段流水线跑一批点位：截图 worker → 大模型 worker → 写飞书 worker
 
         各 1 路、用队列滚动衔接：第一个点位截完图就进大模型、分析完就写飞书，
@@ -451,6 +453,8 @@ class Inspector:
                     _count(failed=1)
                     continue
                 _report_runtime(point_id, "online", "ai_pending")
+                if staged:
+                    report.frame_path = cap.file_path
                 q_ai_in.put((point, cap, rule_code, rule, point_name,
                              record_mode, point_auto, rule_auto))
 
@@ -502,6 +506,8 @@ class Inspector:
                     except Exception as e:  # noqa: BLE001 - 复核出错按原判断走，不能拖死流水线
                         log.exception("点位 %s 违规复核异常，按原判断: %s", point_id, e)
                 ai_ms = int((time.monotonic() - t_ai) * 1000)
+                if staged and ai_result.status in (AI_NORMAL, AI_VIOLATION):
+                    report.clear_at = time.time()
                 record_round(point_id, ai_result.status, ai_result.reason, cap.duration_ms, ai_ms)
                 _count(ai_total=1, ai_success=1)
                 q_write_in.put((
@@ -560,6 +566,27 @@ class Inspector:
                 record_mode, fields.get(FIELDS.F_POINTS_AUTO, ""), rule_auto,
             ))
         q_capture_in.put(None)
+        if staged and not workers:
+            # Fleet passes a single point. Hand off only when the preceding stage succeeded.
+            def write_stage():
+                _write_worker()
+
+            def analyze_stage():
+                try:
+                    _ai_worker()
+                except Exception:
+                    if report.frame_path:
+                        self._delete_screenshot(report.frame_path, points[0]["record_id"])
+                    raise
+                q_write_in.put(None)
+                if report.ai_success:
+                    return write_stage
+
+            _then_close(_capture_worker, q_ai_in)()
+            if report.screenshot_success:
+                report.model_ready = time.monotonic()
+                return analyze_stage
+            return 0
         if not workers:
             _then_close(_capture_worker,q_ai_in)()
             _then_close(_ai_worker,q_write_in)()
