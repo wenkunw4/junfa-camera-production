@@ -71,12 +71,14 @@
   <div class="twin-top">
     <div class="twin-brand"><i></i><div>AI 视频巡检 · 数字孪生展台<small>PROPERTY INTELLIGENCE OPERATIONS</small></div></div>
     <div class="twin-nav"><button id="twin-home">综合态势</button><button id="twin-events">事件中心</button><button data-view="cameras">设备管理</button><button id="execution-open">巡检执行</button><button id="twin-report">巡检报告</button></div>
+    <div id="twin-tools"><button id="twin-theme" type="button">浅色</button><button id="twin-left" aria-pressed="true">运行</button><button id="twin-right" aria-pressed="true">风险</button><button id="twin-filter-toggle">筛选</button></div>
     <button id="twin-refresh">刷新数据</button><div id="twin-clock"></div>
   </div>
   <div id="twin-filters"></div>
-  <section id="twin-stats" aria-label="巡检与工单统计"></section>
-  <details id="twin-reasons"><summary>设备状态明细 · 在线巡检 / 离线原因 / 待确认　｜　统计按项目及地块，品牌和场景用于设备明细</summary><div id="twin-tags"></div></details>
   <div class="twin-grid">
+  <section id="twin-stats" aria-label="巡检与工单统计"></section>
+  <details id="twin-reasons"><summary>查看设备状态明细</summary><p>统计按项目及地块，品牌和场景用于设备明细</p><div id="twin-tags"></div></details>
+  <div id="twin-low" class="twin-panel"></div>
   <div id="twin-kpi"></div>
   <div class="ov3d-stage-wrap" id="ov3d-stage-wrap">
    <canvas id="ov3d-canvas" aria-label="昆明 3D 地块设备态势地图"></canvas>
@@ -125,8 +127,8 @@
     <span class="ov3d-hint">左键 360° 旋转 · 右键平移 · 滚轮缩放 · 点击光柱下钻</span>
    </div>
 
-   <button type="button" id="ov3d-rail-toggle" class="ov3d-rail-toggle" aria-label="展开或收起地块列表" title="收起/展开地块面板">›</button>
-   <aside id="ov3d-rail" class="ov3d-rail" aria-label="地块列表与下钻明细">
+   <button type="button" id="ov3d-rail-toggle" class="ov3d-rail-toggle collapsed" aria-label="展开或收起地块列表" title="收起/展开地块面板">‹</button>
+   <aside id="ov3d-rail" class="ov3d-rail collapsed" aria-label="地块列表与下钻明细">
     <div id="ov3d-rail-list" class="ov3d-rail-view">
      <div class="ov3d-rail-head">
       <h3>地块实时态势</h3>
@@ -179,7 +181,7 @@
    <div id="twin-health" class="twin-panel"></div>
    <div id="twin-live" class="twin-panel"></div>
    <div id="twin-ranking" class="twin-panel"></div>
-   <div id="twin-stamp" class="twin-panel"></div>
+   <div id="twin-frequency" class="twin-panel"></div><div id="twin-stamp" class="twin-panel"></div>
   </div>
   </div>
   <dialog id="twin-modal"><button id="twin-dismiss">×</button><div id="twin-body"></div></dialog>

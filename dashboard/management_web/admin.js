@@ -202,22 +202,16 @@ if (typeof document !== 'undefined') (() => {
   function renderTwinStats(s) {
     const root=$('twin-stats');
     if(!root) return;
-    const day=s.daily_analysis;
+
     const count=n=>n==null?'—':formatCount.format(n);
     const pct=(a,b)=>b?(100*a/b).toFixed(2)+'%':'—';
-    const rate=day?.total?100*day.success/day.total:0;
+
     const orders=s.dispatched_orders||0, recorded=(s.completed_orders||0)+(s.ai_misjudged||0);
     const distribution=(title,ring,legend,total)=>`<article>
       <header>${title}<small>${count(total)} 台</small></header>
       <div class="ts-distribution"><div class="ts-ring" id="ts-${ring}"><b>${$(ring).querySelector('strong').textContent}</b></div>
       <div id="ts-${legend}"></div></div></article>`;
-    root.innerHTML=`<article title="北京时间今日零点起，正常及违规轮次 ÷ 已结束分析轮次。含无法判断及分析失败，不含截图失败。">
-      <header>今日分析成功率<small>${e(day?.day?.slice(5)||'')}</small></header>
-      <strong>${pct(day?.success,day?.total)}</strong>
-      <div class="ts-track"><i style="width:${rate}%"></i></div>
-      <small>${day?(day.total?'明确结论 '+count(day.success)+' / '+count(day.total)+' 轮':'今日暂无分析轮次'):'分析记录暂不可用'}</small>
-    </article>
-    <article><header>工单质量<small>累计派单 <b>${count(orders)}</b></small></header>
+    root.innerHTML=`<article><header>工单质量<small>累计派单 <b>${count(orders)}</b></small></header>
       <div id="ts-orders"></div>
       <div class="ts-notes"><span>AI 误判率 <b>${s.ai_misjudge_rate==null?'—':(100*s.ai_misjudge_rate).toFixed(2)+'%'}</b></span>
       <span>已记录处理结果 <b>${count(recorded)}</b> · ${pct(recorded,orders)}</span></div>
@@ -809,7 +803,13 @@ if (typeof document !== 'undefined') (() => {
     $('feishu-unavailable').hidden=!!o.point_feishu;
   }).catch(()=>$('feishu-unavailable').hidden=false);
   if (typeof Overview3D !== 'undefined') {
-    Overview3D.init({ onMetric: key=>{
+    Overview3D.init({ onScope: name=>{
+      const plot=$('plot');
+      if(plot.value===name || (name && !Array.from(plot.options).some(o=>o.value===name))) return false;
+      plot.value=name;
+      plot.dispatchEvent(new Event('change',{bubbles:true}));
+      return true;
+    }, onMetric: key=>{
       if(key==='terminals'){
         const link=$('terminal-legend').querySelector('[data-terminal-status="online"]');
         if(link)link.click();else $('terminal-legend').scrollIntoView({block:'center'});

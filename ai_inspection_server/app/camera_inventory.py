@@ -298,20 +298,24 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             day["alerts"] = [dict(plot=r["plot"], point=r["point_name"], name=r["rule_name"] or r["scene"],
                                   alarms=r["alarm_count"], at=stamp(r["last_alarm_at"])) for r in recent]
             start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            daily = db.query(conn, "SELECT rule_name, scene, status, "
+            daily = db.query(conn, "SELECT plot, rule_name, scene, status, "
                              "CASE WHEN EXISTS(SELECT 1 FROM ai_inspection_order o WHERE o.event_id=e.event_id "
                              "AND o.state='created' AND o.sent_at IS NOT NULL) THEN 1 ELSE 0 END AS sent, "
                              "COUNT(*) AS amount FROM ai_inspection_event e WHERE is_misjudge=0 "
                              "AND first_alarm_at>=%s AND first_alarm_at<%s" + scope +
-                             " GROUP BY rule_name, scene, status, sent", (start,start+dt.timedelta(days=1),*params))
+                             " GROUP BY plot, rule_name, scene, status, sent", (start,start+dt.timedelta(days=1),*params))
             for r in daily:
                 key = "closed" if r["status"] == "closed" else "processing" if r["sent"] else "awaiting"
                 amount = int(r["amount"])
+                site_day = groups[r["plot"]].setdefault("inspection_day", dict(detected=0, awaiting=0, processing=0, closed=0))
+                site_day[key] += amount
+                site_day["detected"] += amount
                 day[key] += amount
                 day["detected"] += amount
                 category = r["rule_name"] or r["scene"] or "其他"
                 day["types"][category] = day["types"].get(category, 0) + amount
         for group in groups.values():
+            group.setdefault("inspection_day", dict(detected=0, awaiting=0, processing=0, closed=0))
             event = open_events.get(group["plot"], {})
             group["pending_events"] = int(event.get("pending_events") or 0)
             group["peak_alarms"] = int(event.get("peak_alarms") or 0)
@@ -333,7 +337,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         selected = {k: counts.get(k, 0) for k in LABELS}
         detail_counts = Counter(r["runtime_detail"] for r in scope_rows)
         from . import daily_analysis
-        selected["daily_analysis"] = daily_analysis.summary(scope_rows, now)
+        selected["daily_analysis"] = daily_analysis.summary(scope_rows, now, groups)
         selected["inspection_day"] = day
         selected["runtime_details"] = {parent: {label: detail_counts[label] for label in labels}
                                        for parent, labels in RUNTIME_DETAILS.items()}

@@ -14,7 +14,7 @@ _cache = {}
 _epoch = None
 
 
-def summary(rows, now):
+def summary(rows, now, groups=None):
     global _epoch
     ids = set(row["id"] for row in rows)
     day = now.date()
@@ -42,8 +42,20 @@ def summary(rows, now):
                             (*batch, start, start+86400000))
                         found = {point:(ok, total) for point, ok, total in result}
                         _cache.update((point, found.get(point, (0, 0))) for point in batch)
-            return dict(day=day.isoformat(), success=sum(_cache[p][0] for p in ids),
-                        total=sum(_cache[p][1] for p in ids))
+            result = dict(day=day.isoformat(), success=0, total=0)
+            for row in rows:
+                point = row["id"]
+                if point not in ids:
+                    continue
+                ids.remove(point)
+                ok, total = _cache[point]
+                result["success"] += ok
+                result["total"] += total
+                if groups is not None:
+                    stats = groups[row["plot"]].setdefault("daily_analysis", dict(success=0, total=0))
+                    stats["success"] += ok
+                    stats["total"] += total
+            return result
     except (OSError, sqlite3.Error):
         logging.getLogger(__name__).warning("今日分析轮次暂不可用", exc_info=True)
         return None

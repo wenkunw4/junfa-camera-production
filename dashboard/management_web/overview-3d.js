@@ -210,6 +210,9 @@
         : '<p class="ov3d-empty">当前筛选下暂无地块</p>';
     }
 
+    const mapTheme = () => $('overview-3d-panel').classList.contains('twin-light') ? 'light' : 'jade';
+    function syncTheme() { stage?.setTheme(mapTheme()); }
+
     function syncStageData() {
       renderScopeSummary();
       if (!stage || !geoLoaded || !state.snapshot) return;
@@ -316,6 +319,7 @@
     }
 
     async function selectPlot(plotName, { fly = true } = {}) {
+      if (fly && callbacks.onScope?.(plotName || '')) return;
       const changed = plotName !== state.selectedPlot;
       state.selectedPlot = plotName || null;
       if (changed) {
@@ -331,6 +335,7 @@
 
       if (!state.selectedPlot) {
         window.EstateView?.close();
+        if (changed && !$('ov3d-rail').classList.contains('collapsed')) $('ov3d-rail-toggle').click();
         stage?.setPaused(!visible);
         detailBox.hidden = true;
         globalBox.hidden = false;
@@ -400,14 +405,15 @@
         geoLoaded = true;
         if (!stage) {
           stage = new window.CommandScreen3D.Kunming3DStage(canvas, {
-            theme: 'jade',
+            theme: mapTheme(),
             zoomBoost: 1.44,
-            offsetX: -0.095,
+            offsetX: 0,
             onHover: (plot, x, y) => renderTooltip(plot, x, y),
             onSelect: plot => selectPlot(plot, { fly: true }),
             onAutoOrbitChange: on => $('ov3d-orbit')?.classList.toggle('active', on),
           });
           stage.setPaused(!visible || !!state.selectedPlot);
+          if (!state.selectedPlot) stage.setAutoOrbit(true);
         }
         stage.setGeography(geo);
         if(state.snapshot)window.TwinDisplay.update(state.snapshot,state.coords,p=>selectPlot(p.plot),callbacks.onMetric);
@@ -581,7 +587,7 @@
       }
     }
 
-    return { init, setVisible, update, selectPlot };
+    return { init, setVisible, update, selectPlot, syncTheme };
   }
 
   return createController();
