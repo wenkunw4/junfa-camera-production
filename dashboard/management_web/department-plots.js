@@ -19,10 +19,12 @@ function edit(row) {
   el("editor").hidden = false;
   el("dept").focus();
 }
+el("mapping-project").onchange=()=>{el("mapping-plot").value="";render();};
+el("mapping-plot").onchange=render;
 function render() {
   const query = el("search").value.trim().toLowerCase();
   el("rows").replaceChildren();
-  for (const row of data.rows) {
+  for (const row of standardPlotScope(data.rows,el("mapping-project"),el("mapping-plot"),r=>data.plot_projects[r.plot])) {
     const name = data.departments[row.department_id] || "通讯录不可见 · " + row.department_id;
     if (!(row.plot + name).toLowerCase().includes(query)) continue;
     const tr = el("rows").insertRow();

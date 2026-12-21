@@ -189,6 +189,10 @@
     projSel.innerHTML = '<option value="">全部项目</option>' +
       projects.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
     if (projects.includes(prevProj)) projSel.value = prevProj;
+    const plotFilter = $('filter-plot');
+    const previous = plotFilter.value;
+    plotFilter.replaceChildren(new Option('全部标准地块',''), ...(snap.options?.plots || []).map(p=>new Option(p,p)));
+    plotFilter.value = snap.options?.plots?.includes(previous) ? previous : '';
   }
 
   function renderPlotList() {
@@ -516,6 +520,7 @@
     try {
       const q = new URLSearchParams({ size: '1', include_stats: 'true' });
       if (state.project) q.set('project', state.project);
+      if ($('filter-plot').value) q.set('plot', $('filter-plot').value);
       const snap = await api('/api/manage/cameras?' + q);
       state.snapshot = snap;
       renderSummary();
@@ -535,7 +540,8 @@
   }
 
   function bindUI() {
-    $('filter-project').onchange = () => {
+    $('filter-project').onchange = $('filter-plot').onchange = event => {
+      if (event.target.id === 'filter-project') $('filter-plot').value = '';
       state.project = $('filter-project').value;
       state.selectedPlot = null;
       selectPlot(null);

@@ -176,14 +176,12 @@
     const columns = Object.keys(config.columns);
     const all=section==="machines"?rows.concat(missing):rows;
     const project = $("hub-project");
+    let scope=all;
     if (columns.includes("project")) {
-      $("hub-project-label").hidden = false;
-      const active = project.value;
-      const names = [...new Set(all.map(row=>row.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
-      project.replaceChildren(new Option("所有项目",""), ...names.map(name=>new Option(name,name)));
-      project.value = names.includes(active) ? active : "";
+      $("hub-project-label").hidden = $("hub-plot-label").hidden = false;
+      scope=standardPlotScope(all,project,$("hub-plot"));
     }
-    let matches = all.filter(row=>(!project.value || row.project===project.value) &&
+    let matches = scope.filter(row=>
       columns.some(k=>String(display(k,row[k])).toLowerCase().includes(query)));
     if(section==="machines") matches=auditRows(matches);
     $("rows").replaceChildren();
@@ -302,7 +300,8 @@
   $("close").onclick = () => { if (!$("edit").querySelector("button").disabled) $("editor").close(); };
   $("editor").oncancel = event => { if ($("edit").querySelector("button").disabled) event.preventDefault(); };
   $("search").oninput = renderRecords;
-  $("hub-project").onchange = renderRecords;
+  $("hub-project").onchange = ()=>{$("hub-plot").value="";renderRecords();};
+  $("hub-plot").onchange = renderRecords;
   $("enroll-close").onclick = () => $("enroll-dialog").close();
   $("enroll-dialog").onclose = () => { $("enroll-code").value = ""; };
   if (config.columns) {

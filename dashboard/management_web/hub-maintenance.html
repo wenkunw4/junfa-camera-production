@@ -6,7 +6,7 @@
   <title>中台维护</title>
   <link rel="stylesheet" href="./admin.css">
   <link rel="stylesheet" href="./point-maintenance.css">
-  <script src="./hub-maintenance.js" defer></script>
+  <script src="./plot-filter.js" defer></script><script src="./hub-maintenance.js" defer></script>
 <link rel="stylesheet" href="./searchable-select.css"><script src="./searchable-select.js" defer></script></head>
 <body>
 <main class="point-main">
@@ -17,7 +17,7 @@
       <div id="audit-cards"></div>
       <p><span id="audit-note"></span> <button type="button" class="secondary" id="audit-refresh">刷新核查</button></p>
     </div>
-    <div class="filters"><label id="hub-project-label" hidden>项目 <select id="hub-project"></select></label><input id="search" type="search" placeholder="搜索当前栏目" aria-label="搜索当前栏目"></div>
+    <div class="filters"><label id="hub-project-label" hidden>项目 <select id="hub-project"></select></label><label id="hub-plot-label" hidden>标准地块<select id="hub-plot"></select></label><input id="search" type="search" placeholder="搜索当前栏目" aria-label="搜索当前栏目"></div>
     <div class="filters" id="installer-tools" hidden>
       <button type="button" class="secondary" id="add-machine">登记待安装终端</button>
     </div>

@@ -17,7 +17,7 @@ const hasProjects = !isLibrary && columns.includes("plot");
 if (hasProjects) {
   headings.unshift("项目");
   columns.unshift("project");
-  $("config-project-label").hidden = false;
+  $("config-project-label").hidden = $("config-plot-label").hidden = false;
 }
 const url = "/api/manage/config/"+kind;
 const configForm = $("editor").querySelector("form");
@@ -34,14 +34,8 @@ function render() {
   const body=$("config-rows");
   body.replaceChildren();
   const query=$("filter").value.trim().toLowerCase();
-  const projectSelect = $("config-project");
-  const project = projectSelect.value;
-  if (hasProjects) {
-    const names = [...new Set(rows.map(row=>row.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
-    projectSelect.replaceChildren(new Option("所有项目",""),...names.map(name=>new Option(name,name)));
-    projectSelect.value = names.includes(project) ? project : "";
-  }
-  const matches=rows.filter(row=>(!projectSelect.value || row.project===projectSelect.value) &&
+  const scope=hasProjects?standardPlotScope(rows,$("config-project"),$("config-plot")):rows;
+  const matches=scope.filter(row=>
     columns.some(k=>String(row[k]??"").toLowerCase().includes(query)));
   for(const row of matches) {
     const tr=body.insertRow();
@@ -278,7 +272,8 @@ $("close").onclick=()=>{if(!saving)$("editor").close();};
 $("editor").oncancel=e=>{if(saving)e.preventDefault();};
 $("editor").onclose=()=>{generation++;modelTabs.hidden=true;$("fields").replaceChildren();};
 $("filter").oninput=render;
-$("config-project").onchange=render;
+$("config-project").onchange=()=>{$("config-plot").value="";render();};
+$("config-plot").onchange=render;
 configForm.onsubmit=async e=>{
   e.preventDefault(); if(saving)return;
   const changes={};
@@ -349,7 +344,7 @@ if (kind==="releases") {
     cell.append(info);
   }
   function drawProgress() {
-    const scoped=clients.filter(row=>row.target_version===versions.value);
+    const scoped=visible.filter(row=>row.target_version===versions.value);
     for (const card of cards) {
       card.querySelector("strong").textContent=scoped.filter(row=>groupOf(row)===card.dataset.group).length;
       card.disabled=!ready || !versions.value;
@@ -373,7 +368,7 @@ if (kind==="releases") {
     }
   }
   function refreshProgress() {
-    const published=clients.filter(r=>r.target_version).sort((a,b)=>String(b.published_at).localeCompare(String(a.published_at)));
+    const published=visible.filter(r=>r.target_version).sort((a,b)=>String(b.published_at).localeCompare(String(a.published_at)));
     const options=[...new Set(published.map(r=>r.target_version))];
     const previous=versions.value;
     versions.replaceChildren(...options.map(v=>new Option(v,v)));
@@ -439,14 +434,12 @@ if (kind==="releases") {
 
   function renderClients() {
     const q = $("client-filter").value.trim().toLowerCase();
-    const project = $("client-project");
-    const active = project.value;
-    const names = [...new Set(clients.map(row=>row.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
-    project.replaceChildren(new Option("所有项目",""),...names.map(name=>new Option(name,name)));
-    project.value = names.includes(active) ? active : "";
-    visible = clients.filter(row=>(!project.value || row.project===project.value) &&
+    visible = standardPlotScope(clients,$("client-project"),$("client-plot")).filter(row=>
       [row.project,row.machine_id,row.plot,row.sub_plot,row.cur_version,row.target_version,row.status]
       .some(value=>String(value || "").toLowerCase().includes(q)));
+    const shown = new Set(visible.map(r=>r.client_id));
+    for(const id of selected) if(!shown.has(id)) selected.delete(id);
+    refreshProgress();
     table.replaceChildren();
     for (const row of visible) {
       const tr = table.insertRow();
@@ -519,7 +512,6 @@ if (kind==="releases") {
       clients=data.clients;
       ready=data.ready;
       if (!background) selected.clear();
-      refreshProgress();
       renderClients();
       status.textContent=text || (ready ? "共 "+clients.length+" 台已登记客户端" : "客户端定向发布等待数据库迁移。");
     } catch (error) {
@@ -549,7 +541,8 @@ if (kind==="releases") {
     }
   }
   $("client-refresh").onclick=()=>refreshClients();
-  $("client-project").onchange=()=>{ selected.clear(); renderClients(); };
+  $("client-project").onchange=()=>{ $("client-plot").value=""; selected.clear(); renderClients(); };
+  $("client-plot").onchange=()=>{ selected.clear(); renderClients(); };
   $("client-filter").value=new URLSearchParams(location.search).get("machine") || "";
   $("client-filter").oninput=()=>{ selected.clear(); renderClients(); };
   selectAll.onchange=()=>{

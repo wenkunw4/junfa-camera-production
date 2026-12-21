@@ -30,7 +30,7 @@ export function openMonitor(api, escape) {
   document.body.append(dlg);
   const el=id=>dlg.querySelector('#ex-'+id);
   const body=el('body');
-  let controller, owner=null, overview, cause="";
+  let controller, owner=null, overview, cause="", selectedPlot="";
   dlg.onclose=()=>{controller?.abort(); dlg.remove()};
   el('close').onclick=()=>dlg.close();
   el('refresh').onclick=()=>load(owner);
@@ -53,7 +53,10 @@ export function openMonitor(api, escape) {
     }
   }
   function render(data) {
-    const detail=owner!==null, site=data.sites[0], s=totals(data.sites);
+    const detail=owner!==null, site=data.sites[0];
+    if(!detail && !data.sites.some(r=>r.plot===selectedPlot)) selectedPlot="";
+    const scope=detail||!selectedPlot?data.sites:data.sites.filter(r=>r.plot===selectedPlot);
+    const s=totals(scope);
     el('back').hidden=!detail;
     if(detail&&!site){body.textContent="该地块已退出调度或不在可见范围";return}
     const throttle=r=>r.maximum ?
@@ -62,7 +65,7 @@ export function openMonitor(api, escape) {
     const delays=detail&&site.timing?Object.entries({dispatch:'调度等待',capture:'取图排队',frame:'取图全程',model:'送模等待',response:'模型请求',write:'结果排队',total:'计划至结束'})
       .map(([key,name])=>`<div>${name}<b>${duration(site.timing[key])}</b></div>`).join(''):'';
     const label=r=>[r.plot,r.sub!==r.plot?r.sub:''].filter(Boolean).join(' / ');
-    const rows=detail?(site?.points||[]):data.sites;
+    const rows=detail?(site?.points||[]):scope;
     const causes=failureCounts(rows);
     if(!causes.some(([key])=>key===cause))cause="";
     const failureLabel=r=>{
@@ -96,6 +99,16 @@ export function openMonitor(api, escape) {
       <th>${detail?'近期取图状态':'主要取图故障'}</th><th>按期达标率</th><th>应巡 / 执行 / 达标</th><th>无返回点位</th><th>返回轮次</th><th>取图失败</th><th>分析失败</th><th>任务异常</th><th>预过滤</th><th>跳轮</th><th>${detail?'延迟 / 秒':'延迟点位'}</th><th>在途</th></tr></thead><tbody></tbody></table></div>
       <footer>无返回仅统计已尝试但没有模型返回的点位。预过滤含非工作时段、规则缺失。跳轮为调度追赶时略过的周期。延迟点位按超过 30 秒统计。未接入调度的终端不计入。限流按当前模型配置收到的服务商限流响应计数，含复核请求。点击地块查看各环节耗时。过期指送模前已到下一巡检周期。</footer>`;
     const input=body.querySelector('input'), filter=body.querySelector('select');
+    const plotSelect=document.createElement("select");
+    if(!detail){
+      plotSelect.setAttribute("aria-label","标准地块");
+      plotSelect.add(new Option("全部标准地块",""));
+      for(const name of [...new Set(data.sites.map(r=>r.plot).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh")))
+        plotSelect.add(new Option(name,name));
+      input.before(plotSelect);
+      plotSelect.value=selectedPlot;
+      plotSelect.onchange=()=>{selectedPlot=plotSelect.value;render(data);};
+    }
     function draw(){
       const guide=el('guide');
       if(guide){
