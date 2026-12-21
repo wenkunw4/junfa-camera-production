@@ -52,8 +52,11 @@ if (typeof document !== 'undefined') (() => {
     $(id).value=old;
   }
   async function load() {
+    placeFilters();
     const current=++sequence;
-    message(''); $('loading').hidden=false; $('content').hidden=true; $('refresh').disabled=true; $('export').disabled=true;
+    if(view==='overview' && data?.summary?.daily_analysis?.day &&
+       data.summary.daily_analysis.day!==new Date(Date.now()+28800000).toISOString().slice(0,10)) statsPromise=null;
+    message(''); $('loading').hidden=false; $('content').hidden=view!=='overview' || !data; $('refresh').disabled=true; $('export').disabled=true;
     try {
       const scope=new URLSearchParams();
       if($('project').value) scope.set('project',$('project').value);
@@ -190,6 +193,63 @@ if (typeof document !== 'undefined') (() => {
       </div>
     </section>`;
   }
+  function placeFilters() {
+    const form=$('inventory-filters');
+    const slot=$(view==='overview'?'twin-filters':'filter-home');
+    if(form && slot && form.parentElement!==slot) slot.replaceChildren(form);
+  }
+
+  function renderTwinStats(s) {
+    const root=$('twin-stats');
+    if(!root) return;
+    const day=s.daily_analysis;
+    const count=n=>n==null?'—':formatCount.format(n);
+    const pct=(a,b)=>b?(100*a/b).toFixed(2)+'%':'—';
+    const rate=day?.total?100*day.success/day.total:0;
+    const orders=s.dispatched_orders||0, recorded=(s.completed_orders||0)+(s.ai_misjudged||0);
+    const distribution=(title,ring,legend,total)=>`<article>
+      <header>${title}<small>${count(total)} 台</small></header>
+      <div class="ts-distribution"><div class="ts-ring" id="ts-${ring}"><b>${$(ring).querySelector('strong').textContent}</b></div>
+      <div id="ts-${legend}"></div></div></article>`;
+    root.innerHTML=`<article title="北京时间今日零点起，正常及违规轮次 ÷ 已结束分析轮次。含无法判断及分析失败，不含截图失败。">
+      <header>今日分析成功率<small>${e(day?.day?.slice(5)||'')}</small></header>
+      <strong>${pct(day?.success,day?.total)}</strong>
+      <div class="ts-track"><i style="width:${rate}%"></i></div>
+      <small>${day?(day.total?'明确结论 '+count(day.success)+' / '+count(day.total)+' 轮':'今日暂无分析轮次'):'分析记录暂不可用'}</small>
+    </article>
+    <article><header>工单质量<small>累计派单 <b>${count(orders)}</b></small></header>
+      <div id="ts-orders"></div>
+      <div class="ts-notes"><span>AI 误判率 <b>${s.ai_misjudge_rate==null?'—':(100*s.ai_misjudge_rate).toFixed(2)+'%'}</b></span>
+      <span>已记录处理结果 <b>${count(recorded)}</b> · ${pct(recorded,orders)}</span></div>
+    </article>
+    ${distribution('设备状态分布','health-donut','status-legend',s.total)}
+    ${distribution('终端状态分布','terminal-donut','terminal-legend',s.machines_online+(s.machines_offline??s.machines-s.machines_online))}`;
+    // Reuse the original chart labels and drilldowns without duplicating element IDs.
+    function mirror(source,target){
+      const copy=source.cloneNode(true);
+      copy.removeAttribute('id');
+      const actions=source.querySelectorAll('button');
+      copy.querySelectorAll('button').forEach((button,i)=>{
+        button.onclick=async event=>{
+          event.stopPropagation();
+          if(document.fullscreenElement && source.id==='runtime-tags') await document.exitFullscreen();
+          actions[i].click();
+        };
+      });
+      target.append(copy);
+    }
+    for(const ring of ['health-donut','terminal-donut']) $('ts-'+ring).style.background=$(ring).style.background;
+    for(const legend of ['status-legend','terminal-legend']) mirror($(legend),$('ts-'+legend));
+    const unlaunched=document.createElement('button');
+    unlaunched.className='ts-unlaunched';
+    unlaunched.disabled=$('unlaunched-link').disabled;
+    unlaunched.textContent='未上线地块  '+$('unlaunched-count').textContent+'  ›';
+    unlaunched.onclick=()=>$('unlaunched-link').click();
+    $('ts-terminal-legend').append(unlaunched);
+    for(const el of $('metrics').querySelectorAll('.order-stack,.order-stages,.order-categories')) mirror(el,$('ts-orders'));
+    $('twin-tags').replaceChildren();
+    mirror($('runtime-tags'),$('twin-tags'));
+  }
   function render() {
     $('demo-banner').hidden=!data.demo && data.source!=='production_mysql_readonly';
     $('demo-banner').textContent=data.demo?'本地设计预览 · 以下均为合成演示数据，不连接生产系统。':'数据来源 · MySQL';
@@ -216,7 +276,7 @@ if (typeof document !== 'undefined') (() => {
     renderRuntimeFilters($('runtime-tags'), $('status-filter'), s.runtime_details, $('status-filter').value, value => {
       for (const id of ['brand','scene','search']) $(id).value = '';
       if (view === 'overview') {
-        navigateFromCommandScreen({ plot: $('plot').value, status: value });
+        switchView('cameras',value);
         return;
       }
       $('status-filter').value = value;
@@ -230,6 +290,7 @@ if (typeof document !== 'undefined') (() => {
     ]);
     $('unlaunched-count').textContent = s.unlaunched_plots == null ? '—' : formatCount.format(s.unlaunched_plots) + ' 个';
     $('unlaunched-link').disabled = overviewOnly || !data.unlaunched_plots?.length;
+    if(view==='overview') renderTwinStats(s);
     $('brands').innerHTML=data.brands.slice(0,5).map(b=>`<button class="bar-row text-button" data-brand="${e(b.name)}"><div class="bar-title"><span>${e(b.name)}</span><b>${b.count}</b></div><div class="bar-track"><div class="bar-fill" style="width:${s.total?b.count/s.total*100:0}%"></div></div></button>`).join('') || '<p class="muted">暂无设备</p>';
     $('focus-items').innerHTML=`<button class="focus-item" data-status="offline_total">离线摄像头 <b>${s.offline_total} →</b></button><button class="focus-item" data-view="sites">离线客户端 <b>${offlineTerminals} →</b></button><button class="focus-item" data-quality="1">资料待补全 <b>${s.incomplete} →</b></button>`;
     $('site-cards').innerHTML=data.sites.filter(s=>s.plot).map((s)=>`<button class="site-card" data-site="${data.sites.indexOf(s)}"><h3>${e(s.plot)}</h3><p>标准地块 · ${s.sub_plots?.length || 0} 个已登记子地块</p><div class="site-numbers"><span>设备 <b>${s.total}</b></span><span>在线 <b>${s.healthy}</b></span><span>离线 <b>${s.offline_total}</b></span></div><small>客户端在线 ${s.machines.filter(m=>m.online).length} / ${s.machines.length} · 待确认 ${s.unknown} · 缺资料 ${s.missing}</small></button>`).join('') || '<p class="muted">暂无符合条件的地块</p>';
@@ -322,18 +383,20 @@ if (typeof document !== 'undefined') (() => {
     $('overview-panels').hidden = true;
     $('overview-3d-panel').hidden = true;
     $('sites-panel').hidden = true;
+    placeFilters();
     $('report-workspace').classList.toggle('overview-mode', false);
     if (typeof Overview3D !== 'undefined') Overview3D.setVisible(false);
     $('page-subtitle').textContent = '集中查询飞书同步的设备资料与客户端上报状态。';
     await load();
     if (cameraId && data?.rows?.some(r => r.id === cameraId)) showDetail(cameraId);
   }
-  function switchView(next) {
+  function switchView(next, runtimeStatus='') {
     if (overviewOnly && !['overview','cameras','sites','quality'].includes(next)) return;
     closeModule();
-    view=next; page=1; $('status-filter').value=''; $('page-title').textContent=titles[view]; $('breadcrumb').textContent=titles[view];
+    view=next; page=1; $('status-filter').value=runtimeStatus; $('page-title').textContent=titles[view]; $('breadcrumb').textContent=titles[view];
     document.querySelectorAll('[data-view]').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
     $('misjudge-panel').hidden=view!=='misjudge'; $('inventory-panel').hidden=view==='misjudge' || view==='overview'; $('overview-panels').hidden=view!=='overview'; $('overview-3d-panel').hidden=view!=='overview'; $('sites-panel').hidden=view!=='sites';
+    placeFilters();
     $('report-workspace').classList.toggle('overview-mode', view==='overview');
     if (typeof Overview3D !== 'undefined') Overview3D.setVisible(view==='overview');
     $('page-subtitle').textContent=view==='misjudge'?'按标准地块和子地块查看高发点位、误判率及天问反馈。':view==='quality'?'标准地块、子地块、品牌、IP、账号、密码及摄像头链接均需齐全；请在「基础数据 → 摄像头点位维护」补全。':'集中查询飞书同步的设备资料与客户端上报状态。';

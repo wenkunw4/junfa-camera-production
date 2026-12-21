@@ -1,0 +1,49 @@
+"""Read only completed rounds, sharing minute buckets between dashboard filters."""
+import datetime as dt
+import logging
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from threading import Lock
+
+from . import clock
+
+_lock = Lock()
+_cache = {}
+_epoch = None
+
+
+def summary(rows, now):
+    global _epoch
+    ids = set(row["id"] for row in rows)
+    day = now.date()
+    start = clock.to_ms(dt.datetime.combine(day, dt.time()))
+    path = Path(os.getenv("JUNFA_A15_HISTORY", "/var/lib/junfa-a15/rounds.db"))
+    try:
+        if not path.is_file():
+            return None
+        epoch = (path, now.replace(second=0, microsecond=0))
+        with _lock:
+            if _epoch != epoch:
+                _cache.clear()
+                _epoch = epoch
+            missing = sorted(ids - _cache.keys())
+            if missing:
+                with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=.25)) as conn:
+                    # Use rounds_by_point(point, at); avoid scanning historical days.
+                    for i in range(0, len(missing), 400):
+                        batch = missing[i:i+400]
+                        marks = ",".join("?" for _ in batch)
+                        result = conn.execute(
+                            "SELECT point, SUM(outcome IN ('正常','违规')), COUNT(*) FROM rounds "
+                            f"WHERE point IN ({marks}) AND at>=? AND at<? "
+                            "AND outcome IN ('正常','违规','无法判断','分析失败') GROUP BY point",
+                            (*batch, start, start+86400000))
+                        found = {point:(ok, total) for point, ok, total in result}
+                        _cache.update((point, found.get(point, (0, 0))) for point in batch)
+            return dict(day=day.isoformat(), success=sum(_cache[p][0] for p in ids),
+                        total=sum(_cache[p][1] for p in ids))
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning("今日分析轮次暂不可用", exc_info=True)
+        return None

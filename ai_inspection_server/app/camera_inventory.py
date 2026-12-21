@@ -332,6 +332,8 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         offline_count = sum(bool(m["heartbeat"]) and not m["online"] for m in terminals)
         selected = {k: counts.get(k, 0) for k in LABELS}
         detail_counts = Counter(r["runtime_detail"] for r in scope_rows)
+        from . import daily_analysis
+        selected["daily_analysis"] = daily_analysis.summary(scope_rows, now)
         selected["inspection_day"] = day
         selected["runtime_details"] = {parent: {label: detail_counts[label] for label in labels}
                                        for parent, labels in RUNTIME_DETAILS.items()}

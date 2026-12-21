@@ -66,7 +66,7 @@
     if (active === select) return close(true);
     close();
     active = select;
-    (select.closest("dialog") || document.body).append(popup);
+    (select.closest("dialog") || document.fullscreenElement || document.body).append(popup);
     const rect = button.getBoundingClientRect();
     const width = Math.min(Math.max(rect.width,220),window.innerWidth-16);
     popup.style.width = width+"px";

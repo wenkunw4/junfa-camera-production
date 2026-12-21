@@ -114,3 +114,47 @@
 #execution-dialog .ex-causes button[aria-pressed=true]{background:#14504e;border-color:#39ccaf;color:#adffef}
 #execution-dialog .ex-scroll tr>:first-child{position:sticky;left:0;z-index:1}
 #execution-dialog .ex-scroll thead tr>:first-child{z-index:2}
+
+/* Dashboard filters and operational summary */
+#twin-filters .filters{margin:0;padding:12px var(--pad);background:#091927;border:0;border-bottom:1px solid var(--line);border-radius:0;flex-wrap:wrap}
+#twin-filters label{flex:1 1 130px;min-width:0}
+#twin-filters :is(.select-search-trigger,select:not(.select-search-native)){background:#102639;border:1px solid #25465c;color:#d8eaf5;min-height:34px}
+#twin-filters .select-search-trigger:after{border-color:#7dd9da}
+#twin-filters #reset,#twin-stats .ts-unlaunched{color:var(--cyan);background:none;border:none;cursor:pointer}
+#twin-stats{display:grid;grid-template-columns: .78fr 1.65fr 1.25fr 1.18fr;gap:1cqw;margin:1.2vh var(--pad) 0;font-variant-numeric:tabular-nums}
+#twin-stats article{min-width:0;display:flex;flex-direction:column;justify-content:space-between;gap:7px;background:linear-gradient(125deg,#0e2537,#0a1927);border:1px solid #1f4155;border-radius:12px;padding:14px 1cqw}
+#twin-stats article:first-child{background:linear-gradient(130deg,#0b343d,#0a1927);border-color:#19535d}
+#twin-stats header,.ts-notes{display:flex;gap:6px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+#twin-stats header{font-weight:650;font-size:clamp(14px,1cqw,18px)}
+#twin-stats :is(small,.ts-notes,.order-categories,.order-stage-label,.distribution-percent){font-size:12px;color:#9cb8cb;font-weight:400}
+#twin-stats b,#twin-stats .order-categories dd,#twin-stats .distribution-row strong{color:#edf9ff}
+#twin-stats article>strong{font-size:clamp(26px,2cqw,40px);color:#46e7d3;line-height:1.15}
+.ts-track,#twin-stats .order-stack{height:6px;border-radius:5px;background:#1b384d;margin:0;overflow:hidden}
+.ts-track i{display:block;height:100%;background:linear-gradient(90deg,#1997bd,#4ee7bf)}
+#twin-stats .order-stages{display:grid;grid-template-columns:repeat(3,1fr);margin:6px 0;gap:4px}
+#twin-stats .order-stage{background:none;border:none;display:flex;flex-direction:row;align-items:center;padding:3px 0;gap:5px;color:inherit;flex-wrap:wrap}
+#twin-stats .order-stage strong{margin:0;font-size:15px}
+#twin-stats .order-categories{display:flex;gap:12px;border:0;padding:0;margin:0;flex-wrap:wrap}
+#twin-stats .order-tone-done{background:#30d7b2}
+#twin-stats .order-tone-pending{background:#56acff}
+#twin-stats .order-tone-misjudged{background:#ff798d}
+.ts-notes{border-top:1px solid var(--line);padding-top:6px}
+#twin-stats .ts-notes span:first-child b{color:#ff91a0}
+.ts-distribution{display:flex;align-items:center;gap:1cqw;flex:1}
+.ts-ring{width:clamp(76px,6cqw,110px);flex:none;aspect-ratio:1;display:grid;place-items:center;border-radius:50%}
+.ts-ring b{display:grid;place-items:center;border-radius:50%;background:#0b202f;width:83%;height:83%;font-size:clamp(13px,1cqw,19px)}
+.ts-distribution>div:last-child{flex:1;min-width:0}
+#twin-stats .status-legend{gap:7px;max-width:none}
+#twin-stats .distribution-row{color:#bbd2df;gap:5px;font-size:12px;background:none;padding:2px 0}
+#twin-stats .distribution-row span:first-child{filter:brightness(1.5)}
+#twin-stats button:enabled:hover,#twin-tags button:hover{background:#163c50;color:#5ce8df}
+#twin-stats .ts-unlaunched{font-size:12px;margin-top:6px;padding:0}
+#twin-stats .ts-unlaunched:disabled{color:var(--muted);cursor:default}
+#twin-reasons{margin:9px var(--pad) 0;color:#90b7cc;font-size:12px}
+#twin-reasons summary{cursor:pointer;width:fit-content;color:#6ddbd5}
+#twin-tags .runtime-tags{color:#d0e4f0}
+#twin-tags button{background:#112c40;color:#bfdcea;border-color:#28536a}
+#shell #overview-3d-panel:fullscreen{overflow:auto}
+#overview-3d-panel .twin-grid{height:calc(100dvh - 320px);padding-top:12px}
+@container(max-width:1370px){#twin-stats{grid-template-columns:1fr 1.4fr}#twin-stats article{padding:12px}}
+@container(max-width:780px){#twin-stats{grid-template-columns:minmax(0,1fr)}}
