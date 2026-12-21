@@ -155,3 +155,102 @@ test('overview role can open 3D command-screen module and postMessage navigates 
   assert.match(lastCamReq, /plot=%E4%BF%8A%E5%8F%91%E5%9F%8E/);
   assert.match(lastCamReq, /status=offline/);
 });
+
+function openTwinDisplay(search = '') {
+  const elements = new Map();
+  function element(id) {
+    if (!elements.has(id)) {
+      const classes = new Set();
+      elements.set(id, {
+        id,
+        hidden: false,
+        innerHTML: '',
+        textContent: '',
+        title: '',
+        value: '',
+        dataset: {},
+        children: [],
+        style: {},
+        classList: {
+          toggle(cls, force) { const next = force === undefined ? !classes.has(cls) : !!force; if (next) classes.add(cls); else classes.delete(cls); return next; },
+          add(cls) { classes.add(cls); },
+          remove(cls) { classes.delete(cls); },
+          contains(cls) { return classes.has(cls); },
+        },
+        addEventListener() {},
+        querySelector() { return { onclick: null }; },
+        querySelectorAll() { return []; },
+        setAttribute() {},
+        showModal() {},
+        close() {},
+      });
+    }
+    return elements.get(id);
+  }
+  const win = {};
+  const ctx = {
+    window: win,
+    globalThis: win,
+    location: { search },
+    URLSearchParams,
+    Intl,
+    Date,
+    setInterval() { return 1; },
+    setTimeout() { return 1; },
+    document: {
+      getElementById: element,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      fullscreenElement: null,
+    },
+  };
+  runInNewContext(readFileSync(require.resolve('../management_web/twin-display.js'), 'utf8'), ctx);
+  runInNewContext(readFileSync(require.resolve('../management_web/overview-3d.js'), 'utf8'), ctx);
+  return { element, win };
+}
+
+test('twin display hides online rate and health metrics by default and restores them with ?show_health=1', () => {
+  const snapshot = {
+    summary: {
+      total: 100, healthy: 47, offline: 40, offline_total: 40, incomplete: 10, unknown: 3,
+      machines: 10, machines_online: 9,
+      inspection_day: {
+        detected: 20, awaiting: 1, processing: 10, closed: 9,
+        types: { '公区环境卫生': 18 },
+        alerts: Array.from({ length: 6 }, (_, i) => ({
+          plot: `小区${i + 1}`, point: `点位${i + 1}`, name: '公区环境卫生', at: '2026-12-21 16:00:00', alarms: 3,
+        })),
+      },
+    },
+    sites: Array.from({ length: 6 }, (_, i) => ({
+      plot: `小区${i + 1}`, total: (i + 1) * 50, healthy: i * 10, offline: 40, offline_total: 40,
+      incomplete: 0, unknown: 0, unlaunched: 0, pending_events: 10 - i, peak_alarms: 3,
+      sub_plots: ['A区'], machines: [{ id: `m${i}`, online: true }],
+    })),
+  };
+
+  const hiddenMode = openTwinDisplay('');
+  hiddenMode.win.Overview3D.init({});
+  hiddenMode.win.Overview3D.update(snapshot, {});
+  assert.equal(hiddenMode.win.TwinDisplay.hideHealthMetrics, true);
+  assert.equal(hiddenMode.element('overview-3d-panel').classList.contains('twin-hide-health'), true);
+  assert.equal(hiddenMode.element('twin-health').hidden, true);
+  assert.doesNotMatch(hiddenMode.element('twin-kpi').innerHTML, /在线率/);
+  assert.doesNotMatch(hiddenMode.element('ov3d-kpis').innerHTML, /在线率|离线告警/);
+  assert.doesNotMatch(hiddenMode.element('ov3d-plot-list').innerHTML, /\(\d+\.\d+%\)|离线/);
+  assert.match(hiddenMode.element('ov3d-plot-list').innerHTML, /300.*路/);
+  assert.equal((hiddenMode.element('twin-live').innerHTML.match(/class="twin-incident"/g) || []).length, 5);
+  assert.equal((hiddenMode.element('twin-ranking').innerHTML.match(/data-site-name=/g) || []).length, 6);
+
+  const visibleMode = openTwinDisplay('?show_health=1');
+  visibleMode.win.Overview3D.init({});
+  visibleMode.win.Overview3D.update(snapshot, {});
+  assert.equal(visibleMode.win.TwinDisplay.hideHealthMetrics, false);
+  assert.equal(visibleMode.element('overview-3d-panel').classList.contains('twin-hide-health'), false);
+  assert.equal(visibleMode.element('twin-health').hidden, false);
+  assert.match(visibleMode.element('twin-kpi').innerHTML, /在线率/);
+  assert.match(visibleMode.element('ov3d-kpis').innerHTML, /在线率/);
+  assert.match(visibleMode.element('ov3d-kpis').innerHTML, /离线告警/);
+  assert.equal((visibleMode.element('twin-live').innerHTML.match(/class="twin-incident"/g) || []).length, 3);
+  assert.equal((visibleMode.element('twin-ranking').innerHTML.match(/data-site-name=/g) || []).length, 4);
+});

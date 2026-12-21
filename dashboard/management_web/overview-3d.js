@@ -30,6 +30,7 @@
 
   function createController() {
     const $ = id => (typeof document !== 'undefined' ? document.getElementById(id) : null);
+    const isHideHealth = () => !!(typeof window !== 'undefined' && window.TwinDisplay?.hideHealthMetrics);
 
     let stage = null;
     let callbacks = {};
@@ -45,7 +46,7 @@
       snapshot: null,
       statusFilter: 'all',
       search: '',
-      sort: 'offline',
+      sort: isHideHealth() ? 'total' : 'offline',
       selectedPlot: null,
       detailStatusFilter: '',
       detailCameras: [],
@@ -107,12 +108,17 @@
         const offline = s.offline_total || 0;
         const onTerm = s.machines_online || 0;
         const totTerm = onTerm + (s.machines_offline ?? Math.max(0, (s.machines || 0) - onTerm));
-        kpis.innerHTML = `
-          <button type="button" class="ov3d-kpi" data-map-metric="total"><span>设备总数</span><b>${fmtCount(total)}</b></button>
-          <button type="button" class="ov3d-kpi" data-map-metric="healthy"><span>在线率</span><b class="ov3d-t-healthy">${fmtPct(healthy, total,2)}</b></button>
-          <button type="button" class="ov3d-kpi" data-map-metric="offline_total"><span>离线告警</span><b class="ov3d-t-offline">${fmtCount(offline)}</b></button>
-          <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
-        `;
+        kpis.innerHTML = isHideHealth()
+          ? `
+            <button type="button" class="ov3d-kpi" data-map-metric="total"><span>设备总数</span><b>${fmtCount(total)}</b></button>
+            <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
+          `
+          : `
+            <button type="button" class="ov3d-kpi" data-map-metric="total"><span>设备总数</span><b>${fmtCount(total)}</b></button>
+            <button type="button" class="ov3d-kpi" data-map-metric="healthy"><span>在线率</span><b class="ov3d-t-healthy">${fmtPct(healthy, total,2)}</b></button>
+            <button type="button" class="ov3d-kpi" data-map-metric="offline_total"><span>离线告警</span><b class="ov3d-t-offline">${fmtCount(offline)}</b></button>
+            <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
+          `;
       }
     }
 
@@ -121,6 +127,7 @@
       const countEl = $('ov3d-plot-count');
       if (!listEl) return;
 
+      const hideHealth = isHideHealth();
       const sites = filteredSites();
       const q = state.search.trim().toLowerCase();
       const list = sites.filter(s => {
@@ -132,7 +139,8 @@
       });
 
       list.sort((a, b) => {
-        if (state.sort === 'total') return (b.total - a.total) || (b.offline_total - a.offline_total);
+        if (state.sort === 'total') return (b.total - a.total) || ((b.pending_events || 0) - (a.pending_events || 0));
+        if (state.sort === 'events') return ((b.pending_events || 0) - (a.pending_events || 0)) || (b.total - a.total);
         if (state.sort === 'incomplete') return (b.incomplete - a.incomplete) || (b.total - a.total);
         if (state.sort === 'rate_asc') {
           const ra = a.total ? a.healthy / a.total : 1;
@@ -143,6 +151,7 @@
       });
 
       if (countEl) countEl.textContent = `${list.length} 个`;
+      const maxTotal = Math.max(1, ...list.map(x => x.total || 0));
       listEl.innerHTML = list.length
         ? list.map(s => {
           const meta = state.coords[s.plot] || {};
@@ -151,6 +160,26 @@
           const totM = (s.machines || []).length;
           const total = Math.max(1, s.total);
           const active = s.plot === state.selectedPlot ? ' active' : '';
+          if (hideHealth) {
+            const subTag = s.pending_events
+              ? `<b class="ov3d-t-incomplete">待处置 ${s.pending_events}</b>`
+              : ((s.sub_plots || []).length ? `${s.sub_plots.length} 个子地块` : '');
+            return `
+              <button type="button" class="ov3d-plot-row${active}" data-ov3d-plot="${esc(s.plot)}">
+                <div class="ov3d-plot-top">
+                  <span class="ov3d-plot-name">${esc(s.plot)}</span>
+                  <span class="ov3d-plot-nums"><b class="ov3d-t-healthy">${fmtCount(s.total)}</b> 路</span>
+                </div>
+                <div class="ov3d-plot-sub">
+                  <span>${esc(meta.district || '昆明主城')}</span>
+                  <span>${subTag}</span>
+                </div>
+                <div class="ov3d-mini-bar" aria-hidden="true">
+                  <span style="width:${(s.total / maxTotal * 100).toFixed(1)}%;background:#2dd8aa"></span>
+                </div>
+              </button>
+            `;
+          }
           const statusTag = s.offline_total
             ? `<b class="ov3d-t-offline">离线 ${s.offline_total}</b>`
             : s.incomplete
@@ -199,17 +228,23 @@
       const meta = state.coords[plotName] || {};
       const onM = (s.machines || []).filter(m => m.online).length;
       const totM = (s.machines || []).length;
-      tip.innerHTML = `
-        <div class="ov3d-tip-title">${esc(s.plot)}</div>
-        <div class="ov3d-tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')} · 终端 ${onM}/${totM} 在线</div>
-        <div class="ov3d-tip-grid">
-          <div><span>在线</span><b class="ov3d-t-healthy">${fmtCount(s.healthy)}</b></div>
-          <div><span>离线</span><b class="ov3d-t-offline">${fmtCount(s.offline_total)}</b></div>
-          <div><span>其中缺失</span><b class="ov3d-t-incomplete">${fmtCount(s.incomplete)}</b></div>
-          <div><span>待确认</span><b class="ov3d-t-unlaunched">${fmtCount(s.unknown || 0)}</b></div>
-        </div>
-        <div class="ov3d-tip-foot">在线率 ${fmtPct(s.healthy, s.total)} · 点击光柱查看点位明细</div>
-      `;
+      tip.innerHTML = isHideHealth()
+        ? `
+          <div class="ov3d-tip-title">${esc(s.plot)}</div>
+          <div class="ov3d-tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')}</div>
+          <div class="ov3d-tip-foot">接入摄像头 ${fmtCount(s.total)} 路 · 点击光柱查看点位明细</div>
+        `
+        : `
+          <div class="ov3d-tip-title">${esc(s.plot)}</div>
+          <div class="ov3d-tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')} · 终端 ${onM}/${totM} 在线</div>
+          <div class="ov3d-tip-grid">
+            <div><span>在线</span><b class="ov3d-t-healthy">${fmtCount(s.healthy)}</b></div>
+            <div><span>离线</span><b class="ov3d-t-offline">${fmtCount(s.offline_total)}</b></div>
+            <div><span>其中缺失</span><b class="ov3d-t-incomplete">${fmtCount(s.incomplete)}</b></div>
+            <div><span>待确认</span><b class="ov3d-t-unlaunched">${fmtCount(s.unknown || 0)}</b></div>
+          </div>
+          <div class="ov3d-tip-foot">在线率 ${fmtPct(s.healthy, s.total)} · 点击光柱查看点位明细</div>
+        `;
       tip.hidden = false;
       const rect = wrap.getBoundingClientRect();
       const pad = 14;
@@ -420,7 +455,13 @@
         renderPlotList();
       });
 
-      $('ov3d-sort')?.addEventListener('change', e => {
+      const sortEl = $('ov3d-sort');
+      if (sortEl && isHideHealth()) {
+        sortEl.innerHTML = '<option value="total">设备最多</option><option value="events">事件最多</option>';
+        state.sort = 'total';
+        sortEl.value = 'total';
+      }
+      sortEl?.addEventListener('change', e => {
         state.sort = e.target.value;
         renderPlotList();
       });
