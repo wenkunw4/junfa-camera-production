@@ -257,7 +257,7 @@ if (typeof document !== 'undefined') (() => {
     }
     sel.value = val;
   }
-  function showModule(button) {
+  function showModule(button, machine="") {
     if ($('system-menu').hidden && button.dataset.publicModule !== '1') return;
     const host = $('module-host');
     if (host.dataset.current === button.dataset.module) return;
@@ -272,6 +272,7 @@ if (typeof document !== 'undefined') (() => {
     } else {
       frame.src = button.dataset.kind ? './config-maintenance.html?kind='+encodeURIComponent(button.dataset.kind) : './' + button.dataset.module + '.html';
     }
+    if (machine) frame.src += '&machine=' + encodeURIComponent(machine);
     frame.addEventListener('load', () => {
       frame.contentDocument?.documentElement.classList.add('embedded-module');
     });
@@ -598,6 +599,12 @@ if (typeof document !== 'undefined') (() => {
     window.addEventListener('message', event => {
       if (location.origin && event.origin !== location.origin) return;
       const msg = event.data;
+      if (msg?.type === 'terminal:locate' && event.source === $('module-host').querySelector('iframe')?.contentWindow &&
+          ['hub-machines','config-releases'].includes(msg.module) && typeof msg.machine === 'string') {
+        const target = document.querySelector('button[data-module="'+msg.module+'"]');
+        if (target) showModule(target, msg.machine);
+        return;
+      }
       if (msg && msg.type === 'command-screen:navigate' && msg.view === 'cameras') {
         navigateFromCommandScreen({
           plot: typeof msg.plot === 'string' ? msg.plot : '',

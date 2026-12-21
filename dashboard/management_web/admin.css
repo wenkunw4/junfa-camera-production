@@ -415,3 +415,9 @@
 #model-library article button{margin-top:auto}
 #generic-config:has(#model-library) .filters{display:flex;padding:14px}
 #generic-config:has(#model-library) #filter{width:min(100%,440px);padding:10px;border:1px solid #cbd9d7;border-radius:7px}
+
+#audit-cards {display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+#audit-cards button {font-variant-numeric:tabular-nums;padding:9px 13px}
+#audit-note {font-size:13px;color:#526e77}
+#audit-tools:not([hidden]) ~ .table-scroll table {min-width:1680px}
+#audit-tools:not([hidden]) ~ .table-scroll td:nth-child(6) {min-width:145px;white-space:normal}

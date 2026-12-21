@@ -150,6 +150,9 @@ def test_admin_issues_code_for_registered_client_without_heartbeat(client, conn,
     assert issued.headers["cache-control"] == "no-store"
     code = issued.json()["code"]
     assert code not in dashboard.get("/api/manage/hub/machines").text
+    audit = dashboard.get("/api/manage/hub/machines?audit=true")
+    assert audit.status_code == 200 and code not in audit.text
+    assert any(r["machine_id"] == "gyh-01" and not r["eligible"] for r in audit.json()["rows"])
     result = client.post(API+"/enroll", json={"code":code,"plot":PLOT_A,"version":"3.0.5"})
     assert result.status_code == 200, result.text
     token = {"Authorization": "Bearer " + result.json()["token"]}

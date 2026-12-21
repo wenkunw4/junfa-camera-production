@@ -480,6 +480,12 @@ if (kind==="releases") {
       publish.disabled=!ready;
       publish.onclick=()=>openPublish([row.client_id]);
       actions.append(publish);
+      const locate=document.createElement("button");
+      locate.className="secondary";
+      locate.type="button";
+      locate.textContent="查看终端";
+      locate.onclick=()=>parent.postMessage({type:"terminal:locate",module:"hub-machines",machine:row.machine_id},location.origin);
+      actions.append(locate);
       if (row.can_cancel) {
         const cancel = document.createElement("button");
         cancel.type="button";
@@ -544,6 +550,7 @@ if (kind==="releases") {
   }
   $("client-refresh").onclick=()=>refreshClients();
   $("client-project").onchange=()=>{ selected.clear(); renderClients(); };
+  $("client-filter").value=new URLSearchParams(location.search).get("machine") || "";
   $("client-filter").oninput=()=>{ selected.clear(); renderClients(); };
   selectAll.onchange=()=>{
     for (const row of visible) {

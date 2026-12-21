@@ -13,6 +13,10 @@
   <header class="point-header"><div><h1 id="title">中台维护</h1><p id="description"></p></div></header>
   <p id="message" role="status">正在读取中台配置…</p>
   <section class="panel" id="records" hidden>
+    <div id="audit-tools" hidden>
+      <div id="audit-cards"></div>
+      <p><span id="audit-note"></span> <button type="button" class="secondary" id="audit-refresh">刷新核查</button></p>
+    </div>
     <div class="filters"><label id="hub-project-label" hidden>项目 <select id="hub-project"></select></label><input id="search" type="search" placeholder="搜索当前栏目" aria-label="搜索当前栏目"></div>
     <div class="filters" id="installer-tools" hidden>
       <button type="button" class="secondary" id="add-machine">登记待安装终端</button>

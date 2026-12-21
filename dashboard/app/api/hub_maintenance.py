@@ -163,11 +163,12 @@ def add_pending_machine(body: PendingMachine, request: Request, actor: CurrentUs
 
 
 @router.get("/machines")
-def machines(request: Request):
+def machines(request: Request, audit: bool = False):
     from ai_inspection_server.app import clock, config, digital_scope, runtime_settings
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
         minutes = runtime_settings.offline_minutes(conn, config.Config().api.heartbeat_offline_min)
-        rows = db.query(conn, "SELECT machine_id,plot,sub_plot,is_enabled,revoked_at,cur_version,last_heartbeat_at, "
+        extra = "id,stats_json,config_stale," if audit else ""
+        rows = db.query(conn, f"SELECT {extra}machine_id,plot,sub_plot,is_enabled,revoked_at,cur_version,last_heartbeat_at, "
                               "CASE WHEN is_enabled=1 AND revoked_at IS NULL AND last_heartbeat_at IS NULL "
                               "THEN 1 ELSE 0 END AS can_issue_code "
                               "FROM ai_inspection_machine ORDER BY plot,sub_plot,machine_id")
@@ -185,7 +186,60 @@ def machines(request: Request):
                                     "离线" if now > deadline else "在线")
             row["offline_since"] = deadline if row["online_status"] == "离线" else None
             row["offline_reason"] = f"超过 {minutes} 分钟未收到心跳" if row["offline_since"] else None
-        return rows
+        if not audit:
+            return rows
+
+        from ai_inspection_server.app.runtime import kv_get
+        from .client_releases import LATEST_PACKAGE_KEY
+        from .point_maintenance import _vault
+        stored = kv_get(conn, LATEST_PACKAGE_KEY)
+        target = _vault().open(stored).get("version", "") if stored else ""
+        points = db.query(conn, "SELECT plot,sub_plot,COUNT(*) AS point_count FROM ai_inspection_point "
+                                "WHERE is_deleted=0 AND plot<>'' GROUP BY plot,sub_plot")
+        points = digital_scope.filter_plots(points, digital_scope.plots(conn))
+        return terminal_audit(rows, points, projects, target, now)
+
+
+def terminal_audit(rows, points, projects, target, now):
+    from collections import Counter
+    from ai_inspection_server.app import central_frames
+
+    def pair(row):
+        return row["plot"], row["sub_plot"]
+
+    def version(value):
+        parts = (value or "").split(".")
+        if len(parts) in (3, 4) and all(p.isdecimal() for p in parts):
+            return tuple(map(int, parts)) + (0,) * (4-len(parts))
+
+    counts = Counter(pair(r) for r in rows if r["access_status"] == "已启用")
+    baseline = version(target)
+    for row in rows:
+        row["owner"] = str(row.pop("id"))
+        enabled = row["access_status"] == "已启用"
+        online = row["online_status"] == "在线"
+        duplicate = enabled and counts[pair(row)] > 1
+        eligible = bool(enabled and not duplicate and central_frames.active(row, now))
+        try:
+            stats = json.loads(row.pop("stats_json", None) or "{}")
+        except (ValueError, TypeError):
+            stats = {}
+        relay = isinstance(stats, dict) and stats.get("relay_only") is True
+        unified = relay and stats.get("fleet_relay") is True
+        pilot = relay and central_frames.pilot(row)
+        fresh = bool(row["last_heartbeat_at"] and
+                     -60 <= (now-row["last_heartbeat_at"]).total_seconds() < 900)
+        reported = version(row["cur_version"])
+        behind = bool(enabled and baseline and reported and reported < baseline)
+        stale = row.pop("config_stale")
+        row.update(duplicate=duplicate, behind=behind, eligible=eligible,
+                   mode=("无法确认" if not online or not fresh else "统一纯转发" if unified else
+                         "试点纯转发" if pilot else "仅确认纯转发" if relay else "未确认纯转发"),
+                   sync=("未知" if not online or stale is None else "已过期" if stale else "有效"))
+    missing = [dict(p, project=projects.get(p["plot"], ""), missing=True)
+               for p in points if not counts[pair(p)]]
+    return dict(rows=rows, missing=missing, target=target)
+
 
 
 

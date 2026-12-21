@@ -23,8 +23,8 @@
       ]
     },
     machines: {
-      title:"终端接入状态", description:"离线起算时间为最后心跳加上终端离线阈值。可搜索“离线”查看需要排查的终端。",
-      columns:{project:"项目",machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"版本",access_status:"接入状态",online_status:"在线状态",last_heartbeat_at:"最后心跳",offline_since:"离线起算时间",offline_reason:"离线依据"}
+      title:"终端接入状态", description:"版本取自终端上报，离线时仅供追溯。调度依据最近执行快照，纳入调度不代表本轮已完成。",
+      columns:{project:"项目",machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"最后上报版本",audit:"核查结果",mode:"运行模式",schedule:"中台调度",sync:"配置",access_status:"接入状态",online_status:"在线状态",last_heartbeat_at:"最后心跳",offline_since:"离线起算时间",offline_reason:"离线依据"}
     },
     alerts:{title:"终端告警参数", description:"设置离线和巡检停滞阈值。后台任务约每 30 秒读取一次。"},
     sync:{title:"飞书同步参数", description:"设置中台检查和全量复查间隔，从下一轮同步开始生效。"},
@@ -36,9 +36,65 @@
     return;
   }
   const endpoint = "/api/manage/hub/" + (config.columns ? section : "settings/" + section);
+  let auditFilter="全部登记", missing=[], auditTarget="";
+  const filters={
+    "全部登记":r=>!r.missing,
+    "有效终端":r=>r.access_status==="已启用",
+    "在线":r=>r.online_status==="在线",
+    "离线":r=>r.online_status==="离线",
+    "未上线":r=>r.online_status==="未上线",
+    "版本落后":r=>r.behind,
+    "在线未确认纯转发":r=>r.mode==="未确认纯转发",
+    "重复登记":r=>r.duplicate,
+    "配置过期":r=>r.sync==="已过期",
+    "不符合调度条件":r=>r.access_status==="已启用" && !r.eligible,
+    "符合但未纳入":r=>r.eligible && r.schedule==="未纳入",
+    "无匹配终端":r=>r.missing
+  };
+  function auditRows(list) {
+    const cards=$("audit-cards");
+    cards.replaceChildren();
+    for(const [label,test] of Object.entries(filters)){
+      const button=document.createElement("button");
+      button.type="button";
+      button.className=auditFilter===label?"primary":"secondary";
+      button.setAttribute("aria-pressed",String(auditFilter===label));
+      button.textContent=label+" "+list.filter(test).length;
+      button.onclick=()=>{auditFilter=label;renderRecords();};
+      cards.append(button);
+    }
+    return list.filter(filters[auditFilter]);
+  }
+  function applyAudit(data,snapshot){
+    const fresh=snapshot?.stale===false && Array.isArray(snapshot.sites);
+    const sites=new Map((fresh?snapshot.sites:[]).map(s=>[String(s.owner),s]));
+    missing=data.missing;
+    auditTarget=data.target;
+    $("audit-note").textContent="升级包基准 "+(auditTarget||"未设置")+" · "+(fresh?"调度快照 "+new Date(snapshot.stamp*1000).toLocaleString("zh-CN"):"调度快照不可用或已过期")+" · 各项可重叠，按项目及搜索范围统计";
+    for(const r of data.rows){
+      const site=sites.get(r.owner);
+      r.schedule=!fresh?"待确认":!site?"未纳入":!site.valid?"配置无效":site.total?"已纳入 · "+site.total+" 点":"无调度点位";
+      const issues=[];
+      if(r.online_status!=="在线") issues.push(r.online_status);
+      if(r.behind) issues.push("版本落后");
+      if(!r.cur_version) issues.push("无版本");
+      if(r.mode==="无法确认" && r.online_status==="在线") issues.push("模式待确认");
+      if(r.duplicate) issues.push("重复登记");
+      if(r.sync==="已过期") issues.push("配置过期");
+      if(r.access_status==="已启用" && !r.eligible) issues.push("不符合调度条件");
+      if(r.mode==="试点纯转发") issues.push("试点模式");
+      if(!fresh || !site?.valid || !site.total) issues.push("调度"+r.schedule);
+      r.audit=r.access_status!=="已启用"?r.access_status:issues.join(" · ") || (auditTarget?"正常":"版本待核对");
+    }
+    for(const r of missing) r.audit="无有效登记 · "+r.point_count+" 个点位";
+    rows=data.rows;
+  }
   let rows = [], previous = {}, selected;
 
   if (section === "machines") {
+    $("audit-tools").hidden=false;
+    $("search").value=new URLSearchParams(location.search).get("machine") || "";
+    $("audit-refresh").onclick=()=>loadRecords().catch(e=>{$("message").textContent=e.message;});
     $("installer-tools").hidden = false;
     const project = $("machine-project"), plot = $("machine-plot"), sub = $("machine-sub");
     let sites = [];
@@ -69,6 +125,7 @@
     submit($("machine-form"),$("machine-message"),async () => {
       const result = await api(endpoint,"POST",{plot:plot.value,sub_plot:sub.value,machine_id:$("machine-id").value.trim()});
       $("machine-dialog").close();
+      auditFilter="全部登记";
       $("search").value = result.machine_id;
       await loadRecords();
       $("message").textContent = "已登记待安装终端。现场打开通用安装包，选择对应地块即可。";
@@ -117,22 +174,25 @@
   function renderRecords() {
     const query = $("search").value.toLowerCase().trim();
     const columns = Object.keys(config.columns);
+    const all=section==="machines"?rows.concat(missing):rows;
     const project = $("hub-project");
     if (columns.includes("project")) {
       $("hub-project-label").hidden = false;
       const active = project.value;
-      const names = [...new Set(rows.map(row=>row.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
+      const names = [...new Set(all.map(row=>row.project).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"zh"));
       project.replaceChildren(new Option("所有项目",""), ...names.map(name=>new Option(name,name)));
       project.value = names.includes(active) ? active : "";
     }
-    const matches = rows.filter(row=>(!project.value || row.project===project.value) &&
+    let matches = all.filter(row=>(!project.value || row.project===project.value) &&
       columns.some(k=>String(display(k,row[k])).toLowerCase().includes(query)));
+    if(section==="machines") matches=auditRows(matches);
     $("rows").replaceChildren();
     for (const row of matches) {
       const tr = $("rows").insertRow();
       for (const key of columns) {
         const cell = tr.insertCell();
-        if (key === "online_status") {
+        if (row.missing) cell.textContent=row[key] || (key==="sub_plot"?"（空）":"—");
+        else if (key === "online_status") {
           const tag = document.createElement("span");
           tag.className = "badge " + ({"在线":"healthy","离线":"terminal-offline"}[row[key]] || "disabled");
           tag.textContent = row[key];
@@ -147,6 +207,15 @@
         tr.insertCell().append(button);
       } else if (section==="machines") {
         const cell = tr.insertCell();
+        if(row.missing) continue;
+        if(row.access_status==="已启用"){
+          const link=document.createElement("button");
+          link.type="button";
+          link.className="secondary";
+          link.textContent="前往升级";
+          link.onclick=()=>parent.postMessage({type:"terminal:locate",module:"config-releases",machine:row.machine_id},location.origin);
+          cell.append(link);
+        }
         if (row.can_issue_code) {
           const button = document.createElement("button");
           button.className = "secondary";
@@ -187,7 +256,13 @@
     $("message").textContent = matches.length ? "共 " + matches.length + " 条" : "没有匹配的记录";
   }
   async function loadRecords() {
-    rows = await api(endpoint);
+    if(section==="machines"){
+      $("audit-refresh").disabled=true;
+      try {
+        const [data,snapshot]=await Promise.all([api(endpoint+"?audit=true"),api("/api/manage/inspection-execution").catch(()=>null)]);
+        applyAudit(data,snapshot);
+      } finally { $("audit-refresh").disabled=false; }
+    } else rows = await api(endpoint);
     $("records").hidden = false;
     renderRecords();
   }
