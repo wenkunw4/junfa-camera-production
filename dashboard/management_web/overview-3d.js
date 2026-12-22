@@ -35,7 +35,7 @@
       const project = site.project || '';
       const key = project || '未归属 · '+site.plot;
       if (!groups.has(key)) groups.set(key, {plot:key, project, members:[], machines:[],
-        lng:0, lat:0, mapped:0, success:0, rounds:0});
+        lng:0, lat:0, mapped:0, success:0, rounds:0, districts:new Map()});
       const group = groups.get(key);
       group.members.push(site.plot);
       for (const field of ['total','healthy','offline','unknown','incomplete','unlaunched','offline_total','pending_events','missing']) {
@@ -51,10 +51,12 @@
         group.lng += +pos.lng;
         group.lat += +pos.lat;
         group.mapped++;
+        if(pos.district) group.districts.set(pos.district,(group.districts.get(pos.district)||0)+1);
       }
     }
     for (const g of groups.values()) {
-      positions[g.plot] = {district:g.members.length+' 个地块 · '+g.mapped+' 个有坐标',
+      const dominant = [...g.districts].sort((a,b)=>b[1]-a[1] || a[0].localeCompare(b[0],'zh'))[0];
+      positions[g.plot] = {boundaryName:dominant?.[0], district:g.members.length+' 个地块 · '+g.mapped+' 个有坐标',
         ...(g.mapped ? {lng:g.lng/g.mapped, lat:g.lat/g.mapped} : {})};
     }
     return {sites:[...groups.values()], coords:positions};
@@ -282,7 +284,13 @@
     function syncStageData() {
       renderScopeSummary();
       if (!stage || !geoLoaded || !state.snapshot) return;
-      stage.setData(filteredSites(), layer.coords);
+      stage.setData(filteredSites(), layer.coords, project ? layer.sites : null);
+      if(project && $('ov3d-title')){
+        const districts=(stage.focusDistricts||[]).map(d=>d.shortName);
+        const region=districts.length?districts.join('、'):'市域定位';
+        $('ov3d-title').textContent=project+' · '+region;
+        $('ov3d-title').title=project+' · '+region;
+      }else if($('ov3d-title')) $('ov3d-title').removeAttribute('title');
     }
 
     function renderTooltip(plotName, clientX, clientY) {
@@ -655,7 +663,10 @@
       renderPlotList();
       syncStageData();
 
-      if (changedProject && !selectedPlot) stage?.fitToData();
+      if (changedProject && !selectedPlot) {
+        if (project && !$('ov3d-rail').classList.contains('collapsed')) $('ov3d-rail-toggle').click();
+        stage?.fitToData();
+      }
       if (selectedPlot && selectedPlot !== state.lastScopePlot) {
         state.lastScopePlot = selectedPlot;
         selectPlot(selectedPlot, { fly: true });

@@ -449,7 +449,7 @@ class TestInstallerFlow:
                     tf.addfile(info, __import__("io").BytesIO(data))
 
             # 把 tarball 放到 _find_business_package 能找到的位置
-            target = Path("/tmp/ai_inspection_test_biz.tar.gz")
+            target = tmp_path / "ai_inspection_test_biz.tar.gz"
             shutil.copy2(tarball, target)
 
             try:

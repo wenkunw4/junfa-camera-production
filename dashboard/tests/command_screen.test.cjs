@@ -131,3 +131,48 @@ test('jade, light, and dark 3D themes expose consistent palettes and wall shadin
     assert.ok(rgb.every(v => v >= 0 && v <= 255));
   }
 });
+
+test('district layout spreads dense project and plot anchors without crossing district borders',()=>{
+  const world=Engine.buildWorldGeo(kunmingGeo);
+  for(const name of ['盘龙区','官渡区']){
+    const district=world.districts.find(d=>d.name===name);
+    for(const projects of [true,false]){
+      const markers=Array.from({length:12},(_,i)=>({plot:String(i),wx:0,wy:0,
+        ...(projects?{boundaryName:name,members:['test']}:{district:name})}));
+      const result=Engine.districtLayout(markers,world.districts);
+      assert.equal(result.length,12);
+      for(const p of result){
+        assert.ok(Engine.clearance(district,p.wx,p.wy)>0);
+        assert.ok(p.gap>8);
+        assert.deepEqual([p.origX,p.origY],[0,0]);
+      }
+      assert.deepEqual(Engine.districtLayout(markers.slice().reverse(),world.districts).reverse()
+        .map(p=>[p.wx,p.wy]),result.map(p=>[p.wx,p.wy]));
+    }
+  }
+});
+test('district clearance excludes holes and includes detached polygons',()=>{
+  const square=(x,w)=>[[x,x],[x+w,x],[x+w,x+w],[x,x+w],[x,x]];
+  const d={polygons:[[square(0,50),square(10,20)],[square(60,10)]]};
+  assert.ok(Engine.clearance(d,20,20)<0);
+  assert.ok(Engine.clearance(d,65,65)>0);
+  assert.equal(Engine.clearance(d,40,40),10);
+});
+
+test('project focus includes every district once and falls back safely for missing locations',()=>{
+  const world=Engine.buildWorldGeo(kunmingGeo);
+  const sites=['A','B','C'].map(plot=>({plot}));
+  const coords={A:{district:'盘龙区'},B:{district:'昆明市盘龙区'},C:{district:'官渡区'}};
+  const names=()=>Engine.projectDistricts(world,sites,coords).map(d=>d.name);
+  assert.deepEqual(names(),['盘龙区','官渡区']);
+  coords.C={district:'盘龙区'};
+  assert.deepEqual(names(),['盘龙区']);
+  assert.deepEqual(Engine.projectDistricts(world,sites,{}),[]);
+  assert.deepEqual(Engine.projectDistricts(world,sites,{A:{lng:102.748,lat:25.095}}).map(d=>d.name),['盘龙区']);
+  assert.ok(world.districts.length>2);
+});
+
+test('only Yitianfeng parcels 2 and 3 use architectural plot markers',()=>{
+  for(const name of ['逸天峰2、3地块','逸天峰２，３地块','逸天峰2地块','逸天峰3号地块'])assert.ok(Engine.ytfLot(name));
+  for(const name of ['逸天峰4地块','逸天峰12地块','其他2地块','逸天峰项目'])assert.equal(Engine.ytfLot(name),0);
+});

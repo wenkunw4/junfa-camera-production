@@ -345,6 +345,109 @@
   /**
    * Pure 3D perspective projection math (exported for unit testing).
    */
+  // Signed clearance from a ground point to the rendered district, including holes.
+  function clearance(district,x,y) {
+    let inside=false, min=Infinity;
+    for(const polygon of district.polygons){
+      let inPolygon=false;
+      for(const ring of polygon){
+        for(let i=0,j=ring.length-1;i<ring.length;j=i++){
+          const [ax,ay]=ring[j], [bx,by]=ring[i];
+          const dx=bx-ax, dy=by-ay;
+          if((ay>y)!==(by>y) && x<ax+(y-ay)*dx/dy) inPolygon=!inPolygon;
+          const t=clamp(((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1),0,1);
+          min=Math.min(min,(x-ax-t*dx)**2+(y-ay-t*dy)**2);
+        }
+      }
+      if(inPolygon) inside=true;
+    }
+    return (inside?1:-1)*Math.sqrt(min);
+  }
+
+  const groundSamples=new WeakMap();
+  function districtSamples(district){
+    if(groundSamples.has(district))return groundSamples.get(district);
+    const samples=[];
+    for(const [outer] of district.polygons){
+      const xs=outer.map(p=>p[0]), ys=outer.map(p=>p[1]);
+      const left=Math.min(...xs),right=Math.max(...xs),bottom=Math.min(...ys),top=Math.max(...ys);
+      const step=Math.max(.01,Math.max(right-left,top-bottom)/52);
+      for(let x=left+step/2;x<right;x+=step){
+        for(let y=bottom+step/2;y<top;y+=step){
+          const edge=clearance(district,x,y);
+          if(edge>0)samples.push({x,y,edge});
+        }
+      }
+    }
+    groundSamples.set(district,samples);
+    return samples;
+  }
+
+  function districtFor(districts, name, x, y) {
+    return districts.find(d=>name && (d.name===name || d.shortName===name ||
+      name==='昆明市'+d.name || name===d.name.replace(/区$/, ''))) ||
+      (Number.isFinite(x) && Number.isFinite(y) && districts.find(d=>clearance(d,x,y)>0));
+  }
+
+  // Resolve the complete project before applying device-status filters.
+  function projectDistricts(world,sites,coords) {
+    const found=new Set();
+    for(const site of sites){
+      const meta=coords[site.plot];
+      if(!meta)continue;
+      const [x,y]=meta.lng && meta.lat ? world.toWorld(meta.lng,meta.lat) : [];
+      const district=districtFor(world.districts,meta.district,x,y);
+      if(district)found.add(district);
+      else if(meta.lng && meta.lat)return []; // Keep unmapped anchors visible on the city view.
+    }
+    return [...found];
+  }
+
+  function districtLayout(items,districts) {
+    const placed=[], groups=new Map();
+    for(const item of items){
+      const p={...item,origX:item.wx,origY:item.wy,_idx:placed.length};
+      placed.push(p);
+      const name=p.boundaryName||p.district;
+      const district=districtFor(districts,name,p.wx,p.wy);
+      if(!district)continue;
+      if(!groups.has(district))groups.set(district,[]);
+      groups.get(district).push(p);
+    }
+    for(const [district,group] of groups){
+      group.sort((a,b)=>a.plot.localeCompare(b.plot,'zh'));
+      const samples=districtSamples(district);
+      const nearest=new Float64Array(samples.length).fill(Infinity);
+      const used=[];
+      for(const p of group){
+        const spacing=p.members?46:32;
+        const margin=p.members?15:9;
+        let best=-Infinity;
+        function consider(x,y,edge,dist){
+          if(edge<=0)return;
+          const score=Math.min(dist,spacing,edge*spacing/margin)-.085*Math.hypot(x-p.origX,y-p.origY);
+          if(score>best){
+            best=score;p.wx=x;p.wy=y;p.edge=edge;
+          }
+        }
+        let gap=Infinity;
+        for(const q of used)gap=Math.min(gap,Math.hypot(q.wx-p.wx,q.wy-p.wy));
+        consider(p.wx,p.wy,clearance(district,p.wx,p.wy),gap);
+        if(best<spacing){
+          samples.forEach(({x,y,edge},i)=>consider(x,y,edge,nearest[i]));
+        }
+        used.push(p);
+        samples.forEach(({x,y},i)=>{
+          nearest[i]=Math.min(nearest[i],Math.hypot(x-p.wx,y-p.wy));
+        });
+      }
+      for(const p of group){
+        for(const q of group)if(q!==p)p.gap=Math.min(p.gap??Infinity,Math.hypot(p.wx-q.wx,p.wy-q.wy));
+      }
+    }
+    return placed;
+  }
+
   function createCamera(opts = {}) {
     return {
       yaw: opts.yaw ?? -0.26,
@@ -394,6 +497,101 @@
     const camDirX = -sinY * cosP;
     const camDirY = -cosY * cosP;
     return { project, unprojectGround, cosY, sinY, cosP, sinP, camDirX, camDirY, cx, cy, fov };
+  }
+
+  // Shared window textures, drawn once and projected onto the visible tower faces.
+  const facades = new Map();
+  function facade(floors, sunny) {
+    const key = floors*2 + Number(sunny);
+    if (facades.has(key)) return facades.get(key);
+    const tile = document.createElement('canvas');
+    tile.width = 96; tile.height = floors*16;
+    const c = tile.getContext('2d');
+    c.fillStyle = sunny ? '#dfd6c9' : '#8898aa';
+    c.fillRect(0,0,96,tile.height);
+    for (let i=0;i<floors;i++) {
+      const y=i*16;
+      for (let j=0;j<6;j++) {
+        const x=6+14*j;
+        c.fillStyle = sunny ? '#42596e' : '#22374b';
+        c.fillRect(x,y+2,11,12);
+        c.fillStyle = (j+3*i)%17===0 ? '#ffda94' : sunny ? '#738da1' : '#41576c';
+        c.fillRect(x+1,y+4,9,6);
+      }
+      c.fillStyle=sunny?'#ede9e1':'#95a4b6';
+      c.fillRect(0,y+14,96,2);
+    }
+    for (const x of [1,31,60,90]) c.fillRect(x,0,4,tile.height);
+    facades.set(key,tile);
+    return tile;
+  }
+
+  function ytfLot(plot){
+    const match=String(plot).normalize('NFKC').replace(/\s/g,'').match(/逸天峰(2、3|2,3|2和3|2|3)号?地块$/);
+    return match ? Number(match[1])||23 : 0;
+  }
+
+  function skylineGlass(floors,side,office){
+    const key='ytf-'+floors+'-'+side+'-'+office;
+    if(facades.has(key))return facades.get(key);
+    const tile=document.createElement('canvas');
+    tile.width=96;tile.height=floors*16;
+    const c=tile.getContext('2d'),h=tile.height;
+    const sky=c.createLinearGradient(0,0,96,h);
+    sky.addColorStop(0,office?'#b4e8ff':'#899fba');
+    sky.addColorStop(.55,side?'#233965':'#486483');
+    sky.addColorStop(1,office?'#7998c0':'#413951');
+    c.fillStyle=sky;c.fillRect(0,0,96,h);
+    for(let j=0;j<floors;j++){
+      for(let i=0;i<6;i++){
+        c.fillStyle=(i*7+j*3)%11<2?'#ffe3a1':'#132441aa';
+        c.fillRect(16*i+2,j*16+2,13,11);
+      }
+      c.fillStyle=office?'#e3f1ff':'#c9bba8';
+      c.fillRect(0,j*16,96,side?1:3);
+    }
+    for(let x=0;x<=96;x+=16)c.fillRect(x-2,0,office?3:5,h);
+    c.fillStyle='#fff0cf';c.fillRect(0,h-6,96,6);
+    facades.set(key,tile);return tile;
+  }
+
+  function drawEstate(ctx, yaw, pitch, variant, lot=0) {
+    const u=Math.cos(yaw), v=Math.sin(yaw), lift=Math.cos(pitch);
+    const depth=Math.max(.38,Math.sin(pitch));
+    const xy=(x,y,z)=>[x*u-y*v,-(x*v+y*u)*depth-z*lift];
+    const poly=(points,color)=>{
+      ctx.beginPath();
+      for (const [x,y] of points) ctx.lineTo(x,y);
+      ctx.closePath();ctx.fillStyle=color;ctx.fill();
+    };
+    const towers=lot ? window.Yitianfeng.plan.filter(b=>lot===23||b.lot===lot).map(b=>{
+      const x=(b.x-(lot===23?600:lot===3?300:900))*(lot===23?.073:.13);
+      return [x,(365-b.y)*.088,b.w*(lot===23?.089:.118),b.d*.105,Math.round(b.f*.49),b.id];
+    }) : variant===0 ? [[-11,5,16,13,11],[10,6,14,12,8],[4,-10,20,10,4]]
+      :variant===1 ? [[0,6,20,14,13],[-14,-6,11,10,6],[12,-9,15,10,5]]
+      : [[-13,4,12,13,8],[4,9,14,11,10],[12,-6,12,12,9],[-6,-11,16,9,4]];
+    towers.sort((a,b)=>(b[0]-a[0])*v+(b[1]-a[1])*u);
+    for (const [x,y,width,length,count,id] of towers) {
+      const parts=id===11?[[width+6,length+8,3,0],[width-2,length-2,1,3],[width,length,count-4,4]]:[[width,length,count,0]];
+      for(const [w,d,floors,start] of parts){
+        const h=(floors+start)*4.15;
+        const corners=[[x-w/2,y-d/2],[x+w/2,y-d/2],[x+w/2,y+d/2],[x-w/2,y+d/2]];
+        const roof=corners.map(([a,b])=>xy(a,b,h));
+        for(let i=0;i<4;i++){
+          const [a,b]=roof[i], [c,e]=roof[(i+1)%4];
+          if(c-a<.05)continue;
+          ctx.save();
+          ctx.transform(c-a,e-b,0,floors*4.15*lift,a,b);
+          ctx.drawImage(lot?skylineGlass(floors,i%2,id===11):facade(floors,i%2===0),0,0,1,1);
+          ctx.restore();
+        }
+        const rect=(w,d,z)=>[[-1,-1],[1,-1],[1,1],[-1,1]].map(([a,b])=>xy(x+a*w/2,y+b*d/2,z));
+        poly(roof,'#fffefa');
+        poly(rect(w-2,d-2,h),'#8093a7');
+        poly(rect(w*.44,d*.56,h),'#364c65');
+        poly(rect(w*.44,d*.56,h+2),'#e2ebed');
+      }
+    }
   }
 
   function pillarMetrics(site, palette = PALETTE) {
@@ -516,7 +714,9 @@
       this._recomputePlotPositions();
     }
 
-    setData(sites, coordsMap) {
+    setData(sites, coordsMap, projectSites=null) {
+      this.focusDistricts = projectSites && this.world
+        ? projectDistricts(this.world,projectSites,coordsMap) : [];
       this._rawSites = Array.isArray(sites) ? sites : [];
       this._coordsMap = coordsMap || {};
       this._recomputePlotPositions();
@@ -534,26 +734,42 @@
           lng: meta.lng,
           lat: meta.lat,
           district: meta.district || '',
+          boundaryName: meta.boundaryName,
           project: meta.project || '',
           wx,
           wy,
+          estateLot: s.members ? 0 : ytfLot(s.plot),
           metrics: pillarMetrics(s, this.theme.palette),
         });
       }
-      this.plots = declusterPlots(placed, 6.8);
+      this.plots = districtLayout(placed, this.world.districts);
 
       // Compute balanced initial home focus over the placed plots
-      if (this.plots.length && !this._hasAutoFramed) {
+      if ((this.plots.length || this.focusDistricts?.length) && !this._hasAutoFramed) {
         this._hasAutoFramed = true;
         this._updateHomeFocus();
         Object.assign(this.cam, this.homeCam);
-      } else if (this.plots.length) {
+      } else if (this.plots.length || this.focusDistricts?.length) {
         this._updateHomeFocus();
       }
     }
 
     _updateHomeFocus() {
-      if (!this.plots.length) return;
+      if(this.focusDistricts?.length){
+        const points=this.focusDistricts.flatMap(d=>d.polygons.flatMap(poly=>poly[0]));
+        const xs=points.map(p=>p[0]), ys=points.map(p=>p[1]);
+        const w=Math.max(...xs)-Math.min(...xs), h=Math.max(...ys)-Math.min(...ys);
+        const targetX=Math.min(...xs)+w/2, targetY=Math.min(...ys)+h/2;
+        const radius=Math.max(1,...points.map(([x,y])=>Math.hypot(x-targetX,y-targetY)));
+        this.compactPillars=true;
+        this.homeCam=createCamera({targetX,targetY,offsetX:this.defaultOffsetX,
+          yaw:h>w ? -1.32 : -.24, pitch:.88, zoom:clamp(244/radius,.86,4.8)});
+        return;
+      }
+      if (!this.plots.length) {
+        this.homeCam=createCamera({offsetX:this.defaultOffsetX});
+        return;
+      }
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       let sx = 0, sy = 0;
       for (const p of this.plots) {
@@ -566,13 +782,19 @@
       const cx = sx / this.plots.length;
       const cy = sy / this.plots.length;
       const span = Math.max(55, maxX - minX, maxY - minY);
-      const fitZoom = clamp((178 / span) * this.zoomBoost, 0.86, 2.45);
+      const projects=!!this.plots[0].members;
+      const dense=this.plots.some(p=>p.gap<36);
+      this.compactPillars=dense;
+      const focus=dense || projects;
+      const targetX=focus?(maxX+minX)/2:cx*.65;
+      const targetY=focus?(maxY+minY)/2:cy*.65;
+      const radius=Math.max(1,...this.plots.map(p=>Math.hypot(p.wx-targetX,p.wy-targetY)));
+      const fitZoom=focus ? clamp((projects?244:198)/radius,.86,projects?4.45:3.35)
+        : clamp((178 / span) * this.zoomBoost, .86, 2.45);
       this.homeCam = createCamera({
         yaw: -0.24,
-        pitch: 0.70,
-        zoom: fitZoom,
-        targetX: cx * 0.65,
-        targetY: cy * 0.65,
+        pitch: dense ? .91 : .70,
+        zoom: fitZoom, targetX, targetY,
         offsetX: this.defaultOffsetX,
       });
     }
@@ -918,7 +1140,7 @@
 
     _drawExtrudedTerrain(ctx, proj) {
       const th = this.theme;
-      const districts = this.world.districts;
+      const districts = this.focusDistricts?.length ? this.focusDistricts : this.world.districts;
 
       // 3a. Floating drop-shadow under entire Kunming landmass
       const shadowLayers = th.shadowSoftFill
@@ -1021,6 +1243,8 @@
         ctx.restore();
       }
 
+      // A single focused district is already identified in the project header.
+      if (this.focusDistricts?.length === 1) return;
       // 3d. Crisp District Labels (projected on top plane)
       ctx.save();
       ctx.font = '600 13px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
@@ -1044,6 +1268,8 @@
       const th = this.theme;
       const pal = th.palette;
 
+      if (this.plots[0].members) return this._drawProjects(ctx,proj);
+
       // Sort strictly back-to-front by camera-space depth
       const sorted = this.plots.map(p => {
         const base = proj.project(p.wx, p.wy, 0);
@@ -1060,8 +1286,8 @@
         const isSel = p.plot === this.selectedPlot;
         const isHov = p.plot === this.hoveredPlot;
         const primaryPal = pal[m.primary] || pal.healthy;
-        const r = m.radius * (isSel ? 1.22 : isHov ? 1.12 : 1.0);
-        const hScale = isSel ? 1.12 : isHov ? 1.06 : 1.0;
+        const r = Math.min(m.radius * (isSel ? 1.22 : isHov ? 1.12 : 1.0), (p.edge??Infinity)/1.4);
+        const hScale = (isSel ? 1.12 : isHov ? 1.06 : 1.0) * (this.compactPillars ? .65 : 1);
 
         // Subtle anchor tether if declustered away from original community coordinate
         if (Math.hypot(p.wx - p.origX, p.wy - p.origY) > 2.5 && (isSel || isHov)) {
@@ -1080,7 +1306,7 @@
         // Animated ground radar ring
         const pulseSpeed = m.primary === 'offline' ? 1.35 : 0.68;
         const phase = (timeSec * pulseSpeed + (p._idx * 0.17)) % 1;
-        const ringRad = r * (1.25 + phase * (isSel ? 2.8 : 1.85));
+        const ringRad = Math.min(p.edge??Infinity, r * (1.25 + phase * (isSel ? 2.8 : 1.85)));
         ctx.save();
         ctx.beginPath();
         for (let i = 0; i <= 20; i++) {
@@ -1104,6 +1330,27 @@
         ctx.fillStyle = shadeRgb(primaryPal.base, 0.9, isSel ? 0.34 : 0.18);
         ctx.fill();
         ctx.restore();
+
+        if(p.estateLot && window.Yitianfeng){
+          const scale=Math.min(isSel||isHov?1.45:1.22,(p.edge??Infinity)*base.s/54,(p.gap??Infinity)*base.s/110);
+          ctx.save();
+          ctx.translate(base.x,base.y);ctx.scale(scale,scale);
+          const depth=Math.max(.38,Math.sin(this.cam.pitch));
+          ctx.beginPath();ctx.ellipse(0,0,51,51*depth,0,0,Math.PI*2);
+          ctx.fillStyle='#102f42';ctx.fill();
+          let angle=-Math.PI/2;
+          for(const seg of m.segments){
+            const next=angle+2*Math.PI*seg.count/Math.max(1,p.total);
+            ctx.beginPath();ctx.ellipse(0,0,50,50*depth,0,angle,next);
+            ctx.lineWidth=3;ctx.strokeStyle=seg.color.hex;ctx.stroke();angle=next;
+          }
+          drawEstate(ctx,this.cam.yaw-.2,this.cam.pitch,0,p.estateLot);
+          ctx.restore();
+          const topCenter={x:base.x,y:base.y-84*scale};
+          this.hitBoxes.push({plot:p.plot,x0:base.x-53*scale,x1:base.x+53*scale,y0:topCenter.y,y1:base.y+53*depth*scale});
+          labelCandidates.push({p,topCenter,isSel,isHov,primaryPal});
+          continue;
+        }
 
         // Draw each 3D stacked hexagonal segment from bottom to top
         let minSx = base.x, maxSx = base.x, minSy = base.y, maxSy = base.y;
@@ -1217,15 +1464,70 @@
       this._drawPlotLabels(ctx, labelCandidates);
     }
 
+    _drawProjects(ctx, proj) {
+      const preferred=clamp(Math.min(this._w/1040,this._h/600),.77,1.26);
+      const depth=clamp(Math.sin(this.cam.pitch)*.76,.32,.76);
+      const items=this.plots.map(p=>{
+        const {x,y,s}=proj.project(p.wx,p.wy,0);
+        const scale=Math.min(preferred, (p.edge??Infinity)*s/47, (p.gap??Infinity)*s/96);
+        return {p,x,y,scale};
+      }).filter(a=>a.x>-60 && a.x<this._w+60 && a.y>-30 && a.y<this._h+60);
+      const labels=[];
+      for(const {x,y,p,scale} of items.sort((a,b)=>a.y-b.y)){
+        const active=p.plot===this.hoveredPlot, pal=this.theme.palette;
+        const variant=Array.from(p.plot).reduce((n,c)=>n+c.codePointAt(0),0)%3;
+        ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
+        if(active){
+          ctx.beginPath();ctx.ellipse(0,0,46,46*depth,0,0,Math.PI*2);
+          ctx.strokeStyle=pal.healthy.hex;ctx.lineWidth=1.5;ctx.stroke();
+        }
+        ctx.save();ctx.scale(1,depth);
+        ctx.beginPath();ctx.arc(0,0,40,0,Math.PI*2);
+        ctx.fillStyle='#102c39';ctx.shadowColor='#04182188';ctx.shadowBlur=9;ctx.shadowOffsetY=5;ctx.fill();
+        ctx.shadowBlur=ctx.shadowOffsetY=0;
+        ctx.fillStyle='#407c67';ctx.beginPath();ctx.arc(0,0,32,0,Math.PI*2);ctx.fill();
+        ctx.fillStyle='#a3b8ac';ctx.fillRect(-21,-17,42,34);
+        ctx.restore();
+        for(let i=0;i<22;i++){
+          const angle=i*2.4+this.cam.yaw;
+          ctx.beginPath();ctx.arc(Math.cos(angle)*27,Math.sin(angle)*27*depth,1.6+i%3*.35,0,Math.PI*2);
+          ctx.fillStyle=['#1b523d','#669c5b','#a2bc75'][i%3];ctx.fill();
+        }
+        let start=-Math.PI/2;
+        for(const seg of p.metrics.segments){
+          const end=start+Math.PI*2*seg.count/Math.max(1,p.total);
+          ctx.beginPath();ctx.ellipse(0,0,38,38*depth,0,start,end);
+          ctx.lineWidth=active?6:4.2;ctx.strokeStyle=seg.color.hex;ctx.stroke();
+          start=end;
+        }
+        ctx.fillStyle='rgba(11,28,40,.33)';
+        ctx.beginPath();ctx.ellipse(4,2,25,21*depth,-.1,0,Math.PI*2);ctx.fill();
+        drawEstate(ctx,this.cam.yaw-.19,this.cam.pitch,variant);
+        if(p.pending_events){
+          ctx.beginPath();ctx.arc(29,-26,11,0,Math.PI*2);
+          ctx.fillStyle=p.pending_events>=5?'#c84453':'#ad6006';ctx.fill();
+          ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke();
+          ctx.fillStyle='#fff';ctx.font='bold 11px Arial';ctx.textAlign='center';ctx.textBaseline='middle';
+          ctx.fillText(String(p.pending_events),29,-26,18);
+        }
+        ctx.restore();
+        this.hitBoxes.push({plot:p.plot,x0:x-42*scale,x1:x+42*scale,y0:y-51*scale,y1:y+40*depth*scale});
+        labels.push({p,topCenter:{x,y:y+40*depth*scale},isHov:active,isSel:false,primaryPal:p.pending_events?pal.incomplete:pal.healthy});
+      }
+      this._drawPlotLabels(ctx,labels);
+    }
+
     _drawPlotLabels(ctx, candidates) {
       const th = this.theme;
       const ordered = [...candidates].sort((a, b) =>
         Number(b.isSel) - Number(a.isSel) ||
         Number(b.isHov) - Number(a.isHov) ||
+        (b.p.members ? b.p.pending_events-a.p.pending_events : 0) ||
         (b.p.offline || 0) - (a.p.offline || 0) ||
         (b.p.total || 0) - (a.p.total || 0)
       );
       const placed = [];
+      const buildings=candidates[0]?.p.members ? this.hitBoxes.slice() : [];
       const maxLabels = Math.min(26, Math.round(9 + this.cam.zoom * 7));
 
       ctx.save();
@@ -1235,16 +1537,30 @@
         const { p, topCenter, isSel, isHov, primaryPal } = item;
         const name = p.plot.length > 10 ? p.plot.slice(0, 9) + '…' : p.plot;
         const rate = p.total ? Math.round((p.healthy / p.total) * 100) + '%' : '0%';
-        const text = isSel || isHov ? `${p.plot}  ${p.healthy}/${p.total} (${rate})` : name;
+        const text = p.members ? `${name} · ${p.total ? rate : '—'}`
+          : isSel || isHov ? `${p.plot}  ${p.healthy}/${p.total} (${rate})` : name;
         ctx.font = (isSel || isHov)
           ? '600 12px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
           : '500 11px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
         const tw = ctx.measureText(text).width;
         const bw = tw + 22;
         const bh = isSel || isHov ? 24 : 20;
-        const bx = topCenter.x - bw * 0.5;
-        const by = topCenter.y - (isSel || isHov ? 38 : 26) - bh * 0.5;
+        let bx = topCenter.x - bw * 0.5;
+        let by = p.members ? topCenter.y+4 : topCenter.y - (isSel || isHov ? 38 : 26) - bh * 0.5;
 
+        if (p.members) {
+          const options=[[0,0],[-18,0],[18,0],[-38,0],[38,0],[0,-bh-68],[-35,-bh-68],[35,-bh-68],
+            [-bw/2-48,-36],[bw/2+48,-36],[-bw/2-46,-9],[bw/2+46,-9],
+            [-bw/2-48,-62],[bw/2+48,-62]];
+          const choice=options.find(([dx,dy])=>{
+            const l=bx+dx,t=by+dy;
+            return l>=8 && l+bw<this._w-8 && t>=14 && t+bh<this._h-14 &&
+              !buildings.some(b=>l<b.x1-4 && l+bw>b.x0+4 && t<b.y1 && t+bh>b.y0+2) &&
+              !placed.some(b=>l<b[2]+5 && l+bw>b[0]-5 && t<b[3]+3 && t+bh>b[1]-3);
+          });
+          if (!choice && !isHov) continue;
+          if(choice){bx+=choice[0];by+=choice[1];}
+        }
         if (bx < 8 || bx + bw > this._w - 8 || by < 14 || by + bh > this._h - 14) continue;
         const collides = placed.some(b =>
           !(bx + bw + 6 < b[0] || bx - 6 > b[2] || by + bh + 4 < b[1] || by - 4 > b[3])
@@ -1253,10 +1569,19 @@
 
         placed.push([bx, by, bx + bw, by + bh]);
 
+        if(p.members) this.hitBoxes.push({plot:p.plot,x0:bx,x1:bx+bw,y0:by,y1:by+bh});
         // Thin leader stem connecting pillar cap to floating label pill
         ctx.beginPath();
-        ctx.moveTo(topCenter.x, topCenter.y - 3);
-        ctx.lineTo(topCenter.x, by + bh);
+        const above=p.members && by<topCenter.y;
+        const side=p.members && (bx>topCenter.x || bx+bw<topCenter.x);
+        if(side){
+          const dir=bx>topCenter.x?1:-1;
+          ctx.moveTo(topCenter.x+dir*18,topCenter.y-21);
+          ctx.lineTo(dir>0?bx:bx+bw,by+bh/2);
+        }else{
+          ctx.moveTo(topCenter.x, above ? topCenter.y-51 : topCenter.y-3);
+          ctx.lineTo(topCenter.x, p.members && !above ? by : by + bh);
+        }
         ctx.strokeStyle = shadeRgb(primaryPal.base, 1.0, isSel || isHov ? 0.85 : 0.45);
         ctx.lineWidth = isSel || isHov ? 1.4 : 0.9;
         ctx.stroke();
@@ -1326,10 +1651,10 @@
     HIDDEN_DISTRICTS,
     filterGeography,
     buildWorldGeo,
-    declusterPlots,
+    declusterPlots, districtLayout, clearance, projectDistricts,
     createCamera,
     makeProjector,
-    pillarMetrics,
+    pillarMetrics, ytfLot,
     Kunming3DStage,
   };
 });

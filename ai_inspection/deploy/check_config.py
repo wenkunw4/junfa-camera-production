@@ -68,15 +68,16 @@ def check_required(cfg: dict) -> None:
     elif not isinstance(cfg.get("sub_plot") or "", str):
         fail(f"sub_plot 必须是字符串，实际是 {type(cfg.get('sub_plot')).__name__}")
 
-    fs = cfg.get("feishu") or {}
-    for key in ("app_token", "biz_app_token"):
-        if not str(fs.get(key) or "").strip():
-            fail(f"feishu.{key} 是空的")
-    tables = fs.get("tables") or {}
-    # v2.7: units 表已退出查询链路，不再是必填
-    for key in ("points", "rules", "records"):
-        if not str(tables.get(key) or "").strip():
-            fail(f"feishu.tables.{key} 是空的")
+    if not (cfg.get("hub") or {}).get("enabled", False):
+        fs = cfg.get("feishu") or {}
+        for key in ("app_token", "biz_app_token"):
+            if not str(fs.get(key) or "").strip():
+                fail(f"feishu.{key} 是空的")
+        tables = fs.get("tables") or {}
+        # v2.7: units 表已退出查询链路，不再是必填
+        for key in ("points", "rules", "records"):
+            if not str(tables.get(key) or "").strip():
+                fail(f"feishu.tables.{key} 是空的")
 
     ai = cfg.get("ai_provider") or {}
     for key in ("type", "base_url", "model"):

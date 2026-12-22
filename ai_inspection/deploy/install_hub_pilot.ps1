@@ -18,11 +18,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Enrollment did not complete' }
     & $python -X utf8 deploy/set_env.py --self-check --config config.yaml
     if ($LASTEXITCODE -ne 0) { throw 'Client self-check failed' }
-    & sc.exe create $service binPath= ('"' + $wrapper + '"') start= demand
+    & $wrapper install $service $python
     if ($LASTEXITCODE -ne 0) { throw 'Service registration failed' }
     try {
+        Set-Service -Name $service -StartupType Manual
+        New-Item -ItemType Directory -Path (Join-Path $root 'logs') -Force | Out-Null
         $settings = [ordered]@{
-            Application = $python
             AppDirectory = $root
             AppParameters = 'deploy\set_env.py --as-service --config config.yaml'
             AppStdout = (Join-Path $root 'logs\service.out.log')
@@ -32,6 +33,7 @@ try {
             & $wrapper set $service $name $settings[$name]
             if ($LASTEXITCODE -ne 0) { throw "Service setting failed: $name" }
         }
+        Set-Content -LiteralPath (Join-Path $PSScriptRoot "service_name.txt") -Value $service -Encoding ASCII
         Set-Service -Name $service -StartupType Automatic
         Start-Service -Name $service
     } catch {

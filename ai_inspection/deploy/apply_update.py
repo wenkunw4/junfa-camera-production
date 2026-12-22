@@ -438,9 +438,23 @@ class _NotReady(Exception):
 
 
 def _self_check_problems(output: str) -> str:
-    """从自检输出里摘出「自检失败: …」那几行，写进飞书的升级结果"""
-    lines = [ln.split("自检失败:", 1)[1].strip() for ln in output.splitlines() if "自检失败:" in ln]
-    return "；".join(lines[:5])
+    """提取当前中台转发自检失败原因，不上报完整日志。"""
+    lines = []
+    for line in output.splitlines():
+        match = re.search(r"(?:转发)?自检失败[:：]\s*(.+)", line)
+        if match:
+            detail = match.group(1).strip()
+        elif "中台模型配置不完整" in line:
+            detail = "中台模型配置不完整，请检查状态、接口地址、模型和 Key"
+        elif "转发终端与中台登记地块不一致" in line:
+            detail = "转发终端与中台登记地块不一致"
+        else:
+            continue
+        detail = re.sub(r"(?i)(?:rtsps?|https?)://\S+", "[地址已隐藏]", detail)
+        detail = re.sub(r"(?i)(?:bearer\s+|(?:token|password|api[_ ]?key)\s*[:=]\s*)\S+", "[凭据已隐藏]", detail)
+        if detail not in lines:
+            lines.append(detail)
+    return "；".join(lines[:5])[:400]
 
 
 def relaunch_detached() -> bool:
@@ -684,7 +698,7 @@ def main() -> int:
                 proc = run(cmd, timeout=timeout, cwd=new_dir)
             except subprocess.TimeoutExpired:
                 if label == "self-check":
-                    # 飞书或大模型网关慢，不是包坏了：中止这一次、不拉黑
+                    # 自检超时：中止这一次、不拉黑
                     raise _NotReady(f"自检超过 {timeout} 秒没跑完") from None
                 raise
             output = (proc.stdout or "") + (proc.stderr or "")
@@ -694,7 +708,7 @@ def main() -> int:
             if proc.returncode != 0:
                 raise RuntimeError(f"{label} 失败（exit={proc.returncode}）")
     except _NotReady as e:
-        reason = f"飞书表或大模型还没就绪，本次不升级（不拉黑，下次检查自动再试）: {e}"
+        reason = f"中台转发自检未通过，保留旧版本，下次检查自动重试。原因：{e}"
         log(f"⏸ {reason}（老服务未受影响）")
         write_result(new_dir, version, old_version, record_id, False, reason, mirror=old_dir)
         return 1

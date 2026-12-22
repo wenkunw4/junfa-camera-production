@@ -160,6 +160,14 @@ internal static class HubSetup
             if (previous.plot != ticket.plot || previous.sub_plot != ticket.sub_plot)
                 throw new IOException("此电脑已有其他地块的待完成安装，请重新选择原地块。");
             ticket = previous;
+            var setupFile = new FileInfo(setup);
+            if ((setupFile.Exists && (setupFile.Attributes & FileAttributes.ReparsePoint) != 0) ||
+                (File.GetAttributes(target) & FileAttributes.ReparsePoint) != 0 ||
+                (File.GetAttributes(Path.GetDirectoryName(setup)) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("待完成安装目录包含重定向，请核对安装目录。");
+            using (var data = Assembly.GetExecutingAssembly().GetManifestResourceStream("client.zip"))
+            using (var archive = new ZipArchive(data, ZipArchiveMode.Read))
+                archive.GetEntry("deploy/install_hub_pilot.ps1").ExtractToFile(setup, true);
         }
         else
         {
@@ -199,7 +207,7 @@ internal static class HubSetup
         {
             process.WaitForExit();
             if (process.ExitCode != 0)
-                throw new InvalidOperationException("安装已停止。请按上方提示补齐后台配置，然后重新打开本安装包并选同一地块。");
+                throw new InvalidOperationException("安装已停止。请查看上方具体错误，然后重新打开本安装包并选同一地块。");
         }
         File.Delete(checkpoint);
         Console.WriteLine("巡检服务已启动。请在管理后台核对本地块的版本和最近心跳。");

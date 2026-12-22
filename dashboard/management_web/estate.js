@@ -10,6 +10,7 @@ window.EstateView = (() => {
     for(const [re,key] of [[/车库|停车|地库|地下|负[一二三1-3]/,'地下车库'],[/门岗|大门|入口|出口|[东西南北]门|出入/,'出入口'],[/游乐|儿童|球场|健身/,'活动区'],[/花园|景观|广场|水景|园林/,'花园'],[/通道|外围|围墙|道路|主干道/,'道路周界']]) if(re.test(s)) return key;
     return '待定位';
   }
+  let custom=false, lot=0, siteRows=[];
   let panel, canvas, ctx, observer, exit, inspect, ledger, plot, rows=[], groups=[], hits=[], active='', filter='all', search='', generation=0;
   let pinPage=0;
   let yaw=-.55, tilt=.53, zoom=1, dx=0, dy=0, drag, frame;
@@ -74,16 +75,30 @@ window.EstateView = (() => {
       drag=null;
     };
   }
-  function reset(){yaw=-.55;tilt=.53;zoom=1;dx=dy=0;schedule()}
+  function reset(){yaw=custom?(lot===3?-1.14:lot===2?.65:-.65):-.55;tilt=custom ? (lot===2 ? .43 : .72) : .53;zoom=1;dx=dy=0;schedule()}
   async function showCamera(row){
     if(document.fullscreenElement)await document.exitFullscreen();
     inspect(row);
   }
   function choose(key){active=active===key?'':key;pinPage=0;reset();render()}
-  function close(){generation++;if(panel){cruise(false);panel.hidden=true;rows=[];groups=[];el('list').replaceChildren();drag=null}}
+  function close(){generation++;if(panel){cruise(false);panel.hidden=true;siteRows=[];rows=[];groups=[];el('list').replaceChildren();drag=null}}
   async function open(site,fetchJson,back,callbacks,refresh){
     if(!panel)init();
     if(!refresh||plot!==site.plot||panel.hidden){
+      custom=!!window.Yitianfeng&&/逸天峰/.test(site.plot);
+      const fixed=custom?window.Yitianfeng.parcel(site.plot):0;
+      lot=fixed||(custom?window.Yitianfeng.parcel(document.getElementById('sub-plot')?.value):0);
+      siteRows=[];
+      panel.querySelector('header small').textContent=custom?'参考图复原 · 楼高及景观为估算':'示意模型 · 按名称归区，非实际坐标';
+      el('tools').querySelectorAll('[data-lot]').forEach(b=>b.remove());
+      if(custom&&!fixed){
+        for(const n of [0,3,2]){
+          const btn=text('button',n?n+'地块':'总览');
+          btn.dataset.lot=n;
+          btn.onclick=()=>{lot=n;active='';pinPage=0;reset();regroup()};
+          el('tools').insertBefore(btn,el('top'));
+        }
+      }
       active=search=el('search').value='';filter='all';rows=[];groups=[];reset();
       for(const key of ['list','stats','zones','area'])el(key).replaceChildren();
       el('count').textContent='正在读取点位…';
@@ -101,19 +116,32 @@ window.EstateView = (() => {
         if(data.length>=result.total)break;
         if(!result.rows.length)throw Error('点位清单已变化，请刷新');
       }
-      rows=Array.from(new Map(data.map(r=>[r.id,r])).values());
-      const multi=new Set(rows.map(r=>r.sub_plot)).size>1;
-      const map=new Map();
-      for(const r of rows){
-        const area=zone(r.name);
-        r.area=(multi?(r.sub_plot||'未分区')+' / ':'')+area;
-        if(!map.has(r.area))map.set(r.area,{key:r.area,area,rows:[]});
-        map.get(r.area).rows.push(r);
-      }
-      groups=[...map.values()].sort((a,b)=>a.key.localeCompare(b.key,'zh-CN',{numeric:true}));
-      if(!map.has(active))active='';
-      render();
+      siteRows=Array.from(new Map(data.map(r=>[r.id,r])).values());
+      regroup();
     }catch(err){if(seq===generation)el('count').textContent='点位读取失败，请刷新 · '+err.message}
+  }
+  function regroup(){
+    if(custom){
+      el('tools').querySelectorAll('[data-lot]').forEach(b=>{
+        b.classList.toggle('chosen',Number(b.dataset.lot)===lot);
+        b.setAttribute('aria-pressed',String(Number(b.dataset.lot)===lot));
+      });
+    }
+    rows=lot?siteRows.filter(r=>{
+      const {parcel,plan}=window.Yitianfeng;
+      return (parcel(r.sub_plot)||plan.find(b=>zone(r.name)===b.id+'栋')?.lot)===lot;
+    }):siteRows;
+    const multi=!custom&&new Set(rows.map(r=>r.sub_plot)).size>1;
+    const map=new Map();
+    for(const r of rows){
+      const area=zone(r.name);
+      r.area=(multi?(r.sub_plot||'未分区')+' / ':'')+area;
+      if(!map.has(r.area))map.set(r.area,{key:r.area,area,rows:[]});
+      map.get(r.area).rows.push(r);
+    }
+    groups=[...map.values()].sort((a,b)=>a.key.localeCompare(b.key,'zh-CN',{numeric:true}));
+    if(!map.has(active))active='';
+    render();
   }
   function match(r){return (filter==='all'||bucket(r)===filter)&&[r.name,r.code,r.area].join(' ').toLowerCase().includes(search)}
   function render(){
@@ -153,6 +181,10 @@ window.EstateView = (() => {
       canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
     }
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+    if(custom){
+      hits=window.Yitianfeng.draw(ctx,{W,H,yaw,tilt,zoom,dx,dy,lot,groups,active});
+      return;
+    }
     const c=ctx,C=Math.cos(yaw),S=Math.sin(yaw),T=Math.sin(tilt),U=Math.cos(tilt);
     const blocks=groups.filter(g=>g.area.endsWith('栋'));
     const outside=groups.filter(g=>!blocks.includes(g)&&g.area!=='待定位');
