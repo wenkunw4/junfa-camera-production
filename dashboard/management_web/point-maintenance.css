@@ -104,3 +104,12 @@ button.audit-card:hover {border-color:var(--green)}
 .point-main .filters>label,.point-main .filters>input[type=search],.point-main .filters>input#search{flex:1 1 195px;min-width:0}
 .point-main .filters>input[type=search],.point-main .filters>input#search{border:1px solid #cbd9d7;border-radius:7px;padding:10px}
 .point-main .point-filters label,.point-main .point-filters select{min-width:0}
+
+#audit-form h2,#audit-form summary{font-size:17px;color:#185548;margin:20px 0 12px;border-top:1px solid #deebe6;padding-top:18px}
+#audit-form h2:first-child{border:none;margin-top:0;padding:0}
+#audit-form summary{cursor:pointer}
+#audit-form textarea,#audit-form pre{box-sizing:border-box;width:100%;border:1px solid #bfd9d1;background:#f7fbfa;border-radius:10px;line-height:1.7;font-size:14px;padding:14px;white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0}
+#audit-form .point-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#audit-form .point-actions:last-child{position:sticky;bottom:0;justify-content:flex-end;background:white;padding:12px 0;border-top:1px solid #deebe6}
+#audit-form #tokens button{font-size:12px;padding:5px 8px}
+#audit-form :is(small,p,#probe-result,#prompt-state){font-size:13px;color:#526d68;overflow-wrap:anywhere}

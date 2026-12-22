@@ -28,6 +28,38 @@
     ai_pending: '等待分析',
   };
 
+  function projectLayer(sites, coords) {
+    const groups = new Map(), positions = Object.create(null);
+    for (const site of sites) {
+      if (!site.plot) continue;
+      const project = site.project || '';
+      const key = project || '未归属 · '+site.plot;
+      if (!groups.has(key)) groups.set(key, {plot:key, project, members:[], machines:[],
+        lng:0, lat:0, mapped:0, success:0, rounds:0});
+      const group = groups.get(key);
+      group.members.push(site.plot);
+      for (const field of ['total','healthy','offline','unknown','incomplete','unlaunched','offline_total','pending_events','missing']) {
+        group[field] = (group[field] || 0) + Number(site[field] || 0);
+      }
+      group.success += site.daily_analysis?.success || 0;
+      group.rounds += site.daily_analysis?.total || 0;
+      for (const machine of site.machines || []) {
+        if (!group.machines.some(m=>m.id===machine.id)) group.machines.push(machine);
+      }
+      const pos = coords[site.plot];
+      if (+pos?.lng && +pos?.lat) {
+        group.lng += +pos.lng;
+        group.lat += +pos.lat;
+        group.mapped++;
+      }
+    }
+    for (const g of groups.values()) {
+      positions[g.plot] = {district:g.members.length+' 个地块 · '+g.mapped+' 个有坐标',
+        ...(g.mapped ? {lng:g.lng/g.mapped, lat:g.lat/g.mapped} : {})};
+    }
+    return {sites:[...groups.values()], coords:positions};
+  }
+
   function createController() {
     const $ = id => (typeof document !== 'undefined' ? document.getElementById(id) : null);
     const isHideHealth = () => !!(typeof window !== 'undefined' && window.TwinDisplay?.hideHealthMetrics);
@@ -65,12 +97,35 @@
       return body;
     }
 
+    let layer = {sites:[], coords:{}}, project='', atProjects=false;
+    function rebuildLayer(plot=state.lastScopePlot) {
+      const sites=state.snapshot?.sites || [];
+      atProjects=!project && !plot && sites.some(s=>s.project);
+      layer=atProjects ? projectLayer(sites,state.coords) : {sites,coords:state.coords};
+      const label=atProjects?'项目':'地块';
+      if ($('ov3d-title')) $('ov3d-title').textContent=project ? project+' · 地块' : '昆明'+label+' 3D 实时态势';
+      if ($('ov3d-list-title')) $('ov3d-list-title').textContent=label+'实时态势';
+      if ($('ov3d-project-back')) $('ov3d-project-back').hidden=!project;
+      if ($('ov3d-search')) {
+        $('ov3d-search').placeholder=atProjects?'搜索项目或地块…':'搜索地块或区县…';
+        $('ov3d-search').setAttribute('aria-label',$('ov3d-search').placeholder);
+      }
+    }
+
+    function drill(name) {
+      if (!atProjects) return selectPlot(name);
+      const group=layer.sites.find(g=>g.plot===name);
+      if (!group) return;
+      if (!group.project) return selectPlot(group.members[0]);
+      callbacks.onProject?.(group.project);
+    }
+
     function filteredSites() {
-      const all = (state.snapshot?.sites || []).filter(s => s.plot);
+      const all = (layer.sites || []).filter(s => s.plot);
       return all.filter(s => {
         if (state.statusFilter === 'healthy' && !s.healthy) return false;
         if (state.statusFilter === 'offline' && !s.offline_total) return false;
-      if (state.statusFilter === 'unknown' && !s.unknown) return false;
+        if (state.statusFilter === 'unknown' && !s.unknown) return false;
         if (state.statusFilter === 'incomplete' && !(s.incomplete > 0)) return false;
         if (state.statusFilter === 'unlaunched' && !(s.unlaunched > 0)) return false;
         return true;
@@ -95,11 +150,14 @@
 
     function renderScopeSummary() {
       const sites = filteredSites();
-      const mapped = sites.filter(s => state.coords[s.plot]?.lng && state.coords[s.plot]?.lat).length;
+      const mapped = sites.filter(s => layer.coords[s.plot]?.lng && layer.coords[s.plot]?.lat).length;
       const s = state.snapshot?.summary || {};
       const badge = $('ov3d-scope-badge');
       if (badge) {
-        badge.textContent = `${fmtCount(mapped)}/${fmtCount(sites.length)} 地块已落图`;
+        const unassigned = atProjects ? sites.filter(s=>!s.project).length : 0;
+        const unit = atProjects ? (unassigned?'组':'项目') : '地块';
+        badge.textContent = `${fmtCount(mapped)}/${fmtCount(sites.length)} ${unit}已落图 · ${atProjects?'项目':'地块'}列表 ›`;
+        badge.title = (unassigned ? unassigned+' 个未归属地块单独展示。' : '')+'点击展开或收起列表';
       }
       const kpis = $('ov3d-kpis');
       if (kpis && state.snapshot) {
@@ -132,8 +190,8 @@
       const q = state.search.trim().toLowerCase();
       const list = sites.filter(s => {
         if (!q) return true;
-        const meta = state.coords[s.plot] || {};
-        return (s.plot || '').toLowerCase().includes(q) ||
+        const meta = layer.coords[s.plot] || {};
+        return s.members?.some(name=>name.toLowerCase().includes(q)) || (s.plot || '').toLowerCase().includes(q) ||
           (meta.district || '').toLowerCase().includes(q) ||
           (meta.project || '').toLowerCase().includes(q);
       });
@@ -154,12 +212,20 @@
       const maxTotal = Math.max(1, ...list.map(x => x.total || 0));
       listEl.innerHTML = list.length
         ? list.map(s => {
-          const meta = state.coords[s.plot] || {};
+          const meta = layer.coords[s.plot] || {};
           const rate = fmtPct(s.healthy, s.total);
           const onM = (s.machines || []).filter(m => m.online).length;
           const totM = (s.machines || []).length;
           const total = Math.max(1, s.total);
           const active = s.plot === state.selectedPlot ? ' active' : '';
+          if (s.members) {
+            return `<button type="button" class="ov3d-plot-row" data-ov3d-plot="${esc(s.plot)}">
+              <div class="ov3d-plot-top"><span class="ov3d-plot-name">${esc(s.plot)}</span><b>${fmtCount(s.total)} 路</b></div>
+              <div class="ov3d-plot-sub"><span>${esc(meta.district)}</span><span>待处置 ${fmtCount(s.pending_events)}</span></div>
+              <div class="ov3d-plot-sub"><span>今日分析 ${s.rounds?fmtPct(s.success,s.rounds,2):'—'}</span><span>${fmtCount(s.rounds)} 轮</span></div>
+              <div class="ov3d-mini-bar"><span style="width:${100*s.total/maxTotal}%;background:#2dd8aa"></span></div>
+            </button>`;
+          }
           if (hideHealth) {
             const subTag = s.pending_events
               ? `<b class="ov3d-t-incomplete">待处置 ${s.pending_events}</b>`
@@ -216,7 +282,7 @@
     function syncStageData() {
       renderScopeSummary();
       if (!stage || !geoLoaded || !state.snapshot) return;
-      stage.setData(filteredSites(), state.coords);
+      stage.setData(filteredSites(), layer.coords);
     }
 
     function renderTooltip(plotName, clientX, clientY) {
@@ -226,12 +292,18 @@
         if (tip) tip.hidden = true;
         return;
       }
-      const s = (state.snapshot.sites || []).find(x => x.plot === plotName);
+      const s = (layer.sites || []).find(x => x.plot === plotName);
       if (!s) { tip.hidden = true; return; }
-      const meta = state.coords[plotName] || {};
+      const meta = layer.coords[plotName] || {};
       const onM = (s.machines || []).filter(m => m.online).length;
       const totM = (s.machines || []).length;
-      tip.innerHTML = isHideHealth()
+      if (s.members) {
+        tip.innerHTML = `<div class="ov3d-tip-title">${esc(s.plot)}</div>
+          <div class="ov3d-tip-sub">${esc(meta.district)} · 摄像头 ${fmtCount(s.total)} 路</div>
+          <div class="ov3d-tip-grid"><div>在线 <b>${s.healthy}</b></div><div>离线 <b>${s.offline_total}</b></div><div>待确认 <b>${s.unknown}</b></div></div>
+          <div class="ov3d-tip-foot">今日分析成功率 ${s.rounds?fmtPct(s.success,s.rounds,2):'—'} · 待处置 ${s.pending_events} 件</div>
+          <div class="ov3d-tip-sub">点击查看${s.project?'所属地块':'地块详情'}</div>`;
+      } else tip.innerHTML = isHideHealth()
         ? `
           <div class="ov3d-tip-title">${esc(s.plot)}</div>
           <div class="ov3d-tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')}</div>
@@ -402,6 +474,7 @@
         ]);
         state.geo = geo;
         state.coords = meta.coords || {};
+        rebuildLayer();
         geoLoaded = true;
         if (!stage) {
           stage = new window.CommandScreen3D.Kunming3DStage(canvas, {
@@ -409,7 +482,7 @@
             zoomBoost: 1.44,
             offsetX: 0,
             onHover: (plot, x, y) => renderTooltip(plot, x, y),
-            onSelect: plot => selectPlot(plot, { fly: true }),
+            onSelect: drill,
             onAutoOrbitChange: on => $('ov3d-orbit')?.classList.toggle('active', on),
           });
           stage.setPaused(!visible || !!state.selectedPlot);
@@ -438,8 +511,8 @@
         callbacks.onMetric?.(key);
       };
       $('ov3d-scope-badge').onclick=()=>{
-        if($('ov3d-rail').classList.contains('collapsed'))$('ov3d-rail-toggle').click();
-        $('ov3d-search').focus();
+        $('ov3d-rail-toggle').click();
+        if(!$('ov3d-rail').classList.contains('collapsed')) $('ov3d-search').focus();
       };
       document.querySelectorAll('.ov3d-legend span').forEach((el,i)=>{
         const key=['healthy','offline','incomplete','unlaunched','unknown'][i];
@@ -474,9 +547,10 @@
 
       $('ov3d-plot-list')?.addEventListener('click', e => {
         const row = e.target.closest('[data-ov3d-plot]');
-        if (row) selectPlot(row.dataset.ov3dPlot, { fly: true });
+        if (row) drill(row.dataset.ov3dPlot);
       });
 
+      $('ov3d-project-back')?.addEventListener('click', () => callbacks.onProject?.(''));
       $('ov3d-detail-back')?.addEventListener('click', () => selectPlot(null));
 
       $('ov3d-cam-filter')?.addEventListener('change', e => {
@@ -564,8 +638,16 @@
       }
     }
 
-    function update(snapshot, { canManage = false, selectedPlot = '' } = {}) {
+    function update(snapshot, { canManage = false, selectedProject = '', selectedPlot = '' } = {}) {
+      const changedProject=project!==selectedProject;
+      project=selectedProject;
+      if (changedProject) {
+        state.search='';
+        if ($('ov3d-search')) $('ov3d-search').value='';
+        if ($('ov3d-tooltip')) $('ov3d-tooltip').hidden=true;
+      }
       state.snapshot = snapshot;
+      rebuildLayer(selectedPlot);
       window.TwinDisplay.update(snapshot,state.coords,p=>selectPlot(p.plot),callbacks.onMetric);
       state.canManage = !!canManage;
       if (visible) ensureGeography();
@@ -573,6 +655,7 @@
       renderPlotList();
       syncStageData();
 
+      if (changedProject && !selectedPlot) stage?.fitToData();
       if (selectedPlot && selectedPlot !== state.lastScopePlot) {
         state.lastScopePlot = selectedPlot;
         selectPlot(selectedPlot, { fly: true });
@@ -587,7 +670,7 @@
       }
     }
 
-    return { init, setVisible, update, selectPlot, syncTheme };
+    return { init, setVisible, update, selectPlot, syncTheme, projectLayer };
   }
 
   return createController();

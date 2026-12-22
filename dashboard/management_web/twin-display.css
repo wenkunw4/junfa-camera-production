@@ -279,3 +279,11 @@
 #overview-3d-panel.twin-light .ov3d-t-offline{color:#b63c31}
 #overview-3d-panel.twin-light .ov3d-t-incomplete{color:#905b07}
 #overview-3d-panel.twin-light #twin-modal #twin-dismiss{color:#1b4658}
+
+#ov3d-project-back{border:1px solid #65b6ab;background:transparent;border-radius:6px;color:inherit;padding:4px 7px;cursor:pointer}
+#ov3d-project-back:hover{background:#218e81;color:white}
+#ov3d-title{max-width:22cqw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ov3d-title-row{flex-wrap:wrap}
+
+#ov3d-scope-badge{cursor:pointer}
+#ov3d-scope-badge:hover{text-decoration:underline}

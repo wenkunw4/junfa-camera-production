@@ -119,7 +119,7 @@ def test_audit_client_ollama_and_openai():
             self.payload = payload
             self.last = None
 
-        def post(self, url, json=None, headers=None, timeout=None):
+        def post(self, url, json=None, headers=None, timeout=None, allow_redirects=False):
             self.last = {"url": url, "json": json, "headers": headers, "timeout": timeout}
             return FakeResp(self.payload)
 
@@ -388,3 +388,19 @@ def test_manage_cli_audit_once_report_and_daily(client, machine, conn, cfg, stor
     assert manage.main(["audit-daily-report", "--date", now.now().date().isoformat()]) == 0
     out3 = capsys.readouterr().out
     assert "昨日误判识别与影子审核日报" in out3 and "拟拦截误判 1（100.0%）" in out3
+
+
+def test_separate_review_templates():
+    import pytest
+    values = ai_audit.validate_settings({
+        "prompt_template": ai_audit.DEFAULT_PROMPT_TMPL,
+        "recovery_template": ai_audit.RECOVERY_PROMPT_TMPL,
+        "daily_report_hour": -1, "max_crops": 0,
+    })
+    assert values["max_crops"] == 0
+    text = ai_audit.build_recovery_prompt({"plot": "示例"}, has_orig=True, has_crops=False,
+        orig_seen="地面杂物", template="{orig_seen} / {image_hint} / {rule_criteria}")
+    assert text.startswith("地面杂物 / ")
+    for bad in ["{image_hint}", "{{image_hint}} {rule_criteria}", "{image_hint} {rule_criteria} {labels}"]:
+        with pytest.raises(ValueError):
+            ai_audit.validate_settings({"recovery_template": bad})

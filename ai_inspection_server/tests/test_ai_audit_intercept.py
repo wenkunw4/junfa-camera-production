@@ -412,6 +412,34 @@ def test_dashboard_audit_settings_records_rescue_and_rule_editor(conn, ctx, stor
     )
     assert ok.status_code == 200 and ok.json()["mode"] == "block"
 
+    # Catalog selection must reach the live client without returning the stored credential.
+    from dashboard.app.api import model_library, point_maintenance
+    monkeypatch.setattr(point_maintenance, "_vault", lambda: ctx.vault)
+    monkeypatch.setattr(model_library, "catalog", lambda c: {"test": dict(
+        name="测试视觉", provider="custom", model="vision", base="https://example.test/v1")})
+    monkeypatch.setattr(model_library, "inventory", lambda c, items: model_library.public(items))
+    monkeypatch.setenv("DASH_MODEL_TEST_BASES", "https://example.test/v1")
+    url = "/api/manage/hub/audit/settings"
+    settings = dash.get(url).json()
+    ref = next(iter(settings["models"]))
+    payload = dict(previous=settings["values"], values=settings["values"], choice=dict(ref=ref))
+    headers = {"X-Admin-Intent": "maintain-hub"}
+    assert dash.put(url, headers=headers, json=payload).status_code == 422
+    payload["choice"]["secret"] = "audit-test-secret"
+    assert dash.put(url, headers=headers, json=payload).status_code == 200
+    saved = dash.get(url)
+    assert "audit-test-secret" not in saved.text and '"token"' not in saved.text
+    assert saved.json()["selected"] == ref
+    assert dash.put(url, headers=headers, json=payload).status_code == 409
+    cfg = ai_audit.effective_config(conn, ctx.cfg.audit)
+    ctx.auditor = ai_audit.AuditClient(ctx.cfg.audit)
+    active = ai_audit._current_client(ctx, cfg)
+    assert active.cfg.model == "vision" and active.cfg.api_key == "audit-test-secret"
+    assert active.cfg.provider == "openai" and active._sess is ctx.auditor._sess
+    assert dash.put(url, headers=headers, json=dict(previous=saved.json()["values"],
+                    values=settings["values"], choice=dict(ref=""))).status_code == 200
+    assert ai_audit.effective_config(conn, ctx.cfg.audit).model == ctx.cfg.audit.model
+
     # 3. 拦截一条事件 + 验证列表与人工捞回
     ctx.auditor = FakeAuditClient([
         ai_audit.AuditResponse('{"verdict":"误判","what_seen":"反光","reason":"地面反光"}', 1300, 40, 4100),

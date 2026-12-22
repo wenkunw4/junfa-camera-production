@@ -45,6 +45,11 @@ MAX_RAW_RESPONSE = 2000
 MAX_TEMPLATE_LEN = 4000
 
 INT_SETTING_BOUNDS = {
+    "max_crops": ("局部放大图上限", 0, 2),
+    "cooldown_sec": ("影子审核间隔", 1, 600),
+    "max_attempts": ("影子审核尝试次数", 1, 5),
+    "retry_delay_sec": ("影子审核重试间隔", 10, 3600),
+    "daily_report_hour": ("日报发送小时", -1, 23),
     "timeout_sec": ("单次推理超时（秒）", 10, 180),
     "max_block_wait_sec": ("最长拦截等待（秒）", 30, 600),
     "auditor_stale_sec": ("审核进程失联兜底（秒）", 20, 600),
@@ -161,7 +166,7 @@ def validate_settings(values: Any) -> dict:
     """校验管理后台提交的 AI 二审动态配置，返回规范化字典。"""
     if not isinstance(values, dict):
         raise ValueError("审核配置必须为 JSON 对象")
-    allowed = {"mode", "prompt_template", *INT_SETTING_BOUNDS.keys()}
+    allowed = {"mode", "prompt_template", "recovery_template", *INT_SETTING_BOUNDS.keys()}
     unknown = set(values.keys()) - allowed
     if unknown:
         raise ValueError("含有未开放维护的审核配置项：" + "、".join(sorted(unknown)))
@@ -171,19 +176,31 @@ def validate_settings(values: Any) -> dict:
         if mode not in VALID_MODES:
             raise ValueError("审核模式仅支持 off / shadow / block")
         cleaned["mode"] = mode
-    if "prompt_template" in values and values["prompt_template"] is not None:
-        tmpl = str(values["prompt_template"]).strip()
-        if tmpl:
-            if len(tmpl) > MAX_TEMPLATE_LEN:
-                raise ValueError(f"全局审核模板长度不能超过 {MAX_TEMPLATE_LEN} 字")
-            missing = [p for p in _REQUIRED_PLACEHOLDERS if p not in tmpl]
-            if missing:
-                raise ValueError("全局审核模板必须包含占位符：" + "、".join(missing))
-            try:
-                tmpl.format(**_DUMMY_FMT)
-            except Exception as exc:  # noqa: BLE001
-                raise ValueError(f"全局审核模板占位符格式无效：{exc}") from None
-            cleaned["prompt_template"] = tmpl
+    from string import Formatter
+    for key, title in (("prompt_template", "告警审核"), ("recovery_template", "恢复审核")):
+        tmpl = str(values.get(key) or "").strip()
+        if not tmpl:
+            continue
+        if len(tmpl) > MAX_TEMPLATE_LEN:
+            raise ValueError(f"{title}模板长度不能超过 {MAX_TEMPLATE_LEN} 字")
+        fields = set(_DUMMY_FMT)
+        if key == "recovery_template":
+            fields = (fields - {"category", "labels"}) | {"orig_seen"}
+        try:
+            tokens = list(Formatter().parse(tmpl))
+        except ValueError:
+            raise ValueError(f"{title}模板格式无效，JSON 大括号请写成双括号") from None
+        used = set()
+        for _, name, spec, conversion in tokens:
+            if name is None:
+                continue
+            if name not in fields or spec or conversion:
+                raise ValueError(f"{title}模板含无效变量：{name}")
+            used.add(name)
+        missing = [p for p in _REQUIRED_PLACEHOLDERS if p[1:-1] not in used]
+        if missing:
+            raise ValueError(f"{title}模板必须包含占位符：" + "、".join(missing))
+        cleaned[key] = tmpl
     for name, (label, lower, upper) in INT_SETTING_BOUNDS.items():
         if name in values and values[name] is not None:
             val = values[name]
@@ -205,7 +222,11 @@ def read_settings(conn, *, use_cache: bool = False) -> dict:
     data = {}
     if raw:
         try:
-            data = validate_settings(json.loads(raw))
+            stored = json.loads(raw)
+            target = stored.pop("_target", None) if isinstance(stored, dict) else None
+            data = validate_settings(stored)
+            if target:
+                data["_target"] = target
         except (ValueError, TypeError):
             log.error("AI 二审动态配置格式无效，沿用启动配置")
             data = {}
@@ -235,6 +256,13 @@ def effective_config(conn, base: AuditConfig, *, use_cache: bool = False) -> Aud
         eff.mode = (eff.mode or "shadow").strip().lower()
         if eff.mode == "off":
             eff.enabled = False
+    if "_target" in ov:
+        target = ov["_target"]
+        eff.provider, eff.model, eff.base_url = "openai", target["model"], target["base"]
+        eff.api_key = ""
+        eff.audit_token = target["token"]
+    if "recovery_template" in ov:
+        eff.recovery_template = ov["recovery_template"]
     if "prompt_template" in ov:
         eff.prompt_template = ov["prompt_template"]
     for name in INT_SETTING_BOUNDS:
@@ -282,6 +310,21 @@ class AuditResponse:
     cost_ms: int = 0
 
 
+def _current_client(ctx, cfg):
+    # Reuse the HTTP session, but bind each review to its own settings snapshot.
+    client = ctx.auditor
+    if client is not None and not hasattr(client, "_sess"):
+        return client
+    token = getattr(cfg, "audit_token", "")
+    if token:
+        cfg = copy.copy(cfg)
+        auth = ctx.vault.open(token)
+        if (auth["base"], auth["model"]) != (cfg.base_url, cfg.model):
+            raise ValueError("审核模型凭据与接口不匹配")
+        cfg.api_key = auth["secret"]
+    return AuditClient(cfg, on_call=ctx.log_call, session=client._sess if client else None)
+
+
 class AuditClient:
     """支持本地 Ollama（/api/chat）及 OpenAI 兼容视觉接口（/chat/completions）。"""
 
@@ -318,7 +361,7 @@ class AuditClient:
             headers["Authorization"] = "Bearer " + self.cfg.api_key
         t0 = time.monotonic()
         try:
-            r = self._sess.post(url, json=payload, headers=headers, timeout=(5, timeout_sec))
+            r = self._sess.post(url, json=payload, headers=headers, timeout=(5, timeout_sec), allow_redirects=False)
             r.raise_for_status()
             data = r.json()
             ms = int((time.monotonic() - t0) * 1000)
@@ -354,7 +397,7 @@ class AuditClient:
             headers["Authorization"] = "Bearer " + self.cfg.api_key
         t0 = time.monotonic()
         try:
-            r = self._sess.post(url, json=payload, headers=headers, timeout=(5, timeout_sec))
+            r = self._sess.post(url, json=payload, headers=headers, timeout=(5, timeout_sec), allow_redirects=False)
             r.raise_for_status()
             data = r.json()
             ms = int((time.monotonic() - t0) * 1000)
@@ -725,7 +768,7 @@ def build_prompt(ev: dict, boxes: List[dict], image_count: int, *,
 
 
 def build_recovery_prompt(ev: dict, *, has_orig: bool, has_crops: bool,
-                          orig_seen: str = "", conn=None, guard_zoom: bool = False) -> str:
+                          orig_seen: str = "", conn=None, guard_zoom: bool = False, template: str = "") -> str:
     site = cells.site_label(ev["plot"], ev.get("sub_plot") or "")
     if has_orig and has_crops and guard_zoom:
         image_hint = "第1张为整改前全景报警图，第2张为最新恢复全景图，第3张为整改前岗亭/值守区提亮放大图，第4张为恢复图同一位置提亮放大图"
@@ -736,7 +779,7 @@ def build_recovery_prompt(ev: dict, *, has_orig: bool, has_crops: bool,
     else:
         image_hint = "仅提供最新恢复全景图，请审视画面确认原违规问题是否已不存在"
     rule_criteria = _rule_criteria_for_event(conn, ev)
-    return RECOVERY_PROMPT_TMPL.format(
+    return (template or RECOVERY_PROMPT_TMPL).format(
         image_hint=image_hint,
         site=site,
         point_name=ev.get("point_name") or ev.get("point_key") or "-",
@@ -948,10 +991,10 @@ def audit_recovery_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
     prompt = build_recovery_prompt(
         ev, has_orig=has_orig, has_crops=has_crops,
         orig_seen=(orig_audit or {}).get("what_seen") or "", conn=conn,
-        guard_zoom=bool(guard_post_box and has_crops),
+        guard_zoom=bool(guard_post_box and has_crops), template=cfg.recovery_template,
     )
-    auditor = ctx.auditor or AuditClient(cfg, on_call=ctx.log_call)
     try:
+        auditor = _current_client(ctx, cfg)
         res = _ask_auditor(auditor, prompt, imgs, cfg.timeout_sec)
     except Exception as e:  # noqa: BLE001
         err = ("%s: %s" % (type(e).__name__, e))[:512]
@@ -1023,7 +1066,7 @@ def run_recovery_block_step(conn, ctx: runtime.Ctx, store,
             conn,
             f"audit-breaker:{now:%Y%m%d%H}",
             f"AI 二审连续失败 {breaker.consecutive_failures} 次，已触发熔断冷却 {breaker.pause_sec} 秒，"
-            f"期间自动降级放行，请检查本机 Ollama（{cfg.model}）。最近报错：{row.get('last_error', '')[:120]}",
+            f"期间自动降级放行，请检查审核模型（{cfg.model}）。最近报错：{row.get('last_error', '')[:120]}",
         )
     events.release_recovery_after_audit(conn, ctx, event_id, events.AUDIT_FALLBACK_PASSED, store=store)
     return f"rec:{event_id[:8]} {row['status']}/{row['verdict']}->fallback"
@@ -1088,8 +1131,8 @@ def audit_event(conn, ctx: runtime.Ctx, store, event_id: str, *,
     prompt = build_prompt(ev, boxes, len(imgs), conn=conn, prompt_template=cfg.prompt_template)
     if guard_unboxed:
         prompt += GUARD_POST_LOCATE_SUFFIX
-    auditor = ctx.auditor or AuditClient(cfg, on_call=ctx.log_call)
     try:
+        auditor = _current_client(ctx, cfg)
         res = _ask_auditor(auditor, prompt, imgs, cfg.timeout_sec)
     except Exception as e:  # noqa: BLE001
         status = "error" if (single_attempt or attempts >= max(1, int(cfg.max_attempts))) else "retry"
@@ -1266,7 +1309,7 @@ def run_block_step(conn, ctx: runtime.Ctx, store, breaker: Optional[CircuitBreak
             conn,
             f"audit-breaker:{now:%Y%m%d%H}",
             f"AI 二审连续失败 {breaker.consecutive_failures} 次，已触发熔断冷却 {breaker.pause_sec} 秒，"
-            f"期间新告警自动降级放行派单，请检查本机 Ollama（{cfg.model}）。最近报错：{row.get('last_error', '')[:120]}",
+            f"期间新告警自动降级放行派单，请检查审核模型（{cfg.model}）。最近报错：{row.get('last_error', '')[:120]}",
         )
     events.release_after_audit(conn, ctx, event_id, events.AUDIT_FALLBACK_PASSED)
     return f"{event_id[:8]} {row['status']}/{row['verdict']}->fallback"

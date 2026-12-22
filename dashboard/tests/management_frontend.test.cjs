@@ -254,3 +254,19 @@ test('twin display hides online rate and health metrics by default and restores 
   assert.equal((visibleMode.element('twin-live').innerHTML.match(/class="twin-incident"/g) || []).length, 3);
   assert.equal((visibleMode.element('twin-ranking').innerHTML.match(/data-site-name=/g) || []).length, 5);
 });
+
+test('project layer sums counts, retains unmapped sites and deduplicates terminals', () => {
+  const {projectLayer}=require('../management_web/overview-3d.js');
+  const sites=['甲','乙','丙'].map((plot,i)=>({plot,project:'项目一',total:i+1,
+    machines:[{id:1}],daily_analysis:{success:1,total:i+1},pending_events:i}));
+  const result=projectLayer([...sites,{plot:'丁',project:'项目二',total:4},{plot:'戊',total:1}],
+    {甲:{lng:102,lat:24},乙:{lng:104,lat:26}});
+  assert.equal(result.sites.length,3);
+  const first=result.sites[0];
+  assert.deepEqual([first.total,first.machines.length,first.rounds,first.success,first.pending_events],[6,1,6,3,3]);
+  assert.equal(result.coords['项目一'].lng,103);
+  assert.equal(result.coords['项目一'].lat,25);
+  assert.equal(result.coords['项目二'].lng,undefined);
+  assert.deepEqual(result.sites[2].members,['戊']);
+  assert.equal(sites[0].plot,'甲');
+});

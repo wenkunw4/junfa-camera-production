@@ -266,7 +266,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         groups = {}
         for r in scope_rows:
             key = r["plot"]
-            group = groups.setdefault(key, {"plot": key, "sub_plot": "", "total": 0,
+            group = groups.setdefault(key, {"plot": key, "project": projects.get(key, ""), "sub_plot": "", "total": 0,
                 "unknown": 0, "healthy": 0, "offline": 0, "incomplete": 0, "unlaunched": 0,
                 "missing": 0, "machines": [], "sub_plots": []})
             ids = {m["id"] for m in group["machines"]}

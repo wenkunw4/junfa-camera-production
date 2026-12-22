@@ -51,7 +51,7 @@
 <button class="nav-item" data-module="hub-alerts" data-hub-section="alerts"><svg aria-hidden="true"><use href="#i-alert"/></svg>终端告警参数</button>
 <button class="nav-item" data-module="hub-sync" data-hub-section="sync"><svg aria-hidden="true"><use href="#i-refresh"/></svg>飞书同步参数</button>
 <button class="nav-item" data-module="hub-machines" data-hub-section="machines"><svg aria-hidden="true"><use href="#i-camera"/></svg>终端接入状态</button>
-<button class="nav-item" data-module="hub-audit-config"><svg aria-hidden="true"><use href="#i-shield"/></svg>AI 审核参数</button>
+<button class="nav-item" data-module="hub-audit-config"><svg aria-hidden="true"><use href="#i-shield"/></svg>AI 审核管理</button>
 <button class="nav-item" data-module="hub-audit-records"><svg aria-hidden="true"><use href="#i-eye"/></svg>AI 审核与工单统计</button>
 </div></details>
 </nav>
@@ -89,8 +89,8 @@
     <div class="ov3d-brand-strip">
      <div class="ov3d-title-row">
       <span class="ov3d-live-dot" aria-hidden="true"></span>
-      <h2 id="ov3d-title">昆明地块 3D 实时态势</h2>
-      <span id="ov3d-scope-badge" class="ov3d-scope-badge">加载中…</span>
+      <button type="button" id="ov3d-project-back" hidden>‹ 全部项目</button><h2 id="ov3d-title">昆明项目 3D 实时态势</h2>
+      <button type="button" id="ov3d-scope-badge" class="ov3d-scope-badge" aria-controls="ov3d-rail" title="展开或收起列表">加载中…</button>
      </div>
      <div id="ov3d-kpis" class="ov3d-kpis" aria-label="核心运行指标"></div>
     </div>
@@ -131,7 +131,7 @@
    <aside id="ov3d-rail" class="ov3d-rail collapsed" aria-label="地块列表与下钻明细">
     <div id="ov3d-rail-list" class="ov3d-rail-view">
      <div class="ov3d-rail-head">
-      <h3>地块实时态势</h3>
+      <h3 id="ov3d-list-title">项目实时态势</h3>
       <span id="ov3d-plot-count" class="ov3d-rail-sub">0 个</span>
      </div>
      <div class="ov3d-rail-tools">

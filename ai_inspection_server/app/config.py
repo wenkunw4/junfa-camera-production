@@ -136,6 +136,7 @@ class AuditConfig:
     dedup_cooldown_min: int = 30   # 同点位+同规则+邻近框误判冷却分钟数（0 表示关闭）
     breaker_threshold: int = 3     # 连续失败达到阈值进入熔断冷却
     breaker_pause_sec: int = 180   # 熔断冷却秒数（拦截模式期间直接降级放行）
+    recovery_template: str = ""
     prompt_template: str = ""      # 可选：管理后台覆盖的全局二审模板（空则用内置默认模板）
 
 

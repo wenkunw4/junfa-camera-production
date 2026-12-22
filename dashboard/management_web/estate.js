@@ -90,6 +90,7 @@ window.EstateView = (() => {
     }
     panel.hidden=false;plot=site.plot;exit=back;inspect=callbacks.onInspect;ledger=callbacks.onNavigateToCameras;
     el('title').textContent=plot;
+    el('back').textContent=site.project && document.getElementById('project')?.value ? '‹ '+site.project : '‹ 全部项目';
     const seq=++generation, data=[];
     try{
       for(let page=1;;page++){

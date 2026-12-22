@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>AI 二审配置</title>
+  <title>AI 审核管理</title>
   <link rel="stylesheet" href="./admin.css">
   <link rel="stylesheet" href="./point-maintenance.css">
   <script src="./hub-audit-config.js" defer></script>
@@ -12,16 +12,17 @@
 <main class="point-main">
   <header class="point-header">
     <div>
-      <h1>AI 二审配置</h1>
-      <p>热切换二审运行模式（关闭 / 影子 / 全量拦截）、维护全局审核模板与防卡单兜底参数，保存后约 10 秒内生效无需重启。</p>
+      <h1>AI 审核管理</h1>
+      <p>统一管理各项目的二次审核。新配置用于后续审核，不改变各地块的首次识别模型。</p>
     </div>
-    <button type="button" class="secondary" id="refresh">刷新状态</button>
+    <button type="button" class="secondary" id="refresh">重新加载</button>
   </header>
 
   <section class="audit-status-bar" id="status-bar" aria-live="polite"></section>
   <p id="message" role="status">正在读取二审配置…</p>
 
-  <form class="panel detail-body" id="audit-form" hidden>
+  <form class="panel detail-body" autocomplete="off" id="audit-form" hidden>
+    <h2>运行策略</h2>
     <div class="point-form-grid">
       <label class="point-wide">运行模式（总开关）
         <select id="mode" name="mode">
@@ -32,6 +33,28 @@
         <small>从拦截模式切回影子或关闭时，当前仍在等待审核的事件会自动放行派单，零卡单。</small>
       </label>
 
+      <label>审核视觉模型<select id="model-ref"></select><small id="endpoint"></small></label>
+      <label id="auth-field">审核 API Key<input type="password" autocomplete="new-password" maxlength="1024" id="secret">
+        <small>独立加密保存，不读取地块密钥。切换模型后请重新填写。</small></label>
+      <div class="point-wide" id="probe-box"><button class="secondary" type="button" id="probe">测试视觉识别</button>
+        <span id="probe-result" role="status">仅发送一张蓝色测试图，可能计费。不会保存配置或派单。</span></div>
+    </div>
+    <h2>告警审核提示词</h2>
+    <p>用于新告警复核。岗亭放大复核继续使用专项规则。点击变量可插入光标位置。</p>
+    <div class="point-actions" id="tokens"></div>
+    <textarea id="prompt_template" aria-label="告警审核提示词" rows="13" maxlength="4000" spellcheck="false"></textarea>
+    <div class="point-actions"><span id="prompt-state"></span>
+      <button type="button" class="secondary" id="preview">预览示例</button>
+      <button type="button" class="secondary" id="reset-template">恢复默认模板</button></div>
+    <pre id="sample" hidden></pre>
+    <details><summary>整改恢复审核提示词</summary>
+      <p>用于对比整改前后画面。可用 {orig_seen} 引用原审核所见，不支持 {category} 或 {labels}。</p>
+      <textarea id="recovery_template" rows="12" maxlength="4000" aria-label="整改恢复审核提示词"></textarea>
+      <button type="button" id="reset-recovery" class="secondary">恢复默认整改模板</button>
+    </details>
+    <p>两套模板都必须保留 {image_hint} 和 {rule_criteria}。请保留默认 JSON 输出结构，避免结果无法解析。</p>
+    <h2>超时与放行保护</h2>
+    <div class="point-form-grid">
       <label>单次推理超时（秒）
         <input id="timeout_sec" type="number" step="1">
         <small id="hint-timeout_sec"></small>
@@ -57,15 +80,13 @@
         <small id="hint-breaker_pause_sec"></small>
       </label>
 
-      <label class="point-wide">中台二审全局模板（通用审核角色壳子）
-        <textarea id="prompt_template" rows="15" spellcheck="false"></textarea>
-        <small>可用占位符：{image_hint}、{site}、{point_name}、{category}、{rule_name}、{rule_code}、{labels}、{ai_reason}、{rule_criteria}（其中 {image_hint} 与 {rule_criteria} 必填）。业务口径与豁免项请直接在「基础数据 → 巡检规则」维护，系统会自动注入 {rule_criteria}。</small>
-      </label>
     </div>
-
+    <details><summary>局部放大、影子重试与日报</summary>
+      <div id="advanced" class="point-form-grid"></div>
+      <p>日报时间为北京时间，填 -1 关闭。影子重试不会延长拦截等待。</p>
+    </details>
     <div class="point-actions" style="margin-top:16px">
-      <button type="button" class="secondary" id="reset-template">恢复默认模板</button>
-      <button type="submit" class="primary" id="save">保存并生效</button>
+      <span id="save-note" role="status"></span><button type="submit" class="primary" id="save">保存并生效</button>
     </div>
   </form>
 </main>

@@ -162,13 +162,22 @@ class Probe(BaseModel):
 
 @router.post("/probe")
 def probe(body: Probe, request: Request):
-    from ai_inspection_server.app import digital_scope
-    from ai_inspection_server.app.cells import field
     writable(request)
     address = endpoint(body.base)
+    require_allowed(address)
+    return run_probe(body, request, address)
+
+
+def require_allowed(address):
     allowed = os.getenv("DASH_MODEL_TEST_BASES","https://open.bigmodel.cn/api/paas/v4")
     if address not in {v.strip().rstrip("/") for v in allowed.split(",")}:
         raise HTTPException(422,"测试地址未授权，请将完整 HTTPS 根地址加入后台 DASH_MODEL_TEST_BASES，多个地址用逗号分隔")
+
+
+
+def run_probe(body, request, address):
+    from ai_inspection_server.app import digital_scope
+    from ai_inspection_server.app.cells import field
     secret = body.secret.strip()
     if not secret and body.key:
         with db.session(request.app.state.cfg.db,autocommit=True) as conn:

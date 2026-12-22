@@ -307,7 +307,13 @@ class InstallationSelection(BaseModel):
     machines: list[str] = Field(min_length=1, max_length=100)
 
 
+class AuditModelChoice(BaseModel):
+    ref: str = Field(default="", max_length=64)
+    secret: str = Field(default="", max_length=1024)
+
+
 class AuditSettingsUpdate(BaseModel):
+    choice: AuditModelChoice | None = None
     values: dict = Field(default_factory=dict)
     previous: dict = Field(default_factory=dict)
 
@@ -339,6 +345,69 @@ def installation_tickets(body: InstallationSelection, request: Request, response
     return {"tickets": tickets}
 
 
+def _audit_models(conn):
+    import hashlib
+    from . import model_library as lib
+    options = {}
+    catalog = lib.catalog(conn)
+    rows = lib.inventory(conn, catalog) if os.getenv("AI_INSPECTION_DATA_KEY") else lib.public(catalog)
+    for row in rows:
+        if not row["base"]:
+            continue
+        identity = [row[k] for k in ("provider", "model", "base")]
+        ref = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        options[ref] = {k: row[k] for k in ("name", "provider", "model", "base")}
+    return options
+
+
+def _visible_settings(values):
+    public = dict(values)
+    target = public.pop("_target", None)
+    if target:
+        public["model_revision"] = target["revision"]
+    return public
+
+
+def _audit_target(conn, choice, old):
+    from . import model_library as lib
+    from .point_maintenance import _vault
+    from uuid import uuid4
+    if not choice.ref:
+        return None
+    item = _audit_models(conn).get(choice.ref)
+    if not item:
+        raise HTTPException(409, "模型已变更，请刷新并重新选择")
+    address = lib.endpoint(item["base"])
+    lib.require_allowed(address)
+    if len(item["model"]) > 64:
+        raise HTTPException(422, "审核记录支持的模型 ID 最长为 64 字符")
+    secret = choice.secret.strip()
+    if not secret and old and old["ref"] == choice.ref:
+        return old
+    if not secret or not secret.isascii() or not secret.isprintable() or any(c in secret for c in " ,;"):
+        raise HTTPException(422, "选择新模型时请填写一个独立的审核 API Key")
+    token = _vault().seal(dict(secret=secret, base=address, model=item["model"]))
+    return dict(**item, ref=choice.ref, token=token, revision=uuid4().hex)
+
+
+@router.post("/audit/probe")
+def probe_audit_model(body: AuditModelChoice, request: Request,
+                      actor: CurrentUser = Depends(require_management_admin)):
+    from ai_inspection_server.app import ai_audit
+    from . import model_library as lib
+    from .point_maintenance import _vault
+    require_write(request)
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        old = ai_audit.read_settings(conn).get("_target")
+        target = _audit_target(conn, body, old)
+    if not target:
+        raise HTTPException(422, "请选择模型库中的视觉模型")
+    auth = _vault().open(target["token"])
+    if auth["base"] != target["base"] or auth["model"] != target["model"]:
+        raise HTTPException(409, "凭据与模型不匹配，请重新配置")
+    return lib.run_probe(lib.Probe(**auth), request, auth["base"])
+
+
 @router.get("/audit/settings")
 def get_audit_settings(request: Request):
     from ai_inspection_server.app import ai_audit, config as hub_config, runtime as hub_runtime
@@ -357,10 +426,15 @@ def get_audit_settings(request: Request):
         if "mode" not in raw_values and live.get("mode"):
             eff.mode = live["mode"]
             eff.enabled = bool(live.get("enabled"))
-        if live.get("model"):
-            eff.model = live["model"]
+        options = _audit_models(conn)
+        target = raw_values.get("_target")
+        if target and target["ref"] not in options:
+            options[target["ref"]] = dict(name="已保存快照（模型库已变更）", model=target["model"],
+                                          provider=target["provider"], base=target["base"])
     return {
-        "values": raw_values,
+        "values": _visible_settings(raw_values),
+        "models": options, "selected": target["ref"] if target else "",
+        "reported_model": live.get("model", ""),
         "effective": {
             "enabled": eff.enabled,
             "mode": eff.mode,
@@ -376,13 +450,9 @@ def get_audit_settings(request: Request):
             "using_custom_template": bool(eff.prompt_template),
         },
         "defaults": {
-            "timeout_sec": base.timeout_sec,
-            "max_block_wait_sec": base.max_block_wait_sec,
-            "auditor_stale_sec": base.auditor_stale_sec,
-            "dedup_cooldown_min": base.dedup_cooldown_min,
-            "breaker_threshold": base.breaker_threshold,
-            "breaker_pause_sec": base.breaker_pause_sec,
+            **{key: getattr(base, key) for key in ai_audit.INT_SETTING_BOUNDS},
             "prompt_template": ai_audit.DEFAULT_PROMPT_TMPL,
+            "recovery_template": ai_audit.RECOVERY_PROMPT_TMPL,
         },
         "bounds": {
             k: {"label": label, "min": lo, "max": hi}
@@ -417,8 +487,13 @@ def put_audit_settings(body: AuditSettingsUpdate, request: Request,
             cur_obj = json.loads(current["v"]) if current and current.get("v") else {}
         except ValueError:
             cur_obj = {}
-        if cur_obj != body.previous:
+        if _visible_settings(cur_obj) != body.previous:
             raise HTTPException(409, "二审配置已被他人修改，请刷新后重试")
+        target = cur_obj.get("_target")
+        if body.choice is not None and (body.choice.secret or body.choice.ref != (target or {}).get("ref", "")):
+            target = _audit_target(conn, body.choice, target)
+        if target:
+            cleaned["_target"] = target
         kv_set(conn, k, json.dumps(cleaned, ensure_ascii=False))
         ai_audit.clear_settings_cache()
         eff = ai_audit.effective_config(conn, base)

@@ -298,7 +298,7 @@ if (typeof document !== 'undefined') (() => {
     $('sync-time').textContent=data.sync?`飞书最近同步成功 ${time(data.sync.last_ok)}${data.sync.errors?' · 连续同步失败 '+data.sync.errors+' 次':''}`:'暂无同步记录';
     if(data.sync?.errors) message('飞书同步近期失败，当前展示上次成功同步的数据，请检查中台同步任务。');
     if(view==='overview' && typeof Overview3D!=='undefined') {
-      Overview3D.update(data, {canManage:!overviewOnly, selectedPlot:$('plot').value});
+      Overview3D.update(data, {canManage:!overviewOnly, selectedProject:$('project').value,selectedPlot:$('plot').value});
     }
   }
   function setSelectValue(id, val) {
@@ -803,7 +803,11 @@ if (typeof document !== 'undefined') (() => {
     $('feishu-unavailable').hidden=!!o.point_feishu;
   }).catch(()=>$('feishu-unavailable').hidden=false);
   if (typeof Overview3D !== 'undefined') {
-    Overview3D.init({ onScope: name=>{
+    Overview3D.init({ onProject: name=>{
+      const project=$('project');
+      project.value=name;
+      if(project.value===name) project.dispatchEvent(new Event('change',{bubbles:true}));
+    }, onScope: name=>{
       const plot=$('plot');
       if(plot.value===name || (name && !Array.from(plot.options).some(o=>o.value===name))) return false;
       plot.value=name;
