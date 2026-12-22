@@ -61,7 +61,7 @@ window.EstateView = (() => {
     canvas.onwheel=e=>{e.preventDefault();scale(Math.exp(-e.deltaY*.001))};
     canvas.oncontextmenu=e=>e.preventDefault();
     canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,yaw,tilt,dx,dy,pan:e.button===2||e.shiftKey}};
-    const hit=e=>hits.find(h=>Math.abs(e.offsetX-h.x)<h.w/2+3&&Math.abs(e.offsetY-h.y)<17);
+    const hit=e=>hits.find(h=>h.contains?h.contains(e.offsetX,e.offsetY):Math.abs(e.offsetX-h.x)<h.w/2+3&&Math.abs(e.offsetY-h.y)<17);
     canvas.onpointermove=e=>{
       if(!drag){canvas.style.cursor=hit(e)?'pointer':'grab';return}
       const x=e.clientX-drag.x,y=e.clientY-drag.y;
@@ -85,8 +85,10 @@ window.EstateView = (() => {
   async function open(site,fetchJson,back,callbacks,refresh){
     if(!panel)init();
     if(!refresh||plot!==site.plot||panel.hidden){
-      custom=!!window.Yitianfeng&&/逸天峰/.test(site.plot);
-      const fixed=custom?window.Yitianfeng.parcel(site.plot):0;
+      // Share the map's exact parcel allowlist. 23 denotes the combined view.
+      const estateLot=window.Yitianfeng && window.CommandScreen3D?.ytfLot(site.plot);
+      custom=!!estateLot;
+      const fixed=estateLot===2||estateLot===3 ? estateLot : 0;
       lot=fixed||(custom?window.Yitianfeng.parcel(document.getElementById('sub-plot')?.value):0);
       siteRows=[];
       panel.querySelector('header small').textContent=custom?'参考图复原 · 楼高及景观为估算':'示意模型 · 按名称归区，非实际坐标';
@@ -174,6 +176,39 @@ window.EstateView = (() => {
   }
   function schedule(){cancelAnimationFrame(frame);frame=requestAnimationFrame(draw)}
 
+  function drawPins(c,W,H,focus,anchor){
+    c.save();
+    c.textAlign='left';c.textBaseline='middle';c.font='600 12px "Microsoft YaHei"';
+    const limit=Math.max(2,Math.floor((H-195)/54)),pages=Math.ceil(focus.visible.length/limit);
+    pinPage=Math.min(pinPage,pages-1);
+    const pins=focus.visible.slice(pinPage*limit,(pinPage+1)*limit);
+    pins.sort((a,b)=>Number(/地下|地库/.test(a.name))-Number(/地下|地库/.test(b.name))||Number(/大堂/.test(a.name))-Number(/大堂/.test(b.name)));
+    const width=Math.min(225,W*.45),left=W-width-14;
+    const start=H*.51-pins.length*27;
+    const markers=pins.map((r,i)=>{
+      const floor=Number(r.name?.match(/(\d+)(?:楼|层)/)?.[1]);
+      const ground=/地下|地库|大堂|入口|一楼/.test(r.name);
+      const [a,b]=anchor(i,pins.length,floor,ground);
+      return {r,a,b};
+    });
+    if(custom)markers.sort((m,n)=>m.b-n.b);
+    markers.forEach(({r,a,b},i)=>{
+      const y=start+i*54,col=colors[bucket(r)];
+      c.strokeStyle=col;c.beginPath();c.moveTo(a,b);c.lineTo(left-15,y+21);c.lineTo(left,y+21);c.stroke();
+      c.fillStyle=col;c.beginPath();c.arc(a,b,4,0,7);c.fill();
+      c.fillStyle='#062328f5';c.beginPath();c.roundRect(left,y,width,44,8);c.fill();c.stroke();
+      c.fillStyle='#fff';c.fillText(r.name||r.id,left+10,y+13,width-20);
+      c.fillStyle=col;c.font='11px "Microsoft YaHei"';c.fillText(r.runtime_detail||r.status_label,left+10,y+30,width-20);
+      c.font='600 12px "Microsoft YaHei"';
+      hits.unshift({x:left+width/2,y:y+22,w:width,action:()=>showCamera(r)});
+    });
+    if(pages>1){
+      const y=start+pins.length*54+10;
+      c.fillStyle='#fff';c.fillText('下一组  '+(pinPage+1)+' / '+pages+'  →',left+8,y);
+      hits.unshift({x:left+width/2,y,w:width,action:()=>{pinPage=(pinPage+1)%pages;schedule()}});
+    }
+    c.restore();
+  }
   function draw(){
     if(panel.hidden||!canvas.clientWidth)return;
     const W=canvas.clientWidth,H=canvas.clientHeight,dpr=Math.min(devicePixelRatio,1.5);
@@ -182,7 +217,9 @@ window.EstateView = (() => {
     }
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
     if(custom){
-      hits=window.Yitianfeng.draw(ctx,{W,H,yaw,tilt,zoom,dx,dy,lot,groups,active});
+      const scene=window.Yitianfeng.draw(ctx,{W,H,yaw,tilt,zoom,dx,dy,lot,groups,active});
+      hits=scene.hits;
+      if(scene.focus)drawPins(ctx,W,H,scene.focus,scene.anchor);
       return;
     }
     const c=ctx,C=Math.cos(yaw),S=Math.sin(yaw),T=Math.sin(tilt),U=Math.cos(tilt);
@@ -390,31 +427,10 @@ window.EstateView = (() => {
     }
     if(focus){
       const m=marks.find(k=>k.g===focus);
-      const limit=Math.max(2,Math.floor((H-195)/54)),pages=Math.ceil(focus.visible.length/limit);
-      pinPage=Math.min(pinPage,pages-1);
-      const pins=focus.visible.slice(pinPage*limit,(pinPage+1)*limit);
-      pins.sort((a,b)=>Number(/地下|地库/.test(a.name))-Number(/地下|地库/.test(b.name))||Number(/大堂/.test(a.name))-Number(/大堂/.test(b.name)));
-      const width=Math.min(225,W*.45),left=W-width-14;
-      const start=H*.51-pins.length*27;
-      pins.forEach((r,i)=>{
-        const y=start+i*54,col=colors[bucket(r)];
-        const floor=Number(r.name?.match(/(\d+)(?:楼|层)/)?.[1]);
-        const ground=/地下|地库|大堂|入口|一楼/.test(r.name);
+      drawPins(c,W,H,focus,(i,count,floor,ground)=>{
         const z=ground?4:floor?Math.min(m.z-17,5+9*(floor-1)):m.z*.48;
-        const [a,b]=P(m.x+(i-(pins.length-1)/2)*Math.min(13,46/pins.length),m.y+(m.z>20?(C>0?16:-16):0),m.z>20?z:6);
-        c.strokeStyle=col;c.beginPath();c.moveTo(a,b);c.lineTo(left-15,y+21);c.lineTo(left,y+21);c.stroke();
-        c.fillStyle=col;c.beginPath();c.arc(a,b,4,0,7);c.fill();
-        c.fillStyle='#062328f5';c.beginPath();c.roundRect(left,y,width,44,8);c.fill();c.stroke();
-        c.fillStyle='#fff';c.fillText(r.name||r.id,left+10,y+13,width-20);
-        c.fillStyle=col;c.font='11px "Microsoft YaHei"';c.fillText(r.runtime_detail||r.status_label,left+10,y+30,width-20);
-        c.font='600 12px "Microsoft YaHei"';
-        hits.unshift({x:left+width/2,y:y+22,w:width,action:()=>showCamera(r)});
+        return P(m.x+(i-(count-1)/2)*Math.min(13,46/count),m.y+(m.z>20?(C>0?16:-16):0),m.z>20?z:6);
       });
-      if(pages>1){
-        const y=start+pins.length*54+10;
-        c.fillStyle='#fff';c.fillText('下一组  '+(pinPage+1)+' / '+pages+'  →',left+8,y);
-        hits.unshift({x:left+width/2,y,w:width,action:()=>{pinPage=(pinPage+1)%pages;schedule()}});
-      }
     }
     if(!marks.length){c.fillStyle='#e4fffa';c.fillText('名称中没有可识别区域，请在目录中核对点位',18,96)}
   }

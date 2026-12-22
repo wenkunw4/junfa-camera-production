@@ -203,18 +203,31 @@ window.Yitianfeng = (() => {
   function draw(c,{W,H,yaw,tilt,zoom,dx,dy,lot,groups=[],active=''}) {
     const C=Math.cos(yaw),S=Math.sin(yaw),T=Math.sin(tilt),U=Math.cos(tilt);
     const left=lot===2?603:-45,right=lot===3?603:1295;
-    const buildings=plan.filter(b=>!lot||lot===b.lot);
+    const groupFor=b=>groups.find(g=>g.area===b.id+'栋'&&g.visible.length&&(!parcel(g.rows[0].sub_plot)||parcel(g.rows[0].sub_plot)===b.lot));
+    const all=plan.filter(b=>!lot||lot===b.lot);
+    const selected=active&&all.find(b=>groupFor(b)?.key===active);
+    const buildings=selected?[selected]:all;
+    const viewWidth=selected?W-Math.min(225,W*.45)-28:W;
+    const bodies=[];
+    let body;
+    function addFace(points){
+      if(!body)return;
+      body.moveTo(...points[0]);
+      for(const pt of points.slice(1))body.lineTo(...pt);
+      body.closePath();
+    }
     const corners=(x,y,w,d)=>[[-1,-1],[1,-1],[1,1],[-1,1]].map(([a,b])=>[x+a*w/2,y+b*d/2]);
     const base=corners((left+right)/2,370,right-left,830);
     const depth=(x,y)=>x*S+y*C;
     const project=(x,y,z=0)=>[x*C-y*S,depth(x,y)*T-z*U];
-    const bounds=base.map(a=>project(...a)).concat(buildings.flatMap(b=>corners(b.x,b.y,b.w,b.d).map(a=>project(...a,b.h+24))));
+    const footprint=selected?corners(selected.x,selected.y,selected.w+24,selected.d+110):base;
+    const bounds=footprint.map(a=>project(...a)).concat(buildings.flatMap(b=>corners(b.x,b.y,b.w,b.d).map(a=>project(...a,b.h+24))));
     const span=i=>[Math.min(...bounds.map(a=>a[i])),Math.max(...bounds.map(a=>a[i]))];
     const [l,r]=span(0),[t,bottom]=span(1);
-    const k=Math.max(.05,Math.min((W-36)/(r-l),(H-124)/(bottom-t)))*zoom;
+    const k=Math.max(.05,Math.min((viewWidth-36)/(r-l),(H-124)/(bottom-t)))*zoom;
     function p(x,y,z=0){
       const [a,b]=project(x,y,z);
-      return [W/2+dx+k*(a-(l+r)/2),H/2+dy+14+k*(b-(t+bottom)/2)];
+      return [viewWidth/2+dx+k*(a-(l+r)/2),H/2+dy+14+k*(b-(t+bottom)/2)];
     }
     function face(points,color){
       c.beginPath();for(const pt of points)c.lineTo(...pt);c.closePath();c.fillStyle=color;c.fill();
@@ -225,6 +238,7 @@ window.Yitianfeng = (() => {
         const a=pts[i],b=pts[(i+1)%4];
         const A=p(...a,z+h),B=p(...b,z+h);
         if(A[0]-B[0]<.001)continue;
+        addFace([A,B,p(...b,z),p(...a,z)]);
         if(tower){
           c.save();
           c.transform(A[0]-B[0],A[1]-B[1],0,h*k*U,...B);
@@ -232,7 +246,9 @@ window.Yitianfeng = (() => {
           c.fillStyle=i%2?'#0a1b3452':'#fff8d709';c.fillRect(0,0,1,1);c.restore();
         }else face([A,B,p(...b,z),p(...a,z)],i%2?'#53616a':'#9ca6a9');
       }
-      face(pts.map(a=>p(...a,z+h)),color);
+      const roof=pts.map(a=>p(...a,z+h));
+      addFace(roof);
+      face(roof,color);
     }
     c.save();
     const groundImage=ground();
@@ -251,6 +267,15 @@ window.Yitianfeng = (() => {
         c.fillStyle='#70533e';c.fillRect(a-size*.08,b-size*U*1.5,size*.16,size*U*1.5);
         c.drawImage(canopy(i),a-size,b-size*(1+1.32*U),size*2,size*2);
         continue;
+      }
+      const group=groupFor(obj);
+      body=group?new Path2D():null;
+      if(group){
+        const path=body;
+        bodies.unshift({key:group.key,contains:(x,y)=>{
+          const scale=c.getTransform().a;
+          return c.isPointInPath(path,x*scale,y*scale);
+        }});
       }
       box(x,y,w+8,d+8,0,5,'#d7d4c7');
       if(id!==11)box(x,y,w,d,5,h,'#cacaca',obj);
@@ -286,7 +311,7 @@ window.Yitianfeng = (() => {
     const hits=[];
     c.save();c.font='600 13px "Microsoft YaHei",sans-serif';c.textAlign='center';c.textBaseline='middle';
     for(const b of buildings){
-      const g=groups.find(g=>g.area===b.id+'栋'&&g.visible.length&&(!parcel(g.rows[0].sub_plot)||parcel(g.rows[0].sub_plot)===b.lot));
+      const g=groupFor(b);
       const [x,y]=p(b.x,b.y,b.h+26);
       const label=b.id+' 栋'+(g?'  ·  '+g.visible.length:'');
       const w=c.measureText(label).width+22;
@@ -298,7 +323,18 @@ window.Yitianfeng = (() => {
       c.fillStyle='#fff';c.fillText(label,x,v);
       hits.push({x,y:v,w,key:g?.key});
     }
-    c.restore();return hits.filter(h=>h.key);
+    c.restore();
+    const focus=selected&&groupFor(selected);
+    function anchor(i,count,floor,ground){
+      const {x,y,w,d,h,f}=selected;
+      const z=ground?6:floor?Math.min(h-5,(floor-.5)*h/f):h*.48;
+      const offset=((i+.5)/count-.5)*.76;
+      const podium=selected.id===11&&z<=99;
+      const width=podium?w+22:w, length=podium?d+82:d, cy=podium?y+14:y;
+      if(Math.abs(C)>=Math.abs(S))return p(x+width*offset*Math.sign(C),cy+Math.sign(C)*length/2,z);
+      return p(x+Math.sign(S)*width/2,cy-length*offset*Math.sign(S),z);
+    }
+    return {hits:hits.filter(h=>h.key).concat(bodies),focus,anchor};
   }
   return {draw,plan,parcel};
 })();

@@ -174,5 +174,5 @@ test('project focus includes every district once and falls back safely for missi
 
 test('only Yitianfeng parcels 2 and 3 use architectural plot markers',()=>{
   for(const name of ['逸天峰2、3地块','逸天峰２，３地块','逸天峰2地块','逸天峰3号地块'])assert.ok(Engine.ytfLot(name));
-  for(const name of ['逸天峰4地块','逸天峰12地块','其他2地块','逸天峰项目'])assert.equal(Engine.ytfLot(name),0);
+  for(const name of ['逸天峰1地块','逸天峰4地块','逸天峰1、4地块','逸天峰１，４地块','逸天峰12地块','其他2地块','逸天峰项目'])assert.equal(Engine.ytfLot(name),0);
 });
