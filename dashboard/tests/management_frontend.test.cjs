@@ -270,3 +270,24 @@ test('project layer sums counts, retains unmapped sites and deduplicates termina
   assert.deepEqual(result.sites[2].members,['戊']);
   assert.equal(sites[0].plot,'甲');
 });
+
+test('scene analysis uses per-tag counts and links the exact rule code to the camera list',async()=>{
+  const {win,element}=openTwinDisplay('');
+  let clicked;
+  element('scene').value='tag:R1';
+  win.Overview3D.init({onMetric:key=>{clicked=key}});
+  win.Overview3D.update({sites:[],options:{tags:{R1:"火灾",R2:"淹水"}},summary:{
+    total:0,healthy:0,offline:0,offline_total:0,unknown:0,incomplete:0,machines_online:0,machines:0,
+    inspection_day:{detected:1,closed:0,processing:1,awaiting:0,types:{火灾:1,淹水:1},
+      analysis:{火灾:{normal:5,violation:2,uncertain:3,failed:4}},coverage:{火灾:7,淹水:1}}
+  }},{});
+  assert.match(element('twin-frequency').innerHTML,/7 台/);
+  assert.match(element('twin-frequency').innerHTML,/5 \/ 2/);
+  element('twin-tag-detail').onclick();
+  const html=element('twin-body').innerHTML;
+  assert.match(html,/今日场景分析 · 1 条事件/);
+  assert.match(html,/火灾.*<td>7<\/td><td>14<\/td>/);
+  assert.match(html,/淹水.*<td>1<\/td><td>—<\/td>/);
+  await element('twin-body').onclick({target:{closest:()=>({dataset:{tag:"tag:R1"}})}});
+  assert.equal(clicked,'tag:R1');
+});

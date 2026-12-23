@@ -144,12 +144,14 @@ def _mark(v: bool | None) -> str:
     return "是" if v else "否" if v is False else "?"
 
 
-def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
+def check(ai: Any, image_path: str, result: Any, point_id: str = "", *,
+          rejected_boxes: list | None = None) -> Any:
     """复核一轮的识别结果；没有可复核的框时原样返回（同一个对象）
 
     :param ai: 有 ask(image_bytes, prompt, point_id=) 的模型客户端
     :param image_path: 本轮原图（不带框）
     :param result: AIResult
+    :param rejected_boxes: 多标签分析时收集明确否定的原始框，供归并各规则的最终结论
     :return: 复核后的 AIResult —— 全被否定时改成「正常」；部分否定时只留没被否定的框；
              只靠整图确认的报警照常成立但不带坐标
     """
@@ -214,6 +216,8 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
             continue
         label = denied[0][1]
         if any(e[2] is True for e in entries):
+            if rejected_boxes is not None:
+                rejected_boxes.extend(e[0] for e in denied)
             rejected += [e[1] for e in denied]     # 同类里有框确认了：框没漂，否定的就是误报
             continue
         if gateway_failed or calls >= MAX_CALLS:
@@ -244,6 +248,8 @@ def check(ai: Any, image_path: str, result: Any, point_id: str = "") -> Any:
         else:
             # 整图也说没有，或者没问成（限流 / 解析不出 / 读不了图 / 次数用完）：整图只是用来救框的，
             # 救不成就回到局部明确的「否」—— 否则 GLM 一限流，树冠这类误报又会建记录派单
+            if rejected_boxes is not None:
+                rejected_boxes.extend(e[0] for e in denied)
             rejected += [e[1] for e in denied]
 
     log.info("点位 %s 违规复核 %dms %d 次调用: %d 个框 → 保留 %d%s: %s", point_id,

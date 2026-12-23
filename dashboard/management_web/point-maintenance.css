@@ -113,3 +113,18 @@ button.audit-card:hover {border-color:var(--green)}
 #audit-form .point-actions:last-child{position:sticky;bottom:0;justify-content:flex-end;background:white;padding:12px 0;border-top:1px solid #deebe6}
 #audit-form #tokens button{font-size:12px;padding:5px 8px}
 #audit-form :is(small,p,#probe-result,#prompt-state){font-size:13px;color:#526d68;overflow-wrap:anywhere}
+
+@media(min-width:1200px){.point-main .point-filters{grid-template-columns:repeat(6,minmax(0,1fr))}}
+.point-tags{display:flex;flex-wrap:wrap;gap:4px;max-width:240px;min-width:134px;padding:4px 0;border:0;background:none;text-align:left}
+.point-tags span{white-space:normal;border:1px solid #bcded5;border-radius:6px;padding:3px 7px;background:#eff9f5;color:#166355;font-size:12px;overflow-wrap:anywhere}
+.point-tags:hover span{background:#d7f1e9;border-color:#218773}
+.tag-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:8px;margin:12px 0}
+.tag-options label,.point-form-grid .tag-options label{display:flex;align-items:center;gap:9px;cursor:pointer;padding:12px;border:1px solid #dce6e4;border-radius:9px;overflow-wrap:anywhere}
+.tag-options label:has(:checked){background:#ecfaf5;color:#106450;border-color:#66bfa8}
+.tag-options label:has(:indeterminate){background:#fff8ec;border-color:#efc995}
+.tag-options label input[type=checkbox]{width:16px;height:16px;min-height:0;accent-color:#16806b;flex:none}
+.tag-options small{display:block;font-weight:400;color:#667f80;margin-top:4px}
+#tags-preview{color:#167461}#tags-error{color:#b83b30}
+
+.point-selection{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:6px}
+.point-selection button{font-size:13px;padding:0}

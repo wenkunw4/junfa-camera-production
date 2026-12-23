@@ -1,6 +1,7 @@
 'use strict';
 window.EstateView = (() => {
   const colors={all:'#e8fffa',healthy:'#44e1b5',offline:'#ff8876',unknown:'#c4a5ff'};
+  const lightColors={all:'#103a47',healthy:'#05715d',offline:'#b1372c',unknown:'#694ab3'};
   const label={all:'全部',healthy:'在线',offline:'离线',unknown:'待确认'};
   const bucket=r=>['healthy','unknown'].includes(r.status)?r.status:'offline';
   function zone(name){
@@ -12,7 +13,9 @@ window.EstateView = (() => {
   }
   let custom=false, lot=0, siteRows=[];
   let panel, canvas, ctx, observer, exit, inspect, ledger, plot, rows=[], groups=[], hits=[], active='', filter='all', search='', generation=0;
-  let pinPage=0;
+  let pinPage=0, request, scopeKey='';
+  const names=new Intl.Collator('zh-CN',{numeric:true});
+  const order={offline:0,unknown:1,healthy:2};
   let yaw=-.55, tilt=.53, zoom=1, dx=0, dy=0, drag, frame;
   const el=id=>panel.querySelector('#ev-'+id);
   const text=(tag,s)=>{const n=document.createElement(tag);n.textContent=s;return n};
@@ -41,12 +44,15 @@ window.EstateView = (() => {
     panel=document.createElement('section');
     panel.id='estate';
     panel.innerHTML='<header><button id="ev-back">‹　昆明全景</button><h2 id="ev-title"></h2><small>示意模型 · 按名称归区，非实际坐标</small><button id="ev-orbit" aria-pressed="false">▷　巡航</button><button id="ev-full">全屏</button></header>'+
-      '<main><section id="ev-scene"><canvas aria-label="楼栋及区域分布，拖动旋转，滚轮缩放"></canvas><div id="ev-stats"></div><div id="ev-tools"><button id="ev-top">俯视</button><button id="ev-in">＋</button><button id="ev-out">−</button><button id="ev-reset">复位</button></div><span id="ev-note">拖动旋转 · 右键平移 · 滚轮缩放 · 数字为点位数</span></section>'+
-      '<aside><div id="ev-head"><b id="ev-area"></b><button id="ev-clear">全部区域</button></div><input id="ev-search" type="search" placeholder="搜索楼栋、点位名称或编号" aria-label="搜索点位"><div id="ev-zones"></div><div id="ev-count"></div><div id="ev-list"></div><button id="ev-ledger">打开地块台账　↗</button></aside></main>';
+      '<main><section id="ev-scene"><canvas aria-label="楼栋及区域分布，拖动旋转，滚轮缩放"></canvas><div id="ev-loading" hidden role="status">正在加载点位…</div><div id="ev-stats"></div><div id="ev-tools"><button id="ev-top">俯视</button><button id="ev-in">＋</button><button id="ev-out">−</button><button id="ev-reset">复位</button></div><span id="ev-note">拖动旋转 · 右键平移 · 滚轮缩放 · 数字为点位数</span></section>'+
+      '<aside><div id="ev-head"><b id="ev-area"></b><button id="ev-clear">全部区域</button></div><input id="ev-search" type="search" placeholder="搜索楼栋、点位、编号或巡检标签" aria-label="搜索点位"><div id="ev-zones"></div><div id="ev-count"></div><div id="ev-list"></div><button id="ev-ledger">打开地块台账　↗</button></aside></main>';
     document.getElementById('ov3d-stage-wrap').append(panel);
     canvas=panel.querySelector('canvas');ctx=canvas.getContext('2d');
     observer=new ResizeObserver(schedule);observer.observe(canvas);
     el('orbit').onclick=()=>cruise(!cruising);
+    for(const id of ['project','plot','sub-plot','brand','scene']){
+      document.getElementById(id)?.addEventListener('change',()=>{if(request)cancel()});
+    }
     panel.addEventListener('pointerdown',e=>{if(cruising&&e.target!==el('orbit')&&e.target!==el('full'))cruise(false)});
     el('back').onclick=()=>exit();
     el('full').onclick=()=>document.fullscreenElement?document.exitFullscreen():panel.requestFullscreen();
@@ -81,10 +87,31 @@ window.EstateView = (() => {
     inspect(row);
   }
   function choose(key){active=active===key?'':key;pinPage=0;reset();render()}
-  function close(){generation++;if(panel){cruise(false);panel.hidden=true;siteRows=[];rows=[];groups=[];el('list').replaceChildren();drag=null}}
+  function cancel(){
+    generation++;
+    request?.abort();request=null;
+    if(panel)el('loading').hidden=true;
+  }
+  function close(){
+    cancel();
+    if(!panel)return;
+    cruise(false);cancelAnimationFrame(frame);panel.hidden=true;
+    siteRows=[];rows=[];groups=[];hits=[];drag=null;
+    for(const key of ['list','stats','zones'])el(key).replaceChildren();
+  }
   async function open(site,fetchJson,back,callbacks,refresh){
     if(!panel)init();
-    if(!refresh||plot!==site.plot||panel.hidden){
+    cancel();
+    const q=new URLSearchParams({plot:site.plot,estate:'true',size:'500',include_stats:'false'});
+    for(const id of ['project','sub-plot','brand','scene']){
+      const value=document.getElementById(id)?.value;
+      if(value)q.set(id==='sub-plot'?'sub_plot':id,id==='sub-plot'&&value==='__none__'?'':value);
+    }
+    const nextScope=q.toString();
+    const changed=!refresh||scopeKey!==nextScope||panel.hidden;
+    if(changed){
+      scopeKey=nextScope;cruise(false);hits=[];pinPage=0;
+      ctx.clearRect(0,0,canvas.width,canvas.height);
       // Share the map's exact parcel allowlist. 23 denotes the combined view.
       const estateLot=window.Yitianfeng && window.CommandScreen3D?.ytfLot(site.plot);
       custom=!!estateLot;
@@ -93,7 +120,7 @@ window.EstateView = (() => {
       siteRows=[];
       panel.querySelector('header small').textContent=custom?'参考图复原 · 楼高及景观为估算':'示意模型 · 按名称归区，非实际坐标';
       el('tools').querySelectorAll('[data-lot]').forEach(b=>b.remove());
-      if(custom&&!fixed){
+      if(custom&&!fixed&&!q.has('sub_plot')){
         for(const n of [0,3,2]){
           const btn=text('button',n?n+'地块':'总览');
           btn.dataset.lot=n;
@@ -103,24 +130,31 @@ window.EstateView = (() => {
       }
       active=search=el('search').value='';filter='all';rows=[];groups=[];reset();
       for(const key of ['list','stats','zones','area'])el(key).replaceChildren();
-      el('count').textContent='正在读取点位…';
+      el('loading').hidden=false;el('count').textContent='';
     }
     panel.hidden=false;plot=site.plot;exit=back;inspect=callbacks.onInspect;ledger=callbacks.onNavigateToCameras;
     el('title').textContent=plot;
     el('back').textContent=site.project && document.getElementById('project')?.value ? '‹ '+site.project : '‹ 全部项目';
-    const seq=++generation, data=[];
+    const seq=generation, data=[];
+    request=new AbortController();
     try{
       for(let page=1;;page++){
-        const q=new URLSearchParams({plot,size:'100',page,include_stats:'false'});
-        const result=await fetchJson('/api/manage/cameras?'+q);
+        q.set('page',page);
+        const result=await fetchJson('/api/manage/cameras?'+q,request.signal);
         if(seq!==generation)return;
         data.push(...result.rows);
         if(data.length>=result.total)break;
         if(!result.rows.length)throw Error('点位清单已变化，请刷新');
       }
       siteRows=Array.from(new Map(data.map(r=>[r.id,r])).values());
+      const scroll=changed?0:el('list').scrollTop;
       regroup();
-    }catch(err){if(seq===generation)el('count').textContent='点位读取失败，请刷新 · '+err.message}
+      if(scroll)el('list').scrollTop=scroll;
+    }catch(err){
+      if(seq===generation)el('count').textContent='点位读取失败，请刷新 · '+err.message;
+    }finally{
+      if(seq===generation){request=null;el('loading').hidden=true;}
+    }
   }
   function regroup(){
     if(custom){
@@ -141,42 +175,49 @@ window.EstateView = (() => {
       if(!map.has(r.area))map.set(r.area,{key:r.area,area,rows:[]});
       map.get(r.area).rows.push(r);
     }
-    groups=[...map.values()].sort((a,b)=>a.key.localeCompare(b.key,'zh-CN',{numeric:true}));
+    groups=[...map.values()].sort((a,b)=>names.compare(a.key,b.key));
     if(!map.has(active))active='';
     render();
   }
-  function match(r){return (filter==='all'||bucket(r)===filter)&&[r.name,r.code,r.area].join(' ').toLowerCase().includes(search)}
+  function match(r){return (filter==='all'||bucket(r)===filter)&&(!search||[r.name,r.code,r.area,...(r.tags||[])].join(' ').toLowerCase().includes(search))}
   function render(){
     const stats=el('stats'),zones=el('zones'),list=el('list');
     for(const n of [stats,zones,list])n.replaceChildren();
     for(const [key,t] of Object.entries(label)){
       const b=text('button',t+'  ');b.append(text('strong',key==='all'?rows.length:rows.filter(r=>bucket(r)===key).length));
-      b.style.color=colors[key];b.classList.toggle('chosen',filter===key);
+      b.style.color=colors[key];b.style.setProperty('--light-color',lightColors[key]);b.classList.toggle('chosen',filter===key);
       b.onclick=()=>{filter=key;active='';render()};stats.append(b);
     }
+    const visible=[];
     for(const g of groups){
       g.visible=g.rows.filter(match);
+      g.alert=g.visible.some(r=>bucket(r)==='offline')?'offline':g.visible.some(r=>bucket(r)==='unknown')?'unknown':'healthy';
+      if(!active||active===g.key)visible.push(...g.visible);
       if(!g.visible.length)continue;
       const b=text('button',g.key+' · '+g.visible.length);b.classList.toggle('chosen',active===g.key);
       b.onclick=()=>choose(g.key);zones.append(b);
     }
-    const visible=rows.filter(r=>match(r)&&(!active||r.area===active));
     el('area').textContent=active||'点位目录';
     el('count').textContent=label[filter]+' · '+visible.length+' 个点位'+(active?'':'　/　'+groups.length+' 个分区');
-    visible.sort((a,b)=>['offline','unknown','healthy'].indexOf(bucket(a))-['offline','unknown','healthy'].indexOf(bucket(b))||a.name.localeCompare(b.name,'zh',{numeric:true}));
+    visible.sort((a,b)=>order[bucket(a)]-order[bucket(b)]||names.compare(a.name,b.name));
+    const items=document.createDocumentFragment();
     for(const r of visible){
       const b=document.createElement('button');b.className='ev-row';
-      const status=text('span',r.status_label);status.style.color=colors[bucket(r)];
+      const status=text('span',r.status_label);status.style.color=colors[bucket(r)];status.style.setProperty('--light-color',lightColors[bucket(r)]);
       b.append(status,text('b',r.name||r.code||'未命名'),text('small',(r.code||r.id)+' · '+(r.runtime_detail||r.analysis_status||'待上报')));
       b.onclick=()=>showCamera(r);
-      list.append(b);
+      if(r.tags?.length) b.append(text('small',r.tags.join(' · ')));
+      items.append(b);
     }
+    list.append(items);
     if(!visible.length)list.append(text('p','当前条件下没有点位'));
     list.scrollTop=0;schedule();
   }
   function schedule(){cancelAnimationFrame(frame);frame=requestAnimationFrame(draw)}
 
+  const isLight=()=>panel.closest('.twin-light')!==null;
   function drawPins(c,W,H,focus,anchor){
+    const light=isLight();
     c.save();
     c.textAlign='left';c.textBaseline='middle';c.font='600 12px "Microsoft YaHei"';
     const limit=Math.max(2,Math.floor((H-195)/54)),pages=Math.ceil(focus.visible.length/limit);
@@ -193,18 +234,18 @@ window.EstateView = (() => {
     });
     if(custom)markers.sort((m,n)=>m.b-n.b);
     markers.forEach(({r,a,b},i)=>{
-      const y=start+i*54,col=colors[bucket(r)];
-      c.strokeStyle=col;c.beginPath();c.moveTo(a,b);c.lineTo(left-15,y+21);c.lineTo(left,y+21);c.stroke();
+      const y=start+i*54,col=(light?lightColors:colors)[bucket(r)];
+      c.lineWidth=1.35;c.strokeStyle=col;c.beginPath();c.moveTo(a,b);c.lineTo(left-15,y+21);c.lineTo(left,y+21);c.stroke();
       c.fillStyle=col;c.beginPath();c.arc(a,b,4,0,7);c.fill();
-      c.fillStyle='#062328f5';c.beginPath();c.roundRect(left,y,width,44,8);c.fill();c.stroke();
-      c.fillStyle='#fff';c.fillText(r.name||r.id,left+10,y+13,width-20);
+      c.fillStyle=light?'#fffffffa':'#081e2ef5';c.beginPath();c.roundRect(left,y,width,44,8);c.fill();c.stroke();
+      c.fillStyle=light?'#0e3747':'#fff';c.fillText(r.name||r.id,left+10,y+13,width-20);
       c.fillStyle=col;c.font='11px "Microsoft YaHei"';c.fillText(r.runtime_detail||r.status_label,left+10,y+30,width-20);
       c.font='600 12px "Microsoft YaHei"';
       hits.unshift({x:left+width/2,y:y+22,w:width,action:()=>showCamera(r)});
     });
     if(pages>1){
       const y=start+pins.length*54+10;
-      c.fillStyle='#fff';c.fillText('下一组  '+(pinPage+1)+' / '+pages+'  →',left+8,y);
+      c.fillStyle=light?'#0e3747':'#fff';c.fillText('下一组  '+(pinPage+1)+' / '+pages+'  →',left+8,y);
       hits.unshift({x:left+width/2,y,w:width,action:()=>{pinPage=(pinPage+1)%pages;schedule()}});
     }
     c.restore();
@@ -216,8 +257,9 @@ window.EstateView = (() => {
       canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
     }
     ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,W,H);
+    if(!el('loading').hidden)return;
     if(custom){
-      const scene=window.Yitianfeng.draw(ctx,{W,H,yaw,tilt,zoom,dx,dy,lot,groups,active});
+      const scene=window.Yitianfeng.draw(ctx,{W,H,yaw,tilt,zoom,dx,dy,lot,groups,active,light:isLight()});
       hits=scene.hits;
       if(scene.focus)drawPins(ctx,W,H,scene.focus,scene.anchor);
       return;
@@ -408,8 +450,7 @@ window.EstateView = (() => {
       if(!g.visible.length||focus&&focus!==g)continue;
       const selected=g.key===active;
       const [a,b]=P(x,y,z);
-      const off=g.visible.filter(r=>bucket(r)==='offline').length,unknown=g.visible.filter(r=>bucket(r)==='unknown').length;
-      const col=off?colors.offline:unknown?colors.unknown:colors.healthy;
+      const col=colors[g.alert];
       const title=(g.key===g.area?g.area:g.key)+'  '+g.visible.length,w=c.measureText(title).width+30;
       const px=Math.max(w/2+4,Math.min(W-w/2-4,a));
       let py;
@@ -420,7 +461,7 @@ window.EstateView = (() => {
       c.beginPath();c.arc(a,b,3.5,0,7);c.fillStyle=col;c.fill();
       if(py===undefined)continue;
       hits.push({x:px,y:py,w,key:g.key});
-      c.strokeStyle=col;c.beginPath();c.moveTo(a,b);c.lineTo(px,py);c.stroke();
+      c.lineWidth=1.35;c.strokeStyle=col;c.beginPath();c.moveTo(a,b);c.lineTo(px,py);c.stroke();
       c.beginPath();c.roundRect(px-w/2,py-13,w,26,7);c.fillStyle=selected?'#effffb':'#062428ee';c.fill();c.strokeStyle=selected?'#fff':col+'ad';c.stroke();
       c.beginPath();c.arc(px-w/2+11,py,3.4,0,7);c.fillStyle=col;c.fill();
       c.fillStyle=selected?'#0b3433':'#effffc';c.fillText(title,px-w/2+20,py);
@@ -434,5 +475,5 @@ window.EstateView = (() => {
     }
     if(!marks.length){c.fillStyle='#e4fffa';c.fillText('名称中没有可识别区域，请在目录中核对点位',18,96)}
   }
-  return {open,close,zone};
+  return {open,close,cancel,zone,syncTheme(){if(panel&&!panel.hidden)schedule();}};
 })();

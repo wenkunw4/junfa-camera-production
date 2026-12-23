@@ -2,7 +2,7 @@
 
 /**
  * Pure-JS True 3D Kunming Extruded Terrain & Plot Pillar Engine.
- * Zero external library dependencies (runs offline at 60fps on any HiDPI Canvas).
+ * Offline canvas engine with frame-scheduled interaction and stable district layout.
  */
 (function (root, factory) {
   const api = factory();
@@ -44,34 +44,34 @@
     jade: {
       name: 'jade',
       palette: PALETTES.jade,
-      bgStops: ['#184746', '#0e2c30', '#07191c'],
-      gridStroke: 'rgba(124, 218, 190, 0.085)',
+      bgStops: ['#155263', '#0a293a', '#04121f'],
+      gridStroke: 'rgba(105, 212, 234, 0.09)',
       radarStroke: 'rgba(97, 223, 189, 0.13)',
       radarMidStroke: 'rgba(97, 223, 189, 0.24)',
       sweepStops: ['rgba(74, 218, 176, 0.14)', 'rgba(74, 218, 176, 0)'],
       shadowFill: 'rgba(2, 10, 12, 0.60)',
       shadowSoftFill: 'rgba(2, 12, 14, 0.30)',
       wallRgb: (shade) => [
-        Math.round(12 + shade * 34),
+        Math.round(5 + shade * 14),
         Math.round(42 + shade * 92),
-        Math.round(44 + shade * 76),
+        Math.round(54 + shade * 96),
       ],
-      wallStroke: (shade) => `rgba(156, 240, 213, ${(0.14 + shade * 0.20).toFixed(2)})`,
+      wallStroke: (shade) => `rgba(140, 238, 233, ${(0.08 + shade * 0.13).toFixed(2)})`,
       wallRim: (shade) => `rgba(97, 223, 189, ${(0.20 + shade * 0.26).toFixed(2)})`,
-      distFill: ['rgba(30, 92, 87, 0.94)', 'rgba(15, 50, 52, 0.96)'],
+      distFill: ['#246d78', '#0d3849'],
       distActiveFill: ['rgba(44, 130, 118, 0.97)', 'rgba(22, 76, 73, 0.97)'],
       distGlowStroke: 'rgba(108, 228, 194, 0.26)',
       distActiveGlowStroke: 'rgba(148, 246, 218, 0.48)',
-      distBorderStroke: 'rgba(146, 232, 206, 0.80)',
+      distBorderStroke: 'rgba(107, 233, 217, 0.82)',
       distActiveBorderStroke: '#bffae8',
-      distLabelFill: 'rgba(246, 235, 204, 0.80)',
-      distLabelHalo: 'rgba(6, 22, 24, 0.90)',
+      distLabelFill: '#a6d6df',
+      distLabelHalo: 'rgba(7, 37, 51, 0.84)',
       tetherStroke: 'rgba(141, 226, 207, 0.68)',
       capStroke: 'rgba(255, 255, 255, 0.72)',
       crownFill: '#ffffff',
       crownStroke: null,
-      pillBg: 'rgba(9, 29, 32, 0.84)',
-      pillActiveBg: 'rgba(16, 56, 54, 0.96)',
+      pillBg: 'rgba(5, 24, 40, 0.93)',
+      pillActiveBg: '#0e4553',
       pillText: '#dcf2ec',
       pillActiveText: '#ffffff',
       pillShadow: 'rgba(2, 10, 12, 0.35)',
@@ -342,24 +342,40 @@
     return ordered;
   }
 
-  /**
-   * Pure 3D perspective projection math (exported for unit testing).
-   */
-  // Signed clearance from a ground point to the rendered district, including holes.
-  function clearance(district,x,y) {
-    let inside=false, min=Infinity;
-    for(const polygon of district.polygons){
-      let inPolygon=false;
-      for(const ring of polygon){
+  // Each candidate needs signed distance to all rings. Pack the edges once and
+  // omit distance checks for segments outside the current nearest radius.
+  const boundaryCache = new WeakMap();
+  function edges(district) {
+    if (boundaryCache.has(district)) return boundaryCache.get(district);
+    const data = district.polygons.map(poly=>{
+      const segments=[];
+      for(const ring of poly){
         for(let i=0,j=ring.length-1;i<ring.length;j=i++){
-          const [ax,ay]=ring[j], [bx,by]=ring[i];
-          const dx=bx-ax, dy=by-ay;
-          if((ay>y)!==(by>y) && x<ax+(y-ay)*dx/dy) inPolygon=!inPolygon;
-          const t=clamp(((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy||1),0,1);
-          min=Math.min(min,(x-ax-t*dx)**2+(y-ay-t*dy)**2);
+          const [ax,ay]=ring[j],[bx,by]=ring[i];
+          const dx=bx-ax,dy=by-ay;
+          if(dx||dy)segments.push(ax,ay,bx,by,dx,dy,1/(dx*dx+dy*dy));
         }
       }
-      if(inPolygon) inside=true;
+      return Float64Array.from(segments);
+    });
+    boundaryCache.set(district,data);
+    return data;
+  }
+
+  function clearance(district,x,y) {
+    let inside=false, min=Infinity;
+    for(const poly of edges(district)){
+      let inPolygon=false;
+      for(let i=0;i<poly.length;i+=7){
+        const ax=poly[i],ay=poly[i+1],bx=poly[i+2],by=poly[i+3],dx=poly[i+4],dy=poly[i+5];
+        if((ay>y)!==(by>y) && x<ax+(y-ay)*dx/dy) inPolygon=!inPolygon;
+        const px=x-ax,py=y-ay;
+        if(px*(x-bx)>0 && Math.min(px*px,(x-bx)*(x-bx))>=min)continue;
+        if(py*(y-by)>0 && Math.min(py*py,(y-by)*(y-by))>=min)continue;
+        const t=clamp((px*dx+py*dy)*poly[i+6],0,1);
+        min=Math.min(min,(px-t*dx)**2+(py-t*dy)**2);
+      }
+      if(inPolygon)inside=true;
     }
     return (inside?1:-1)*Math.sqrt(min);
   }
@@ -463,7 +479,7 @@
 
   function makeProjector(cam, width, height) {
     const cx = width * (0.5 + (cam.offsetX || 0));
-    const cy = height * 0.51;
+    const cy = height * 0.49;
     const cosY = Math.cos(cam.yaw), sinY = Math.sin(cam.yaw);
     const cosP = Math.cos(cam.pitch), sinP = Math.sin(cam.pitch);
     const fov = cam.fov * cam.zoom * (Math.min(width, height) / 760);
@@ -522,6 +538,12 @@
       c.fillRect(0,y+14,96,2);
     }
     for (const x of [1,31,60,90]) c.fillRect(x,0,4,tile.height);
+    const reflection=c.createLinearGradient(0,0,28,tile.height);
+    reflection.addColorStop(0,'#caefff66');
+    reflection.addColorStop(.42,'#a1eaff1a');
+    reflection.addColorStop(.45,'#2e4f6a1a');
+    reflection.addColorStop(1,'#12284199');
+    c.fillStyle=reflection;c.fillRect(0,0,96,tile.height);
     facades.set(key,tile);
     return tile;
   }
@@ -679,13 +701,20 @@
       this._dpr = Math.min(window.devicePixelRatio || 1, 2);
       this._w = 960;
       this._h = 560;
+      this._loop = this._loop.bind(this);
       this._bindEvents();
       this.resize();
-      this._loop = this._loop.bind(this);
-      this._raf = requestAnimationFrame(this._loop);
+      this._requestDraw();
+    }
+
+    _requestDraw(){
+      if(!this.paused && !this._destroyed && !this._raf){
+        this._raf=requestAnimationFrame(this._loop);
+      }
     }
 
     setTheme(name) {
+      if(this.theme.name===name)return;
       this.theme = THEMES[name] || THEMES.jade;
       this._recomputePlotPositions();
     }
@@ -694,9 +723,11 @@
       this.defaultOffsetX = Number(offsetX) || 0;
       this.homeCam.offsetX = this.defaultOffsetX;
       this.cam.offsetX = this.defaultOffsetX;
+      this._requestDraw();
     }
 
     setPaused(paused) {
+      if (this.paused===!!paused) return;
       this.paused = !!paused;
       if (this.paused) {
         if (this._raf) {
@@ -705,12 +736,15 @@
         }
       } else if (!this._destroyed && !this._raf) {
         this.resize();
-        this._raf = requestAnimationFrame(this._loop);
+        this._lastFrame=0;
+        this._requestDraw();
       }
     }
 
     setGeography(geo) {
       this.world = buildWorldGeo(geo);
+      this._layoutKey=null;
+      this._requestDraw();
       this._recomputePlotPositions();
     }
 
@@ -742,7 +776,17 @@
           metrics: pillarMetrics(s, this.theme.palette),
         });
       }
-      this.plots = districtLayout(placed, this.world.districts);
+      // Status counts refresh much more often than the layout. Never cache the
+      // counts or callbacks: only reuse the geographical solution.
+      const key=JSON.stringify(placed.map(p=>[p.plot,!!p.members,p.wx,p.wy,p.boundaryName,p.district]));
+      if(key!==this._layoutKey){
+        this._layoutKey=key;
+        this._positions=districtLayout(placed,this.world.districts).map(({wx,wy,origX,origY,edge,gap,_idx})=>
+          ({wx,wy,origX,origY,edge,gap,_idx}));
+      }
+      this.plots=placed.map((p,i)=>Object.assign(p,this._positions[i]));
+      this.hitBoxes=[];
+      this._requestDraw();
 
       // Compute balanced initial home focus over the placed plots
       if ((this.plots.length || this.focusDistricts?.length) && !this._hasAutoFramed) {
@@ -793,7 +837,7 @@
         : clamp((178 / span) * this.zoomBoost, .86, 2.45);
       this.homeCam = createCamera({
         yaw: -0.24,
-        pitch: dense ? .91 : .70,
+        pitch: projects ? .76 : dense ? .91 : .70,
         zoom: fitZoom, targetX, targetY,
         offsetX: this.defaultOffsetX,
       });
@@ -801,6 +845,7 @@
 
     setSelectedPlot(plotName, { fly = true } = {}) {
       this.selectedPlot = plotName || null;
+      this._requestDraw();
       if (fly && plotName) {
         const target = this.plots.find(p => p.plot === plotName);
         if (target) {
@@ -819,8 +864,11 @@
     flyTo(target) {
       this.velYaw = 0;
       this.velPitch = 0;
+      // Take the shortest turn when returning from a long-running orbit.
+      const angle=(target.yaw ?? this.cam.yaw)-this.cam.yaw;
+      this._requestDraw();
       this.flyTarget = {
-        yaw: target.yaw ?? this.cam.yaw,
+        yaw: this.cam.yaw+Math.atan2(Math.sin(angle),Math.cos(angle)),
         pitch: target.pitch ?? this.cam.pitch,
         zoom: target.zoom ?? this.cam.zoom,
         targetX: target.targetX ?? this.cam.targetX,
@@ -849,12 +897,14 @@
     setAutoOrbit(enabled) {
       this.autoOrbit = !!enabled;
       if (this.autoOrbit) this.flyTarget = null;
+      this._requestDraw();
       this.cb.onAutoOrbitChange?.(this.autoOrbit);
     }
 
     zoomBy(factor) {
       this.flyTarget = null;
       this.cam.zoom = clamp(this.cam.zoom * factor, 0.45, 4.8);
+      this._requestDraw();
     }
 
     resize() {
@@ -862,6 +912,8 @@
       this._w = Math.max(320, Math.round(rect.width));
       this._h = Math.max(320, Math.round(rect.height));
       this._dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if(this.canvas.width===Math.round(this._w*this._dpr) && this.canvas.height===Math.round(this._h*this._dpr))return;
+      this._requestDraw();
       this.canvas.width = Math.round(this._w * this._dpr);
       this.canvas.height = Math.round(this._h * this._dpr);
       this.canvas.style.width = this._w + 'px';
@@ -938,12 +990,14 @@
           const hit = this._hitTestPlot(sx, sy);
           if (hit !== this.hoveredPlot) {
             this.hoveredPlot = hit;
+            this._requestDraw();
             el.style.cursor = hit ? 'pointer' : 'grab';
           }
           this.cb.onHover?.(hit, e.clientX, e.clientY);
           return;
         }
 
+        this._requestDraw();
         const prev = this._pointers.get(e.pointerId);
         const dx = e.clientX - prev.x;
         const dy = e.clientY - prev.y;
@@ -985,6 +1039,7 @@
       const release = e => {
         if (!this._pointers.has(e.pointerId)) return;
         this._pointers.delete(e.pointerId);
+        this._requestDraw();
         if (!this._pointers.size) {
           el.classList.remove('grabbing');
           if (!this._moved && e.type === 'pointerup' && e.button === 0) {
@@ -1000,6 +1055,7 @@
       el.addEventListener('pointerleave', () => {
         if (!this._pointers.size) {
           this.hoveredPlot = null;
+          this._requestDraw();
           this.cb.onHover?.(null, 0, 0);
         }
       });
@@ -1008,18 +1064,18 @@
         e.preventDefault();
         this.flyTarget = null;
         const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
-        this.cam.zoom = clamp(this.cam.zoom * factor, 0.45, 4.8);
+        this.zoomBy(factor);
       }, { passive: false });
     }
 
-    _stepPhysics() {
+    _stepPhysics(dt) {
       if (this.flyTarget) {
         const t = this.flyTarget;
-        this.cam.yaw = lerp(this.cam.yaw, t.yaw, 0.11);
-        this.cam.pitch = lerp(this.cam.pitch, t.pitch, 0.11);
-        this.cam.zoom = lerp(this.cam.zoom, t.zoom, 0.11);
-        this.cam.targetX = lerp(this.cam.targetX, t.targetX, 0.12);
-        this.cam.targetY = lerp(this.cam.targetY, t.targetY, 0.12);
+        // A short time-based ease keeps the return responsive on slower screens.
+        const weight=1-Math.exp(-dt/68);
+        for(const key of ['yaw','pitch','zoom','targetX','targetY']){
+          this.cam[key]=lerp(this.cam[key],t[key],weight);
+        }
         const rem =
           Math.abs(this.cam.yaw - t.yaw) +
           Math.abs(this.cam.pitch - t.pitch) +
@@ -1030,7 +1086,7 @@
           this.flyTarget = null;
         }
       } else if (this.autoOrbit && !this._pointers.size) {
-        this.cam.yaw += 0.0022;
+        this.cam.yaw += 0.000132*dt;
       } else if (!this._pointers.size) {
         if (Math.abs(this.velYaw) > 0.0002 || Math.abs(this.velPitch) > 0.0002) {
           this.cam.yaw += this.velYaw;
@@ -1042,13 +1098,18 @@
     }
 
     _loop(now) {
-      if (this._destroyed || this.paused) {
-        this._raf = null;
-        return;
-      }
-      this._stepPhysics();
-      this._render(now * 0.001);
-      this._raf = requestAnimationFrame(this._loop);
+      this._raf=null;
+      if(this._destroyed||this.paused)return;
+      const dt=this._lastFrame ? now-this._lastFrame : 16.67;
+      const orbit=this.autoOrbit && !this._pointers.size && !this.flyTarget;
+      // Automated cruising uses at most 30 fps. Keep direct manipulation at
+      // display cadence, and stop scheduling entirely while the camera is idle.
+      if(orbit && this._lastFrame && dt<32){this._requestDraw();return;}
+      this._lastFrame=now;
+      this._stepPhysics(Math.min(dt,80));
+      this._render(now*.001);
+      if(this.flyTarget || (!this._pointers.size && (this.autoOrbit ||
+        Math.abs(this.velYaw)>.0002 || Math.abs(this.velPitch)>.0002)))this._requestDraw();
     }
 
     _render(timeSec) {
@@ -1078,6 +1139,7 @@
 
       // 4. 3D Stacked Hexagonal Plot Pillars (depth-sorted back-to-front)
       this._drawPlotPillars(ctx, proj, timeSec);
+      if(this.world)this._drawDistrictLabels(ctx,proj);
 
       // 5. Floating atmospheric data motes
       this._drawParticles(ctx, proj, timeSec);
@@ -1167,19 +1229,28 @@
       }
 
       // 3b. True 3D extruded vertical side walls with directional lighting
-      const lightX = -0.58, lightY = 0.81;
+      // Quantize wall lighting once per theme. This avoids several thousand
+      // RGB strings per orbit frame on the city view.
+      if(this._wallTheme!==th){
+        this._wallTheme=th;
+        this._wallColors=Array.from({length:33},(_,i)=>{
+          const shade=i/32;
+          return {fill:'rgb('+th.wallRgb(shade).join(',')+')',stroke:th.wallStroke(shade),rim:th.wallRim(shade)};
+        });
+      }
       const visibleWalls = [];
       for (const dist of districts) {
         for (const w of dist.walls) {
-          const midTop = proj.project(w.mx, w.my, 0);
           const facing = w.nx * proj.camDirX + w.ny * proj.camDirY;
           if (facing < -0.18) continue;
           const aTop = proj.project(w.ax, w.ay, 0);
           const bTop = proj.project(w.bx, w.by, 0);
+          if ((aTop.x<0 && bTop.x<0) || (aTop.x>this._w && bTop.x>this._w)) continue;
           const aBot = proj.project(w.ax, w.ay, -SLAB_DEPTH);
           const bBot = proj.project(w.bx, w.by, -SLAB_DEPTH);
-          const shade = clamp(0.42 + (w.nx * lightX + w.ny * lightY) * 0.42 + 0.18, 0.25, 1.0);
-          visibleWalls.push({ z: midTop.z, aTop, bTop, aBot, bBot, shade });
+          const shade=clamp(.60+(-.58*w.nx+.81*w.ny)*.42,.25,1);
+          const color=this._wallColors[Math.round(shade*32)];
+          visibleWalls.push({z:aTop.z+bTop.z,aTop,bTop,aBot,bBot,color});
         }
       }
       visibleWalls.sort((a, b) => a.z - b.z);
@@ -1191,48 +1262,62 @@
         ctx.lineTo(w.bBot.x, w.bBot.y);
         ctx.lineTo(w.aBot.x, w.aBot.y);
         ctx.closePath();
-        const [r, g, b] = th.wallRgb(w.shade);
-        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillStyle=w.color.fill;
         ctx.fill();
-        ctx.strokeStyle = th.wallStroke(w.shade);
+        ctx.strokeStyle = w.color.stroke;
         ctx.lineWidth = 0.65;
         ctx.stroke();
 
         ctx.beginPath();
         ctx.moveTo(w.aBot.x, w.aBot.y);
         ctx.lineTo(w.bBot.x, w.bBot.y);
-        ctx.strokeStyle = th.wallRim(w.shade);
+        ctx.strokeStyle = w.color.rim;
         ctx.lineWidth = 0.9;
         ctx.stroke();
       }
 
+      // A single repeated screen texture keeps the survey dots subtle at all zoom levels.
+      if(!this._terrainDots && ctx.createPattern){
+        const tile=document.createElement('canvas');
+        tile.width=tile.height=6;
+        const brush=tile.getContext('2d');
+        brush.fillStyle='rgba(163,248,249,.14)';
+        brush.fillRect(1,1,1.3,1.3);
+        this._terrainDots=ctx.createPattern(tile,'repeat');
+      }
       // 3c. Top extruded district surfaces (z = 0)
-      const selectedDistrict = this.selectedPlot
-        ? (this.plots.find(p => p.plot === this.selectedPlot)?.district || '')
-        : '';
+      const selected=this.selectedPlot||this.hoveredPlot;
+      const target=selected&&this.plots.find(p=>p.plot===selected);
+      const selectedDistrict=target?.boundaryName||target?.district||'';
 
       for (const dist of districts) {
         const isActive = selectedDistrict && dist.shortName && selectedDistrict.includes(dist.shortName);
         ctx.save();
+        let radius=0;
+        const cPt = proj.project(dist.centroid[0], dist.centroid[1], 0);
         ctx.beginPath();
         for (const poly of dist.polygons) {
           for (const ring of poly) {
             for (let i = 0; i < ring.length; i++) {
               const pt = proj.project(ring[i][0], ring[i][1], 0);
+              radius=Math.max(radius,Math.abs(pt.x-cPt.x),Math.abs(pt.y-cPt.y));
               if (i === 0) ctx.moveTo(pt.x, pt.y);
               else ctx.lineTo(pt.x, pt.y);
             }
             ctx.closePath();
           }
         }
-        const cPt = proj.project(dist.centroid[0], dist.centroid[1], 0);
-        const grad = ctx.createRadialGradient(cPt.x, cPt.y, 6, cPt.x, cPt.y, 260 * this.cam.zoom);
+        const grad=ctx.createRadialGradient(cPt.x-radius*.18,cPt.y-radius*.35,0,cPt.x,cPt.y,Math.max(1,radius*1.17));
         const stops = isActive ? th.distActiveFill : th.distFill;
         grad.addColorStop(0, stops[0]);
         grad.addColorStop(1, stops[1]);
         ctx.fillStyle = grad;
         ctx.fill('evenodd');
 
+        if(this._terrainDots && th.name==='jade'){
+          ctx.fillStyle=this._terrainDots;
+          ctx.fill('evenodd');
+        }
         ctx.strokeStyle = isActive ? th.distActiveGlowStroke : th.distGlowStroke;
         ctx.lineWidth = isActive ? 4.0 : 2.6;
         ctx.stroke();
@@ -1243,6 +1328,11 @@
         ctx.restore();
       }
 
+    }
+
+    _drawDistrictLabels(ctx,proj) {
+      const districts=this.focusDistricts?.length ? this.focusDistricts : this.world.districts;
+      const th=this.theme;
       // A single focused district is already identified in the project header.
       if (this.focusDistricts?.length === 1) return;
       // 3d. Crisp District Labels (projected on top plane)
@@ -1250,14 +1340,23 @@
       ctx.font = '600 13px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
+      const occupied=this.hitBoxes.slice();
       for (const dist of districts) {
-        const pt = proj.project(dist.centroid[0], dist.centroid[1], 1.2);
-        if (pt.x < -40 || pt.x > this._w + 40 || pt.y < -20 || pt.y > this._h + 20) continue;
-        ctx.lineWidth = 3.4;
-        ctx.strokeStyle = th.distLabelHalo;
-        ctx.strokeText(dist.shortName, pt.x, pt.y);
-        ctx.fillStyle = th.distLabelFill;
-        ctx.fillText(dist.shortName, pt.x, pt.y);
+        const pt=proj.project(...dist.centroid,1.2);
+        const w=ctx.measureText(dist.shortName).width+14;
+        for(const [dx,dy] of [[0,0],[0,-25],[0,25],[-40,0],[40,0]]){
+          const x=Math.round(pt.x+dx),y=Math.round(pt.y+dy);
+          if(x<w/2+4||x>this._w-w/2-4||y<18||y>this._h-18)continue;
+          if(occupied.some(b=>x-w/2<b.x1+3&&x+w/2>b.x0-3&&y-11<b.y1+3&&y+11>b.y0-3))continue;
+          const ground=proj.unprojectGround(x,y);
+          if(!ground||clearance(dist,...ground)<1)continue;
+          occupied.push({x0:x-w/2,x1:x+w/2,y0:y-11,y1:y+11});
+          ctx.fillStyle=th.distLabelHalo;
+          ctx.beginPath();ctx.roundRect(x-w/2,y-11,w,22,5);ctx.fill();
+          ctx.fillStyle=th.distLabelFill;
+          ctx.fillText(dist.shortName,x,y+.5);
+          break;
+        }
       }
       ctx.restore();
     }
@@ -1391,7 +1490,12 @@
             ctx.lineTo(b1.x, b1.y);
             ctx.lineTo(a1.x, a1.y);
             ctx.closePath();
-            ctx.fillStyle = shadeRgb(seg.color.base, f.light, isSel || isHov ? 0.98 : th.pillarBaseAlpha);
+            if(Math.abs(b1.y-b0.y)>12){
+              const gleam=ctx.createLinearGradient(b1.x,b1.y,b0.x,b0.y);
+              gleam.addColorStop(0,shadeRgb(seg.color.base,f.light*1.22,.98));
+              gleam.addColorStop(1,shadeRgb(seg.color.base,f.light*.83,th.pillarBaseAlpha));
+              ctx.fillStyle=gleam;
+            }else ctx.fillStyle=shadeRgb(seg.color.base,f.light,(isSel||isHov) ? .98 : th.pillarBaseAlpha);
             ctx.fill();
             ctx.strokeStyle = shadeRgb(seg.color.base, f.light * 1.18, 0.32);
             ctx.lineWidth = 0.65;
@@ -1465,7 +1569,7 @@
     }
 
     _drawProjects(ctx, proj) {
-      const preferred=clamp(Math.min(this._w/1040,this._h/600),.77,1.26);
+      const preferred=clamp(Math.min(this._w/920,this._h/510),.84,1.32);
       const depth=clamp(Math.sin(this.cam.pitch)*.76,.32,.76);
       const items=this.plots.map(p=>{
         const {x,y,s}=proj.project(p.wx,p.wy,0);
@@ -1477,14 +1581,20 @@
         const active=p.plot===this.hoveredPlot, pal=this.theme.palette;
         const variant=Array.from(p.plot).reduce((n,c)=>n+c.codePointAt(0),0)%3;
         ctx.save();ctx.translate(x,y);ctx.scale(scale,scale);
+        ctx.imageSmoothingQuality='medium';
         if(active){
           ctx.beginPath();ctx.ellipse(0,0,46,46*depth,0,0,Math.PI*2);
           ctx.strokeStyle=pal.healthy.hex;ctx.lineWidth=1.5;ctx.stroke();
         }
         ctx.save();ctx.scale(1,depth);
+        const halo=ctx.createRadialGradient(0,0,34,0,0,55);
+        halo.addColorStop(0,active?'#94ffffb0':'#44edde65');
+        halo.addColorStop(1,'#42dbf000');
+        ctx.fillStyle=halo;ctx.fillRect(-55,-55,110,110);
         ctx.beginPath();ctx.arc(0,0,40,0,Math.PI*2);
         ctx.fillStyle='#102c39';ctx.shadowColor='#04182188';ctx.shadowBlur=9;ctx.shadowOffsetY=5;ctx.fill();
         ctx.shadowBlur=ctx.shadowOffsetY=0;
+        ctx.strokeStyle='#7ee9ef73';ctx.lineWidth=1;ctx.stroke();
         ctx.fillStyle='#407c67';ctx.beginPath();ctx.arc(0,0,32,0,Math.PI*2);ctx.fill();
         ctx.fillStyle='#a3b8ac';ctx.fillRect(-21,-17,42,34);
         ctx.restore();
@@ -1502,16 +1612,22 @@
         }
         ctx.fillStyle='rgba(11,28,40,.33)';
         ctx.beginPath();ctx.ellipse(4,2,25,21*depth,-.1,0,Math.PI*2);ctx.fill();
+        ctx.save();
+        ctx.scale(1.12,1.18);
         drawEstate(ctx,this.cam.yaw-.19,this.cam.pitch,variant);
+        ctx.restore();
         if(p.pending_events){
-          ctx.beginPath();ctx.arc(29,-26,11,0,Math.PI*2);
+          ctx.translate(29,-26);
+          const badge=Math.min(2.4,Math.max(1,.92/scale));
+          ctx.scale(badge,badge);
+          ctx.beginPath();ctx.arc(0,0,11,0,Math.PI*2);
           ctx.fillStyle=p.pending_events>=5?'#c84453':'#ad6006';ctx.fill();
           ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke();
           ctx.fillStyle='#fff';ctx.font='bold 11px Arial';ctx.textAlign='center';ctx.textBaseline='middle';
-          ctx.fillText(String(p.pending_events),29,-26,18);
+          ctx.fillText(String(p.pending_events),0,0,18);
         }
         ctx.restore();
-        this.hitBoxes.push({plot:p.plot,x0:x-42*scale,x1:x+42*scale,y0:y-51*scale,y1:y+40*depth*scale});
+        this.hitBoxes.push({plot:p.plot,x0:x-42*scale,x1:x+42*scale,y0:y-60*scale,y1:y+40*depth*scale});
         labels.push({p,topCenter:{x,y:y+40*depth*scale},isHov:active,isSel:false,primaryPal:p.pending_events?pal.incomplete:pal.healthy});
       }
       this._drawPlotLabels(ctx,labels);
@@ -1522,12 +1638,12 @@
       const ordered = [...candidates].sort((a, b) =>
         Number(b.isSel) - Number(a.isSel) ||
         Number(b.isHov) - Number(a.isHov) ||
-        (b.p.members ? b.p.pending_events-a.p.pending_events : 0) ||
+        (b.p.pending_events||0)-(a.p.pending_events||0) ||
         (b.p.offline || 0) - (a.p.offline || 0) ||
         (b.p.total || 0) - (a.p.total || 0)
       );
       const placed = [];
-      const buildings=candidates[0]?.p.members ? this.hitBoxes.slice() : [];
+      const buildings=this.hitBoxes.slice();
       const maxLabels = Math.min(26, Math.round(9 + this.cam.zoom * 7));
 
       ctx.save();
@@ -1541,48 +1657,49 @@
           : isSel || isHov ? `${p.plot}  ${p.healthy}/${p.total} (${rate})` : name;
         ctx.font = (isSel || isHov)
           ? '600 12px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
-          : '500 11px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+          : '500 12px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
         const tw = ctx.measureText(text).width;
         const bw = tw + 22;
-        const bh = isSel || isHov ? 24 : 20;
+        const bh = isSel || isHov ? 26 : 22;
         let bx = topCenter.x - bw * 0.5;
         let by = p.members ? topCenter.y+4 : topCenter.y - (isSel || isHov ? 38 : 26) - bh * 0.5;
 
-        if (p.members) {
-          const options=[[0,0],[-18,0],[18,0],[-38,0],[38,0],[0,-bh-68],[-35,-bh-68],[35,-bh-68],
-            [-bw/2-48,-36],[bw/2+48,-36],[-bw/2-46,-9],[bw/2+46,-9],
-            [-bw/2-48,-62],[bw/2+48,-62]];
+        {
+          const options=p.members
+            ? [[0,0],[-18,0],[18,0],[-38,0],[38,0],[0,-bh-68],[-35,-bh-68],[35,-bh-68],
+              [-bw/2-48,-36],[bw/2+48,-36],[-bw/2-46,-9],[bw/2+46,-9],[-bw/2-48,-62],[bw/2+48,-62],
+              [-bw/2-50,23],[bw/2+50,23],[0,-bh-94],
+              [0,bh+6],[-40,bh+6],[40,bh+6],[-44,-bh-94],[44,-bh-94],
+              [0,2*bh+12],[-48,2*bh+12],[48,2*bh+12]]
+            : [[0,0],[-25,-8],[25,-8],[-bw/2-22,13],[bw/2+22,13],[0,-32],
+              [-bw/2-34,-17],[bw/2+34,-17],[-bw/2-24,39],[bw/2+24,39]];
           const choice=options.find(([dx,dy])=>{
             const l=bx+dx,t=by+dy;
             return l>=8 && l+bw<this._w-8 && t>=14 && t+bh<this._h-14 &&
               !buildings.some(b=>l<b.x1-4 && l+bw>b.x0+4 && t<b.y1 && t+bh>b.y0+2) &&
-              !placed.some(b=>l<b[2]+5 && l+bw>b[0]-5 && t<b[3]+3 && t+bh>b[1]-3);
+              !placed.some(b=>l<=b[2]+6 && l+bw>=b[0]-6 && t<=b[3]+4 && t+bh>=b[1]-4);
           });
-          if (!choice && !isHov) continue;
+          if (!choice && !isHov && !isSel) continue;
           if(choice){bx+=choice[0];by+=choice[1];}
         }
         if (bx < 8 || bx + bw > this._w - 8 || by < 14 || by + bh > this._h - 14) continue;
-        const collides = placed.some(b =>
-          !(bx + bw + 6 < b[0] || bx - 6 > b[2] || by + bh + 4 < b[1] || by - 4 > b[3])
-        );
-        if (collides && !isSel && !isHov) continue;
 
         placed.push([bx, by, bx + bw, by + bh]);
 
-        if(p.members) this.hitBoxes.push({plot:p.plot,x0:bx,x1:bx+bw,y0:by,y1:by+bh});
+        this.hitBoxes.push({plot:p.plot,x0:bx,x1:bx+bw,y0:by,y1:by+bh});
         // Thin leader stem connecting pillar cap to floating label pill
         ctx.beginPath();
         const above=p.members && by<topCenter.y;
-        const side=p.members && (bx>topCenter.x || bx+bw<topCenter.x);
+        const side=bx>topCenter.x || bx+bw<topCenter.x;
         if(side){
           const dir=bx>topCenter.x?1:-1;
-          ctx.moveTo(topCenter.x+dir*18,topCenter.y-21);
+          ctx.moveTo(topCenter.x+dir*(p.members?18:3),topCenter.y-(p.members?21:1));
           ctx.lineTo(dir>0?bx:bx+bw,by+bh/2);
         }else{
           ctx.moveTo(topCenter.x, above ? topCenter.y-51 : topCenter.y-3);
-          ctx.lineTo(topCenter.x, p.members && !above ? by : by + bh);
+          ctx.lineTo(clamp(topCenter.x,bx+6,bx+bw-6),p.members && !above ? by : by + bh);
         }
-        ctx.strokeStyle = shadeRgb(primaryPal.base, 1.0, isSel || isHov ? 0.85 : 0.45);
+        ctx.strokeStyle = isSel || isHov ? primaryPal.hex : th.tetherStroke;
         ctx.lineWidth = isSel || isHov ? 1.4 : 0.9;
         ctx.stroke();
 

@@ -28,3 +28,24 @@ def test_daily_analysis(tmp_path, monkeypatch):
     assert daily_analysis.summary(rows[:1], now)["total"] == 4
     assert daily_analysis.summary(rows[1:], now)["success"] == 1
     assert daily_analysis.summary(rows, now+dt.timedelta(days=1))["total"] == 0
+
+
+def test_per_rule_scope_and_deduplication(tmp_path, monkeypatch):
+    path = tmp_path / "history.db"
+    monkeypatch.setenv("JUNFA_A15_HISTORY", str(path))
+    now = dt.datetime(2026, 12, 21, 11)
+    at = clock.to_ms(now)
+    day = (at+28800000)//86400000
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE rounds(point,at,outcome)")
+        db.execute("INSERT INTO rounds VALUES ('a',?,'违规')", (at,))
+        db.execute("CREATE TABLE scene_day(point,code,day,normal,violation,uncertain,failed)")
+        db.executemany("INSERT INTO scene_day VALUES(?,?,?,?,?,?,?)", [
+            ("a","fire",day,0,1,0,0),("a","water",day,1,0,0,0),("b","fire",day,0,5,0,0),
+            ("a","old",day-1,1,0,0,0)])
+    db.close()
+    result = daily_analysis.summary([dict(id="a"),dict(id="a")], now)
+    assert result["total"] == result["success"] == 1
+    assert result["by_rule"] == dict(fire=dict(normal=0, violation=1, uncertain=0, failed=0),
+                                     water=dict(normal=1, violation=0, uncertain=0, failed=0))
+    assert daily_analysis.summary([dict(id="b")], now)["by_rule"]["fire"]["violation"] == 5

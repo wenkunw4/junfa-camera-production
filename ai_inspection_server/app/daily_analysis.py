@@ -11,6 +11,7 @@ from . import clock
 
 _lock = Lock()
 _cache = {}
+_by_scene = {}
 _epoch = None
 
 
@@ -27,10 +28,13 @@ def summary(rows, now, groups=None):
         with _lock:
             if _epoch != epoch:
                 _cache.clear()
+                _by_scene.clear()
                 _epoch = epoch
             missing = sorted(ids - _cache.keys())
             if missing:
                 with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=.25)) as conn:
+                    with_scenes = conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='scene_day'").fetchone()
                     # Use rounds_by_point(point, at); avoid scanning historical days.
                     for i in range(0, len(missing), 400):
                         batch = missing[i:i+400]
@@ -41,6 +45,12 @@ def summary(rows, now, groups=None):
                             "AND outcome IN ('正常','违规','无法判断','分析失败') GROUP BY point",
                             (*batch, start, start+86400000))
                         found = {point:(ok, total) for point, ok, total in result}
+                        if with_scenes:
+                            counters = conn.execute(
+                                "SELECT point,code,normal,violation,uncertain,failed FROM scene_day "
+                                f"WHERE point IN ({marks}) AND day=?", (*batch, (start+28800000)//86400000))
+                            for point, code, *counts in counters:
+                                _by_scene.setdefault(point, {})[code] = counts
                         _cache.update((point, found.get(point, (0, 0))) for point in batch)
             result = dict(day=day.isoformat(), success=0, total=0)
             for row in rows:
@@ -48,6 +58,10 @@ def summary(rows, now, groups=None):
                 if point not in ids:
                     continue
                 ids.remove(point)
+                for code, values in _by_scene.get(point, {}).items():
+                    stats = result.setdefault("by_rule", {}).setdefault(code, dict(normal=0, violation=0, uncertain=0, failed=0))
+                    for key, count in zip(("normal","violation","uncertain","failed"), values):
+                        stats[key] += count
                 ok, total = _cache[point]
                 result["success"] += ok
                 result["total"] += total

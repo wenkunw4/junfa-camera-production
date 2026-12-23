@@ -103,6 +103,9 @@ class AIResult:
     unplaced: bool = False
     #: v3.0.2 问题类别：保洁 / 绿化 / 秩序（中台模式才让模型给，建天问单按它选分类）；没给是空串
     category: str = ""
+    scenes: list | None = None
+    matched_rule_codes: list[str] = field(default_factory=list)
+    scene_outcomes: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -665,6 +668,10 @@ class BaseAIProvider(AIProvider):
             self._save_bad_response(content)
             raise AIJSONError(f"返回非 dict: {data}")
 
+        # 多标签结果需在点位侧按已绑定编码校验，不能依据模型自报的总状态派单。
+        if isinstance(data.get("scenes"), list) and "status" not in data:
+            return AIResult(status=STATUS_UNCERTAIN, reason="", raw=content, scenes=data["scenes"])
+
         status = str(data.get("status", "")).strip()
         reason = str(data.get("reason", "")).strip()
 
@@ -680,7 +687,8 @@ class BaseAIProvider(AIProvider):
         if not isinstance(bboxes_raw, list):
             bboxes_raw = []
         return AIResult(status=status, reason=reason, raw=content, bboxes=bboxes_raw,
-                        category=normalize_category(data.get("category")))
+                        category=normalize_category(data.get("category")),
+                        scenes=data.get("scenes") if isinstance(data.get("scenes"), list) else None)
 
     @staticmethod
     def _normalize_response(content: str) -> str:
@@ -697,6 +705,8 @@ class BaseAIProvider(AIProvider):
         if not content:
             return content
         s = content.strip()
+        if s.startswith("```") and s.endswith("```"):
+            s = s[3:-3].strip()
         # 1. 去 <|begin_of_box|> 前缀
         s = re.sub(r"<\|begin_of_box\|>\s*", "", s)
         # 2. 去 <|end_of_box|> 后缀

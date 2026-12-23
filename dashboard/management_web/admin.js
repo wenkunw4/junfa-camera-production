@@ -9,6 +9,7 @@ if (typeof document !== 'undefined') (() => {
   const colors = {healthy:'#138770',offline:'#cf6658',fault:'#cf6658',disabled:'#b3bdba',host_offline:'#bb8b37',unknown:'#6086ad',incomplete:'#bb8b37',unlaunched:'#81959e'};
   const missingLabels = {brand:'品牌',ip:'IP',username:'账号',password:'密码',plot:'标准地块',sub_plot:'子地块',stream:'摄像头链接',configured_status:'有效/无效状态'};
   const titles = {overview:'设备运行总览',cameras:'摄像头台账',sites:'地块运行情况',quality:'信息缺失',misjudge:'AI 误判分析'};
+  let detailRequest, statsRequest, statsUntil=0;
   let statsKey=null, statsPromise=null, overviewOnly=false;
   let view = 'overview', page = 1, data, sequence = 0, detailId = null, secretTimer, secretEpoch = 0, searchTimer;
   const time = v => v ? new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '暂无上报';
@@ -54,9 +55,17 @@ if (typeof document !== 'undefined') (() => {
   async function load() {
     placeFilters();
     const current=++sequence;
+    detailRequest?.abort();
+    if(Date.now()>=statsUntil)statsPromise=null;
     if(view==='overview' && data?.summary?.daily_analysis?.day &&
        data.summary.daily_analysis.day!==new Date(Date.now()+28800000).toISOString().slice(0,10)) statsPromise=null;
-    message(''); $('loading').hidden=false; $('content').hidden=view!=='overview' || !data; $('refresh').disabled=true; $('export').disabled=true;
+    message('');
+    const loader=$('loading');
+    const target=document.fullscreenElement||$('report-workspace');
+    if(loader.parentNode && loader.parentNode!==target)target.append(loader);
+    loader.hidden=!!data;
+    const wait=setTimeout(()=>{if(sequence===current)loader.hidden=false},140);
+     $('content').hidden=view!=='overview' || !data; $('refresh').disabled=true; $('export').disabled=true;
     try {
       const scope=new URLSearchParams();
       if($('project').value) scope.set('project',$('project').value);
@@ -68,12 +77,18 @@ if (typeof document !== 'undefined') (() => {
       if(statsKey!==key || !statsPromise) {
         statsKey=key;
         detailParams.set('include_stats','true');
-        const pending=api('/api/manage/cameras?'+detailParams);
+        statsRequest?.abort();
+        statsRequest=new AbortController();
+        statsUntil=Date.now()+30000;
+        const pending=api('/api/manage/cameras?'+detailParams,{signal:statsRequest.signal});
         detailPromise=pending;
         statsPromise=pending;
         pending.catch(()=>{if(statsPromise===pending) statsPromise=null;});
       }
-      if(!detailPromise) detailPromise=api('/api/manage/cameras?'+detailParams);
+      if(!detailPromise){
+        detailRequest=new AbortController();
+        detailPromise=api('/api/manage/cameras?'+detailParams,{signal:detailRequest.signal});
+      }
       const [result,statistics]=await Promise.all([detailPromise,statsPromise]);
       Object.assign(result,{summary:statistics.summary,brands:statistics.brands,sites:statistics.sites,order_sites:statistics.order_sites,terminals:statistics.terminals,unlaunched_plots:statistics.unlaunched_plots,misjudge_analysis:statistics.misjudge_analysis});
       if(current!==sequence) return;
@@ -82,7 +97,7 @@ if (typeof document !== 'undefined') (() => {
       render(); $('content').hidden=false;
       if(view==='overview' && typeof Overview3D!=='undefined') Overview3D.setVisible(true);
     } catch(err) { if(current===sequence) { message(err.message); if(err.status===401) showAuth('登录已过期，请重新登录'); } }
-    finally { if(current===sequence) { $('loading').hidden=true; $('refresh').disabled=false; $('export').disabled=!data || $('content').hidden; $('export').hidden=overviewOnly || view==='misjudge'; } }
+    finally { clearTimeout(wait); if(current===sequence) { $('loading').hidden=true; $('refresh').disabled=false; $('export').disabled=!data || $('content').hidden; $('export').hidden=overviewOnly || view==='misjudge'; } }
   }
   const formatCount = new Intl.NumberFormat('zh-CN');
   function renderTrend(days=[]) {
@@ -288,13 +303,19 @@ if (typeof document !== 'undefined') (() => {
     $('brands').innerHTML=data.brands.slice(0,5).map(b=>`<button class="bar-row text-button" data-brand="${e(b.name)}"><div class="bar-title"><span>${e(b.name)}</span><b>${b.count}</b></div><div class="bar-track"><div class="bar-fill" style="width:${s.total?b.count/s.total*100:0}%"></div></div></button>`).join('') || '<p class="muted">暂无设备</p>';
     $('focus-items').innerHTML=`<button class="focus-item" data-status="offline_total">离线摄像头 <b>${s.offline_total} →</b></button><button class="focus-item" data-view="sites">离线客户端 <b>${offlineTerminals} →</b></button><button class="focus-item" data-quality="1">资料待补全 <b>${s.incomplete} →</b></button>`;
     $('site-cards').innerHTML=data.sites.filter(s=>s.plot).map((s)=>`<button class="site-card" data-site="${data.sites.indexOf(s)}"><h3>${e(s.plot)}</h3><p>标准地块 · ${s.sub_plots?.length || 0} 个已登记子地块</p><div class="site-numbers"><span>设备 <b>${s.total}</b></span><span>在线 <b>${s.healthy}</b></span><span>离线 <b>${s.offline_total}</b></span></div><small>客户端在线 ${s.machines.filter(m=>m.online).length} / ${s.machines.length} · 待确认 ${s.unknown} · 缺资料 ${s.missing}</small></button>`).join('') || '<p class="muted">暂无符合条件的地块</p>';
-    $('camera-rows').innerHTML=data.rows.map(r=>`<tr><td><button class="detail-link" data-detail="${e(r.id)}">${e(r.name || '未命名')}</button><small>${e(r.code || r.id)}</small></td><td>${e(r.plot || '未登记标准地块')}${r.sub_plot?'<small>子地块：'+e(r.sub_plot)+'</small>':''}</td><td>${e(r.brand)}<small>${e(r.ip || '未登记 IP')}</small></td><td>${badge(r)}</td><td>${e(r.scene)}</td><td><span class="${r.missing.length?'muted':''}">${r.fields_unreadable?'字段解密异常':r.missing.length?'缺 '+r.missing.map(k=>missingLabels[k]).join(' / '):'资料齐全'}</span></td><td><small>${e(r.heartbeat_at?time(r.heartbeat_at):'无')}</small></td><td><small>${e(r.last_dispatch_at?time(r.last_dispatch_at):'无')}</small></td><td>${e(r.ai_misjudged ?? 0)}</td><td>${e(latestInspection(r))}</td><td><button class="detail-link" data-detail="${e(r.id)}" aria-label="查看设备详情">→</button></td></tr>`).join('');
+    $('camera-rows').innerHTML=data.rows.map(r=>`<tr><td><button class="detail-link" data-detail="${e(r.id)}">${e(r.name || '未命名')}</button><small>${e(r.code || r.id)}</small></td><td>${e(r.plot || '未登记标准地块')}${r.sub_plot?'<small>子地块：'+e(r.sub_plot)+'</small>':''}</td><td>${e(r.brand)}<small>${e(r.ip || '未登记 IP')}</small></td><td>${badge(r)}</td><td>${e(r.scene)}<small>${e(r.tags?.join('、')??'')}</small></td><td><span class="${r.missing.length?'muted':''}">${r.fields_unreadable?'字段解密异常':r.missing.length?'缺 '+r.missing.map(k=>missingLabels[k]).join(' / '):'资料齐全'}</span></td><td><small>${e(r.heartbeat_at?time(r.heartbeat_at):'无')}</small></td><td><small>${e(r.last_dispatch_at?time(r.last_dispatch_at):'无')}</small></td><td>${e(r.ai_misjudged ?? 0)}</td><td>${e(latestInspection(r))}</td><td><button class="detail-link" data-detail="${e(r.id)}" aria-label="查看设备详情">→</button></td></tr>`).join('');
     $('total-badge').textContent=data.total; $('empty').hidden=!!data.total;
     $('pagination-info').textContent=`共 ${data.total} 台 · 本页 ${data.rows.length} 台`;
     $('page-number').textContent=`${page} / ${Math.max(1,Math.ceil(data.total/25))}`;
     $('prev').disabled=page<=1; $('next').disabled=page*25>=data.total;
     options('project',data.options.projects || [],'所有项目');
-    options('plot',data.options.plots,'全部标准地块'); options('sub-plot',data.options.sub_plots,'全部子地块'); options('brand',data.options.brands,'全部品牌'); options('scene',data.options.scenes,'全部场景');
+    options('plot',data.options.plots,'全部标准地块'); options('sub-plot',data.options.sub_plots,'全部子地块'); const oldBrand=$('brand').value,oldScene=$('scene').value,oldSceneLabel=$('scene').selectedOptions?.[0]?.textContent;
+    options('brand',data.options.brands,'全部品牌');
+    if(oldBrand&&!$('brand').value)$('brand').add(new Option(oldBrand,oldBrand,true,true));
+    options('scene',data.options.scenes,'全部场景与标签');
+    for(const [code,name] of Object.entries(data.options.tags||{}))$('scene').add(new Option('标签 · '+name,'tag:'+code));
+    $('scene').value=oldScene;
+    if($('scene').selectedIndex<0&&oldScene)$('scene').add(new Option(oldSceneLabel||oldScene,oldScene,true,true));
     $('sync-time').textContent=data.sync?`飞书最近同步成功 ${time(data.sync.last_ok)}${data.sync.errors?' · 连续同步失败 '+data.sync.errors+' 次':''}`:'暂无同步记录';
     if(data.sync?.errors) message('飞书同步近期失败，当前展示上次成功同步的数据，请检查中台同步任务。');
     if(view==='overview' && typeof Overview3D!=='undefined') {
@@ -506,7 +527,7 @@ if (typeof document !== 'undefined') (() => {
     section.className = 'inspection-profile';
     const metric=(name,value,sub)=>`<div><span>${name}</span><b>${e(value)}</b><small>${e(sub)}</small></div>`;
     section.innerHTML = `<div class="profile-title"><strong>${e(row.scene || '场景待配置')} · 巡检画像</strong>${badge(row)}</div>
-      <p>${e(row.plot)} · ${e(row.sub_plot)}　/　${e(row.brand)}　${e(row.ip)}　/　规则 ${e(row.rule_code || '待配置')}</p>
+      <p>${e(row.plot)} · ${e(row.sub_plot)}　/　${e(row.brand)}　${e(row.ip)}　/　规则 ${e(row.tags?.join('、') || (row.rule_codes?'未绑定':row.rule_code || '待配置'))}</p>
       <div class="profile-steps">
       ${metric("最近巡检",runtimeErrors[row.runtime_error] || row.analysis_status || row.status_label,time(row.runtime_at))}
       ${metric("最近分析成功",row.last_ai_at?time(row.last_ai_at):"暂无记录",row.has_stream?"已登记取流地址":"未登记取流地址")}
@@ -549,7 +570,7 @@ if (typeof document !== 'undefined') (() => {
   function showDetail(id, r=data.rows.find(r=>r.id===id)) {
     if(!r) return;
     stopPreview(); clearSecret(); detailId=id; $('detail-title').textContent=r.name || '未命名摄像头';
-    const fields=[['所属地块',(r.plot || '未登记标准地块')+(r.sub_plot?' / '+r.sub_plot:'')],['编号',r.code || r.id],['品牌',r.brand],['IP 地址',r.ip],['端口',r.port],['通道',r.channel],['场景',r.scene],['飞书配置状态',r.configured_status],['最近摄像头心跳时间',r.heartbeat_at?time(r.heartbeat_at):'无'],['最近正常心跳时间',r.last_ok?time(r.last_ok):'无'],['最近报错心跳时间',r.last_fail?time(r.last_fail):'无'],['最近巡检上报',r.runtime_at?time(r.runtime_at):'无'],['最近 AI 分析成功',r.last_ai_at?time(r.last_ai_at):'无'],['最近一次派单时间',r.last_dispatch_at?time(r.last_dispatch_at):'无'],['AI 误判工单数',String(r.ai_misjudged ?? 0)],['最近巡检结果',latestInspection(r)],['运行错误类别',runtimeErrors[r.runtime_error] || (r.runtime_at?'无':'待上报')],['点位配置状态',r.validity],['资料同步',time(r.synced_at)],['缺失字段',r.missing.map(k=>missingLabels[k]).join('、') || '无']];
+    const fields=[['所属地块',(r.plot || '未登记标准地块')+(r.sub_plot?' / '+r.sub_plot:'')],['编号',r.code || r.id],['品牌',r.brand],['IP 地址',r.ip],['端口',r.port],['通道',r.channel],['场景',r.scene],['巡检标签',r.tags?.join('、')||'未绑定'],['飞书配置状态',r.configured_status],['最近摄像头心跳时间',r.heartbeat_at?time(r.heartbeat_at):'无'],['最近正常心跳时间',r.last_ok?time(r.last_ok):'无'],['最近报错心跳时间',r.last_fail?time(r.last_fail):'无'],['最近巡检上报',r.runtime_at?time(r.runtime_at):'无'],['最近 AI 分析成功',r.last_ai_at?time(r.last_ai_at):'无'],['最近一次派单时间',r.last_dispatch_at?time(r.last_dispatch_at):'无'],['AI 误判工单数',String(r.ai_misjudged ?? 0)],['最近巡检结果',latestInspection(r)],['运行错误类别',runtimeErrors[r.runtime_error] || (r.runtime_at?'无':'待上报')],['点位配置状态',r.validity],['资料同步',time(r.synced_at)],['缺失字段',r.missing.map(k=>missingLabels[k]).join('、') || '无']];
     $('detail-body').innerHTML=`<div class="detail-body"><div class="detail-notice">${badge(r)}<p>已上线地块优先展示最近巡检结果。客户端心跳超时单独标记，模型分析结果与取流状态分别展示。派单时间取该摄像头已确认建单成功的工单发送时间；未成功或结果未确认的推送不计入。无记录显示无。最近巡检结果取客户端上报时间和结果。</p></div><section class="detail-section"><h3>连接与资产信息</h3><dl class="detail-grid">${fields.map(([k,v])=>`<div><dt>${e(k)}</dt><dd>${e(v || '未登记')}</dd></div>`).join('')}</dl></section><section class="detail-section"><h3>登录凭据</h3><p>仅管理员按需查看，30 秒后自动隐藏；不写入浏览器存储或导出文件。</p><button id="reveal" class="secondary">查看账号与密码</button><button id="hide-secret" class="text-button">隐藏</button><div id="secret-values" aria-live="polite"></div></section><section class="detail-section"><h3>所在客户端</h3>${r.machines.map(m=>`<p>${e(m.id)} · ${m.online?'心跳在线':m.heartbeat?'心跳离线':'尚未上报心跳'} · ${e(m.version || '版本未知')}<br><small>最近心跳 ${e(time(m.heartbeat))}</small></p>`).join('') || '<p>尚无已启用的关联客户端</p>'}</section><p class="muted">点位配置可在「基础数据 → 摄像头点位维护」查看和维护。</p></div>`;
     $('reveal').closest('section').hidden=overviewOnly;
     $('detail-body').querySelector('.detail-notice').remove();
@@ -577,7 +598,7 @@ if (typeof document !== 'undefined') (() => {
   }
   $('auth-switch').onclick=()=>selectAdminLogin($('admin-sign-in').hidden);
   if(new URLSearchParams(location.search).get('login')==='admin') selectAdminLogin(true);
-  function showAuth(error='') { statsKey=null; statsPromise=null; closeModule(); if (typeof Overview3D !== 'undefined') Overview3D.setVisible(false); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); $('plot-status-dialog').close(); $('unlaunched-dialog').close(); data=null; $('shell').hidden=true; $('startup').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
+  function showAuth(error='') { statsRequest?.abort();detailRequest?.abort();$('loading').hidden=true;statsKey=null; statsPromise=null; closeModule(); if (typeof Overview3D !== 'undefined') Overview3D.setVisible(false); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); $('plot-status-dialog').close(); $('unlaunched-dialog').close(); data=null; $('shell').hidden=true; $('startup').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
   function showWorkspace(user) {
     if(!user.can_manage && !user.can_overview) return showAuth();
     overviewOnly=!!user.can_overview;
@@ -792,7 +813,7 @@ if (typeof document !== 'undefined') (() => {
       let rows=[], result;
       do { result=await api('/api/manage/cameras?'+query); if(sequence!==current) throw new Error('筛选已变化，请重新导出'); if(result.total>10000) throw new Error('单次最多导出 10000 台，请按地块缩小范围'); rows.push(...result.rows); query.set('page',Number(query.get('page'))+1); } while(rows.length<result.total && result.rows.length);
       const keys=['name','code','plot','sub_plot','brand','ip','port','channel','status_label','scene','heartbeat_at','last_dispatch_at','ai_misjudged'];
-      const csv='\ufeff'+[['名称','编号','标准地块','子地块','品牌','IP','端口','通道','状态','场景','最近摄像头心跳时间','最近一次派单时间','AI 误判工单数','最近巡检结果'],...rows.map(r=>[...keys.map(k=>r[k]),latestInspection(r)])].map(row=>row.map(csvCell).join(',')).join('\r\n');
+      const csv='\ufeff'+[['名称','编号','标准地块','子地块','品牌','IP','端口','通道','状态','场景','最近摄像头心跳时间','最近一次派单时间','AI 误判工单数','最近巡检结果','巡检标签','规则编码'],...rows.map(r=>[...keys.map(k=>r[k]),latestInspection(r),r.tags?.join('、')||'',r.rule_codes?.join('、')||''])].map(row=>row.map(csvCell).join(',')).join('\r\n');
       const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})); const a=document.createElement('a'); a.href=url;a.download='摄像头台账.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);toast(`已导出 ${rows.length} 台设备，不含账号密码`);
     } catch(err) {toast(err.message);} finally {$('export').disabled=false;}
   };
@@ -814,7 +835,11 @@ if (typeof document !== 'undefined') (() => {
       plot.dispatchEvent(new Event('change',{bubbles:true}));
       return true;
     }, onMetric: key=>{
-      if(key==='terminals'){
+      if(key.startsWith('tag:')){
+        $('brand').value='';$('search').value='';
+        $('scene').value=key;
+        if($('scene').value===key)switchView('cameras');
+      }else if(key==='terminals'){
         const link=$('terminal-legend').querySelector('[data-terminal-status="online"]');
         if(link)link.click();else $('terminal-legend').scrollIntoView({block:'center'});
       }else if(key==='total'){

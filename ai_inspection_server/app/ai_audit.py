@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 from PIL import Image, ImageEnhance
 
-from . import cells, clock, configpkg, db, events, outbox, rule_prompts, runtime
+from . import cells, clock, configpkg, db, events, inspection_tags, outbox, rule_prompts, runtime
 from .config import AuditConfig
 
 log = logging.getLogger(__name__)
@@ -59,10 +59,10 @@ INT_SETTING_BOUNDS = {
 }
 
 FALLBACK_GENERIC_CRITERIA = """1. 乱扔垃圾/散落废弃物：地面/草坪上有清晰可辨的无主散落废弃物（塑料袋、包装纸、纸箱、果皮、饮料瓶、餐盒、散落垃圾袋）。以下不算违规：垃圾桶内、整齐堆放的物品、地面反光/光斑/阴影/污渍/车轮印、地锁/锥桶/工具车/固定设施、现场有保洁/快递/装卸作业、远景看不清的噪点。
-2. 垃圾桶满溢：清晰可见垃圾桶且垃圾明显超出桶口外溢或桶旁地面成堆散落。桶盖盖着、未超出桶口、正在清运或看不清均不算。
-3. 违停车：仅四轮汽车，车身主体明显停在行车道/过道/消防通道并阻挡通行，且车门全关、车灯全灭、车旁无人。停在车位线内（含靠墙/靠柱车位）、看不清车位线无法确认占道、有人/开门/亮灯的均不算。
-4. 淹水/积水：可见明显的真实液态积水层（清晰水洼边界、水面波纹或扭曲倒影，且成片面积>0.5㎡）。环氧地坪反光、灯光光斑、打磨亮痕、陈旧深色污渍、潮湿印记或保洁洗地均不算。
-5. 火灾/浓烟：清晰可见明火或真实浓烟；光斑、灰尘、水汽不算。"""
+2. 垃圾桶满溢：清晰可见垃圾桶且垃圾明显超出桶口外溢或桶旁地面成堆散落。桶盖盖着、未超出桶口、正在清运或看不清均不算。""" + "\n" + "\n".join(
+    f"{n}. {inspection_tags.SPLIT_RULES[code][1]}"
+    for n, code in enumerate((inspection_tags.PARK, inspection_tags.FLOOD, inspection_tags.FIRE), start=3)
+)
 
 DEFAULT_PROMPT_TMPL = """你是物业公区视频巡检的终审审核员。前序小模型刚报了一条疑似违规，但它容易把地面反光、阴影、污渍、车轮印、地锁/锥桶/固定设施、停在车位内的正常车辆、或保洁/装卸/清运等正常作业误判为违规。
 请你独立仔细看图（{image_hint}），不要盲信或照抄前序结论，严格对照下方巡检规则与豁免条件，只保留画面证据充分、确需派单处置的真实违规。
@@ -77,7 +77,7 @@ DEFAULT_PROMPT_TMPL = """你是物业公区视频巡检的终审审核员。前�
 {rule_criteria}
 
 【通用裁决原则】
-1. 必须先核对本规则中的豁免项与正常情形，命中任一豁免即判「误判」。
+1. 按场景分别核对豁免项与正常情形。豁免只排除对应场景，所有命中场景均被排除才判「误判」。
 2. 画面模糊、目标过小、遮挡严重或正反证据均不充分时，判「存疑」（不要强行判误判，也不要编造画面中看不清的细节）。
 3. 只有画面证据清晰确凿、不属于任何豁免情形、确需派单处置时，才判「确认」。
 
@@ -498,6 +498,8 @@ def _all_boxes_covered(cur_boxes: List[dict], prev_boxes: List[dict]) -> bool:
 def is_guard_post_event(ev: dict) -> bool:
     """判断是否为安保站岗/脱岗类事件（此类事件检查固定岗亭是否有人，非静态违章物）。"""
     code = str(ev.get("rule_code") or "").strip()
+    if len(inspection_tags.decode_codes(ev.get("matched_rule_codes_json"))) > 1:
+        return False  # 多场景按每个场景复核，不能只看岗亭
     if code in GUARD_POST_RULE_CODES:
         return True
     name = str(ev.get("rule_name") or "").strip()
@@ -526,6 +528,8 @@ def find_recent_misjudge_dup(conn, ev: dict, boxes: List[dict], cooldown_min: in
 
     无框事件及安保站岗/岗亭固定位置类事件不做位置冷却，确保不漏真脱岗；人工已捞回的记录不参与冷却匹配。
     """
+    if len(inspection_tags.decode_codes(ev.get("matched_rule_codes_json"))) > 1:
+        return None  # 同位置的其他命中项不能沿用单条历史误判结论
     if cooldown_min <= 0 or not boxes:
         return None
     if is_guard_post_event(ev) or any(str(b.get("label") or "").strip() in _STATIC_POST_BOX_LABELS for b in boxes):
@@ -547,9 +551,10 @@ def find_recent_misjudge_dup(conn, ev: dict, boxes: List[dict], cooldown_min: in
         f"JOIN ai_inspection_event e ON e.event_id=a.event_id "
         f"WHERE e.plot=%s AND e.sub_plot=%s AND {point_sql} AND e.rule_code=%s "
         f"AND a.event_id<>%s AND a.created_at>=%s "
+        f"AND (e.matched_rule_codes_json IS NULL OR e.matched_rule_codes_json=%s) "
         f"AND a.status='done' AND a.verdict='误判' AND COALESCE(a.manual_override,'')='' "
         f"ORDER BY a.id DESC LIMIT 20",
-        (ev["plot"], ev.get("sub_plot") or "", point_arg, rule_code, ev["event_id"], cutoff),
+        (ev["plot"], ev.get("sub_plot") or "", point_arg, rule_code, ev["event_id"], cutoff, json.dumps([rule_code], ensure_ascii=False)),
     )
     for r in rows:
         prev_boxes = _parse_boxes(r.get("boxes_json")) or _parse_boxes(r.get("ev_boxes_json"))
@@ -720,21 +725,31 @@ def build_recovery_images(store, orig_img: Optional[dict], rec_img: dict,
 
 def _rule_criteria_for_event(conn, ev: dict) -> str:
     code = str(ev.get("rule_code") or "").strip()
-    if conn is not None and code:
-        row = db.one(
-            conn,
-            "SELECT fields_json FROM ai_inspection_rule WHERE rule_code=%s AND is_deleted=0 ORDER BY id LIMIT 1",
-            (code,),
-        )
-        if row and row.get("fields_json"):
-            try:
-                fields = json.loads(row["fields_json"])
-            except ValueError:
-                fields = {}
-            criteria = rule_prompts.audit_criteria_for_rule(fields)
-            if criteria:
-                return criteria
-    return FALLBACK_GENERIC_CRITERIA
+    matches = inspection_tags.decode_codes(ev.get("matched_rule_codes_json"))
+    keys = matches or ([code] if code else [])
+    # 仅历史无标签事件沿用通用兜底。已指定标签时不能凭空引入其他场景。
+    fallback = "缺少判定标准，证据不足时判存疑。" if matches else FALLBACK_GENERIC_CRITERIA
+    if conn is None or not keys:
+        return fallback
+    rows = db.query(conn, "SELECT rule_code, tag, scene, fields_json FROM ai_inspection_rule WHERE is_deleted=0 "
+                          "AND rule_code IN (%s) ORDER BY id" % db.placeholders(len(keys)), keys)
+    by_code = {r["rule_code"]: r for r in reversed(rows)}
+    parts = []
+    if len(keys) > 1:
+        parts.append("分别核对以下命中场景。各自豁免项仅适用于本场景。任一违规成立即确认；全部排除才算误判。"
+                     "恢复时必须所有场景均恢复。")
+    limit = max(80, rule_prompts.DEFAULT_AUDIT_CRITERIA_MAX_CHARS // len(keys))
+    for key in keys:
+        row = by_code.get(key, {})
+        try:
+            fields = json.loads(row.get("fields_json") or "{}")
+        except ValueError:
+            fields = {}
+        criteria = rule_prompts.audit_criteria_for_rule(fields, limit) or fallback
+        if len(keys) == 1:
+            return criteria
+        parts.append(f"【{row.get('tag') or row.get('scene') or key}】{criteria}")
+    return "\n".join(parts)
 
 
 def build_prompt(ev: dict, boxes: List[dict], image_count: int, *,

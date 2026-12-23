@@ -237,13 +237,35 @@
     const panel = event.target.closest('[role="tabpanel"]');
     if (panel?.hidden) selectTab(panel.id.replace('point-',''));
   }, true);
+  function showSelection(){
+    const visible = filteredRows.slice((page-1)*pageSize,page*pageSize);
+    $('select-scope').hidden=!data.writable || !filteredRows.length || filteredRows.length>500 || selected.size===filteredRows.length;
+    $('clear-selected').hidden=!selected.size;
+    $('tags-open').disabled=!data.writable||!selected.size;
+    $('tags-open').textContent=selected.size?'批量标签（'+selected.size+'）':'批量标签';
+    $('batch-open').disabled=!data.writable || !data.plot || !selected.size;
+    $('batch-open').textContent=selected.size ? '批量维护（'+selected.size+'）' : '批量维护';
+    $('batch-page').disabled=!data.writable || !visible.length;
+    $('batch-page').checked=!!visible.length && visible.every(row=>selected.has(row.record_id));
+    $('batch-page').indeterminate=!$('batch-page').checked && visible.some(row=>selected.has(row.record_id));
+    for(const el of $('point-rows').querySelectorAll('[data-select]'))el.checked=selected.has(el.dataset.select);
+  }
+  $('batch-page').onchange=event=>{
+    for(const row of filteredRows.slice((page-1)*pageSize,page*pageSize)){
+      if(event.target.checked)selected.add(row.record_id);else selected.delete(row.record_id);
+    }
+    showSelection();
+  };
+  $('select-scope').onclick=()=>{if(filteredRows.length<=500)filteredRows.forEach(r=>selected.add(r.record_id));showSelection()};
+  $('clear-selected').onclick=()=>{selected.clear();showSelection()};
   function render() {
     const sub = $('point-sub').value;
     const state = $('point-state').value;
     const query = $('point-search').value.trim().toLowerCase();
-    const rules = new Map(data.rules.map(rule => [rule.rule_code, rule.name]));
+    const tag=$('point-tag').value;
     const inScope = data.rows.filter(row => (!sub || row.sub_plot===sub) &&
-      [row.name,row.auto_no,row.ip,row.rule_code,rules.get(row.rule_code)].some(value => String(value || '').toLowerCase().includes(query)));
+      (!tag || (tag==='__empty__'?!codesOf(row).length:codesOf(row).includes(tag))) &&
+      (!query || [row.name,row.auto_no,row.ip,...codesOf(row),...codesOf(row).map(tagName)].some(value => String(value || '').toLowerCase().includes(query))));
     const matches = (row, value) => value === '离线合计'
       ? ['离线','未上线','信息缺失'].includes(row.display_status)
       : row.display_status===value || row.runtime_detail===value;
@@ -275,14 +297,6 @@
     $('point-prev').disabled=page<=1;
     $('point-next').disabled=page>=pages;
     const visible = rows.slice((page-1)*pageSize,page*pageSize);
-    $('batch-open').disabled=!data.writable || !data.plot || !selected.size;
-    $('batch-open').textContent=selected.size ? '批量维护（'+selected.size+'）' : '批量维护';
-    $('batch-page').disabled=!data.writable || !visible.length;
-    $('batch-page').checked=!!visible.length && visible.every(row=>selected.has(row.record_id));
-    $('batch-page').onchange=event=>{
-      visible.forEach(row=>event.target.checked ? selected.add(row.record_id) : selected.delete(row.record_id));
-      render();
-    };
     $('point-rows').innerHTML = visible.map(row => {
       const heartbeat = [row.runtime_at,row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1);
       const tone = {'待确认':'unknown','在线':'healthy','离线':'offline','信息缺失':'incomplete','未上线':'unlaunched'}[row.display_status];
@@ -291,8 +305,9 @@
       const hostEvidence = (row.offline_hosts || []).map(host =>
         `<small>${escape(host.id)} · 终端最后心跳 ${escape(String(host.heartbeat).replace('T',' '))}</small>`
       ).join('');
-      return `<tr><td><input type="checkbox" aria-label="选择点位" data-select="${escape(row.record_id)}" ${selected.has(row.record_id)?"checked":""} ${data.writable?"":"disabled"}></td><td><strong>${escape(row.name || '未命名')}</strong><small>${escape(row.auto_no || row.record_id)}</small></td><td>${thumbnail}</td><td>${!data.plot ? '<strong>'+escape(row.plot)+'</strong><small>'+escape(row.sub_plot || '未登记')+'</small>' : escape(row.sub_plot || '未登记')}</td><td class="point-connection">品牌：${escape(row.brand || '未登记')}<small>IP：${escape(row.ip || '未登记')}</small><small>账号：${escape(row.username || '未登记')}</small>${data.writable && row.has_password ? `<small data-point-password="${escape(row.record_id)}">密码：读取中…</small>` : `<small>密码：${row.has_password?'已设置':'未登记'}</small>`}</td><td>${escape(row.scene || '未登记')}</td><td>${escape(rules.get(row.rule_code) || row.rule_code || '未登记')}</td><td><span class="badge ${tone}">${escape(row.display_status)}</span><small>${escape(row.offline_reason==='客户端离线'?'所属子地块终端心跳超时，摄像头状态待确认':row.offline_reason || row.runtime_detail)}</small>${row.runtime_error_detail ? `<small>${escape(row.runtime_error_detail)}</small>` : ""}${hostEvidence}<small>${escape(heartbeat?.replace('T',' ') || '无')}</small></td><td><button class="detail-link" data-point="${escape(row.record_id)}">${data.writable?'编辑':'查看'}</button></td></tr>`;
+      return `<tr><td><input type="checkbox" aria-label="选择点位" data-select="${escape(row.record_id)}" ${selected.has(row.record_id)?"checked":""} ${data.writable?"":"disabled"}></td><td><strong>${escape(row.name || '未命名')}</strong><small>${escape(row.auto_no || row.record_id)}</small></td><td>${thumbnail}</td><td>${!data.plot ? '<strong>'+escape(row.plot)+'</strong><small>'+escape(row.sub_plot || '未登记')+'</small>' : escape(row.sub_plot || '未登记')}</td><td class="point-connection">品牌：${escape(row.brand || '未登记')}<small>IP：${escape(row.ip || '未登记')}</small><small>账号：${escape(row.username || '未登记')}</small>${data.writable && row.has_password ? `<small data-point-password="${escape(row.record_id)}">密码：读取中…</small>` : `<small>密码：${row.has_password?'已设置':'未登记'}</small>`}</td><td>${escape(row.scene || '未登记')}</td><td>${tagCell(row)}</td><td><span class="badge ${tone}">${escape(row.display_status)}</span><small>${escape(row.offline_reason==='客户端离线'?'所属子地块终端心跳超时，摄像头状态待确认':row.offline_reason || row.runtime_detail)}</small>${row.runtime_error_detail ? `<small>${escape(row.runtime_error_detail)}</small>` : ""}${hostEvidence}<small>${escape(heartbeat?.replace('T',' ') || '无')}</small></td><td><button class="detail-link" data-point="${escape(row.record_id)}">${data.writable?'编辑':'查看'}</button></td></tr>`;
     }).join('') || '<tr><td colspan="9">没有符合条件的点位</td></tr>';
+    showSelection();
     loadPasswords(visible);
   }
   let pointLoadController;
@@ -311,6 +326,10 @@
       if (id!==requestId) return;
       selected.clear();
       data = result;
+      ruleMap=new Map(data.rules.map(r=>[r.rule_code,r]));
+      const tag=$('point-tag').value;
+      options($('point-tag'),[['__empty__','未绑定标签'],...data.rules.map(r=>[r.rule_code,tagName(r.rule_code)])],'全部标签');
+      if(tag==='__empty__'||ruleMap.has(tag))$('point-tag').value=tag;
       $('point-login').hidden=true;
       $('point-logout').hidden=!data.writable;
       if (!data.plots.length) {message('当前账号没有可维护的标准地块。'); return;}
@@ -358,8 +377,8 @@
     const subPlots = data.sites.filter(site=>site.plot===plot).map(site=>site.sub_plot).filter(Boolean);
     form.elements.plot.value=plot;
     options(form.elements.sub_plot, subPlots.map(sub=>[sub,sub]),'请选择子地块');
-    options(form.elements.rule_code, data.rules.map(rule=>[rule.rule_code,`${rule.name || rule.rule_code} · ${rule.rule_code}`]),'请选择 AI 规则');
-    for (const key of ['name','scene','brand','sub_plot','rule_code']) form.elements[key].value=row?.[key] || '';
+    showRules($('point-rule-codes'),row?[row]:[]);
+    for (const key of ['name','scene','brand','sub_plot']) form.elements[key].value=row?.[key] || '';
     updateScene();
     if (!row) form.elements.sub_plot.value=subPlots.length===1 ? subPlots[0] : $('point-sub').value;
     form.elements.work_start.value=row ? (row.work_start || '') : data.defaults.work_start;
@@ -396,12 +415,78 @@
       }
     }
   }
-  function updateScene() {
-    const rule = data.rules.find(r=>r.rule_code===form.elements.rule_code.value);
-    form.elements.scene.value=rule?.category || (editing?.rule_code===rule?.rule_code ? editing?.scene || '' : '');
-    form.elements.rule_code.setCustomValidity(rule && !form.elements.scene.value ? '该规则缺少摄像头场景，请选择其他规则。' : '');
+  const codesOf=row=>row.rule_codes ?? (row.rule_code?[row.rule_code]:[]);
+  const tagName=code=>ruleMap.get(code)?.tag || ruleMap.get(code)?.name || code+'（不可用）';
+  let ruleMap=new Map();
+  function showRules(target, rows) {
+    const counts=new Map();
+    for(const row of rows)for(const code of codesOf(row))counts.set(code,(counts.get(code)||0)+1);
+    const codes=new Set([...ruleMap.keys(),...counts.keys()]);
+    target.innerHTML=Array.from(codes,code=>{
+      const n=counts.get(code)||0, count=rows.length>1?' · 原有 '+n+'/'+rows.length:'';
+      const state=n===0?'none':n===rows.length?'all':'some';
+      return '<label><input type="checkbox" data-initial="'+state+'" value="'+escape(code)+'" '+(state==='all'?'checked ':'')+(data.writable?'':'disabled')+'><span>'+escape(tagName(code))+'<small>'+escape(code)+count+'</small></span></label>';
+    }).join('');
+    target.querySelectorAll('[data-initial=some]').forEach(el=>el.indeterminate=true);
   }
-  form.elements.rule_code.onchange=updateScene;
+  function tagCell(row){
+    const labels=codesOf(row).map(code=>'<span>'+escape(tagName(code))+'</span>').join('');
+    return '<button type="button" class="point-tags" data-tags="'+escape(row.record_id)+'" title="维护巡检标签" '+(data.writable?'':'disabled')+'>'+(labels||'<span>未绑定 · 添加</span>')+'</button>';
+  }
+  const tagDialog=$('tags-dialog');
+  let targets=[];
+  function openTags(row){
+    if(!data.writable||busy)return;
+    targets=row&&!selected.has(row.record_id)?[row]:data.rows.filter(r=>selected.has(r.record_id));
+    if(!targets.length)return;
+    if(targets.length>500){message('每批最多调整 500 个点位。');return}
+    $('tags-title').textContent=targets.length>1?'批量维护巡检标签':'维护巡检标签';
+    $('tags-scope').textContent=targets.length>1?'已选 '+targets.length+' 个点位，涉及 '+new Set(targets.map(r=>r.plot)).size+' 个地块':targets[0].plot+' · '+targets[0].name;
+    showRules($('tags-options'),targets);
+    $('tags-error').textContent='';previewTags();tagDialog.showModal();
+  }
+  function previewTags(){
+    const add=[],remove=[];
+    for(const el of $('tags-options').querySelectorAll('input')){
+      if(el.indeterminate)continue;
+      if(el.checked&&el.dataset.initial!=='all')add.push(el.value);
+      if(!el.checked&&el.dataset.initial!=='none')remove.push(el.value);
+    }
+    const paused=add.length?0:targets.filter(r=>codesOf(r).length&&codesOf(r).every(k=>remove.includes(k))).length;
+    $('tags-preview').textContent='添加 '+add.length+' 个标签，移除 '+remove.length+' 个标签'+(paused?'。将暂停 '+paused+' 个点位的巡检':'');
+    $('tags-save').disabled=busy||!(add.length+remove.length);
+    return {add,remove,paused};
+  }
+  $('tags-options').onchange=previewTags;
+  $('tags-open').onclick=()=>openTags();
+  $('tags-close').onclick=()=>{if(!busy)tagDialog.close()};
+  tagDialog.oncancel=event=>{if(busy)event.preventDefault()};
+  $('tags-form').onsubmit=async event=>{
+    event.preventDefault();
+    if(busy)return;
+    const {add,remove,paused}=previewTags();
+    if(paused&&!confirm('有 '+paused+' 个点位将不再绑定任何标签，重新添加前会暂停巡检。确认移除？'))return;
+    const points=Object.fromEntries(targets.map(r=>[r.record_id,{version:r.content_hash,codes:codesOf(r)}]));
+    busy=true;$('tags-save').disabled=true;
+    try{
+      const result=await api('/tags',{method:'POST',body:JSON.stringify({points,add,remove,allow_empty:!!paused})});
+      for(const row of targets)if(Object.hasOwn(result.points,row.record_id))row.rule_codes=result.points[row.record_id];
+      selected.clear();tagDialog.close();render();message('已更新 '+result.updated+' 个点位的巡检标签。');
+    }catch(err){$('tags-error').textContent=err.message}
+    finally{busy=false;previewTags()}
+  };
+  function editorCodes(){
+    const checked=Array.from($('point-rule-codes').querySelectorAll('input:checked'),el=>el.value);
+    const original=editing?codesOf(editing):[];
+    return [...original.filter(k=>checked.includes(k)),...checked.filter(k=>!original.includes(k))];
+  }
+  function updateScene(){
+    const codes=editorCodes();
+    const primary=codes.includes(editing?.rule_code)?editing.rule_code:codes[0];
+    const same=editing && codes.length===codesOf(editing).length && codes.every((k,i)=>k===codesOf(editing)[i]);
+    form.elements.scene.value=(same?editing.scene:ruleMap.get(primary)?.category) || editing?.scene || '';
+  }
+  $('point-rule-codes').onchange=updateScene;
   function validateIP() {
     const field=form.elements.host;
     const ip=field.value.trim();
@@ -443,6 +528,10 @@
     event.preventDefault();
     if (!data.writable) return;
     const body = Object.fromEntries(new FormData(form));
+    body.rule_codes=editorCodes();
+    if(!body.rule_codes.length&&(!editing||codesOf(editing).length)){selectTab('basic');$('point-error').textContent='请至少选择一个巡检标签。';return}
+    body.rule_code=body.rule_codes.includes(editing?.rule_code)?editing.rule_code:(body.rule_codes[0]||editing?.rule_code);
+    if(editing)body.previous_codes=codesOf(editing);
     for (const key of ['work_start','work_duration','detect_region']) {
       if (body[key] === (editing?.[key] || '')) delete body[key];
     }
@@ -467,9 +556,9 @@
   $('point-add').onclick=()=>open(null);
   $('point-export').onclick=()=>{
     const labels=['标准地块','子地块','摄像头名称','编号','摄像头品牌','摄像头 IP','摄像头场景',
-      'AI 巡检规则编码','状态','最近摄像头心跳','摄像头通道','开始工作时间','工作时长（小时）','检测点位（截图区域）','点位照片数'];
+      '巡检标签','巡检规则编码','状态','最近摄像头心跳','摄像头通道','开始工作时间','工作时长（小时）','检测点位（截图区域）','点位照片数'];
     const records=filteredRows.map(row=>[row.plot || data.plot,row.sub_plot,row.name,row.auto_no || row.record_id,row.brand,
-      row.ip,row.scene,row.rule_code,row.display_status,[row.runtime_at,row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1),
+      row.ip,row.scene,codesOf(row).map(tagName).join('、'),codesOf(row).join('、'),row.display_status,[row.runtime_at,row.last_ok_at,row.last_fail_at].filter(Boolean).sort().at(-1),
       row.channel,row.work_start,row.work_duration,row.detect_region,row.photo_ids?.length || 0]);
     const cell=value=>'"'+String(value ?? '').replace(/^(?=\s*[=+@-]|[\t\r\n])/, "'").replace(/"/g,'""')+'"';
     const csv='\ufeff'+[labels,...records].map(row=>row.map(cell).join(',')).join('\r\n');
@@ -538,6 +627,8 @@
     }
   });
   $('point-rows').addEventListener('click',event=>{
+    const tagId=event.target.closest('[data-tags]')?.dataset.tags;
+    if(tagId){openTags(data.rows.find(r=>r.record_id===tagId));return}
     const photoId=event.target.closest('[data-photo-point]')?.dataset.photoPoint;
     if (photoId) {
       viewing=data.rows.find(item=>item.record_id===photoId);
@@ -555,7 +646,7 @@
   const batchForm=$('batch-form'), batchDialog=$('batch-dialog');
   $('point-rows').onchange=event=>{
     const id=event.target.dataset.select;
-    if(id){ if(event.target.checked) selected.add(id); else selected.delete(id); render(); }
+    if(id){ if(event.target.checked) selected.add(id); else selected.delete(id); showSelection(); }
   };
   $('batch-open').onclick=()=>{
     batchForm.reset();
@@ -597,7 +688,7 @@
   });
   $('point-project').onchange=()=>load('');
   $('point-plot').onchange=event=>load(event.target.value);
-  for(const id of ['point-sub','point-state','point-search']) $(id).oninput=()=>{page=1;selected.clear();render();};
+  for(const id of ['point-sub','point-state','point-tag','point-search']) $(id).oninput=()=>{page=1;selected.clear();render();};
   $('point-prev').onclick=()=>{page--;render();};
   $('point-next').onclick=()=>{page++;render();};
   $('point-logout').onclick=async()=>{

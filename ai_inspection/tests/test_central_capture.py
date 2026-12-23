@@ -45,3 +45,20 @@ def test_ambiguous_frame_failure_checks_local_connection(monkeypatch, connected,
     central.forward(runtime, {"point":"p","id":"t"})
     probe.assert_called_once_with(("camera",8554), timeout=1)
     assert runtime.client._request.call_args.kwargs["params"]["error"] == expected
+
+
+def test_scene_counters_keep_one_round_and_reset_at_beijing_midnight(tmp_path, monkeypatch):
+    path = tmp_path / "history.db"
+    monkeypatch.setenv("JUNFA_A15_MODE", "worker")
+    monkeypatch.setenv("JUNFA_A15_HISTORY", str(path))
+    monkeypatch.setattr(central.time, "time", lambda: 57599)
+    central.record_round("a", "违规", "", 1, 2, {"x": "违规", "y": "正常"})
+    central.record_round("a", "分析失败", "", 1, 2, {"x": "分析失败", "y": "分析失败"})
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM rounds").fetchone() == (2,)
+        assert conn.execute("SELECT * FROM scene_day ORDER BY code").fetchall() == [
+            ("a", "x", 0, 0, 1, 0, 1), ("a", "y", 0, 1, 0, 0, 1)]
+        monkeypatch.setattr(central.time, "time", lambda: 57600)
+        central.record_round("a", "无法判断", "", 1, 2, {"x": "无法判断"})
+        assert conn.execute("SELECT * FROM scene_day WHERE day=1").fetchall() == [("a", "x", 1, 0, 0, 1, 0)]
+    conn.close()

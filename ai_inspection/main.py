@@ -44,7 +44,6 @@ from src.ai_provider import get_ai_provider
 from src.config import AIProviderConfig, AppConfig
 from src.feishu_api import FeishuAPI
 from src.feishu_business import (
-    extract_rule_code,
     get_active_points_for_site,
     get_ai_provider_override,
     get_release_for_site,
@@ -52,6 +51,7 @@ from src.feishu_business import (
     report_upgrade_result,
 )
 from src.feishu_constants import FIELDS
+from src.inspection_tags import point_rules
 from src.inspector import Inspector
 from src.readiness import NOT_READY_EXIT, check_feishu, check_model, is_transient
 from src.notifier import Notifier
@@ -579,10 +579,7 @@ def _inspect_single_point(inspector: Inspector, point_id: str) -> None:
         # 确保规则缓存有
         if not inspector._rules_cache:
             # 重新拉一次
-            rule_codes = {
-                extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
-                for p in inspector._points_cache or []
-            } - {""}
+            rule_codes = {code for p in inspector._points_cache or [] for code in point_rules(p)}
             from src.feishu_business import get_rules_by_codes
             try:
                 hub = _explicit(inspector, "_hub")
@@ -1410,16 +1407,10 @@ def _startup_points_and_rules(inspector: Inspector) -> tuple[list[dict], dict]:
     if hub is not None:
         points = hub.points()
         rules = hub.rules()
-        codes = {
-            extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
-            for p in points
-        } - {""}
+        codes = {code for p in points for code in point_rules(p)}
         return points, {code: rules[code] for code in codes if code in rules}
     points = get_active_points_for_site(inspector._feishu, *inspector._cfg.plot_key())
-    codes = {
-        extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
-        for p in points
-    } - {""}
+    codes = {code for p in points for code in point_rules(p)}
     from src.feishu_business import get_rules_by_codes
     return points, get_rules_by_codes(inspector._feishu, codes)
 
@@ -1714,10 +1705,7 @@ def _self_check(inspector: Inspector) -> int:
             site, sub_plot or "无子地块",
         )
         return 1
-    rule_codes = {
-        extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
-        for p in points
-    } - {""}
+    rule_codes = {code for p in points for code in point_rules(p)}
     # v2.9 报警事件化：飞书表结构、推送群、大模型都到位才允许切换
     if not cfg.feishu.tables.models:
         # 只能现场改 config.yaml，远程改表修不好 —— 按硬失败处理（记失败、按退避重试，别每 30 分钟重下一次包）

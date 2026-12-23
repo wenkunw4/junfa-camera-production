@@ -10,7 +10,7 @@ import logging
 import time
 from typing import Dict, List, Set, Tuple
 
-from . import camera_inventory, cells, clock, db, outbox, point_photos
+from . import camera_inventory, cells, clock, db, inspection_tags, outbox, point_photos
 from .runtime import Ctx
 from .config_source import LOCAL_POINT_PREFIX, database_owned
 
@@ -224,9 +224,12 @@ def _apply_rules(conn, ctx: Ctx, rows: List[dict]):
             db.update(conn, "ai_inspection_rule", values, "record_id=%s", (rid,))
             changed += 1
     for rid, cur in old.items():
-        if rid not in seen and not cur["is_deleted"]:
+        # 后台新建和迁移拆分的规则都没有对应的飞书记录。
+        if rid not in seen and not cur["is_deleted"] and not rid.startswith(("cfg_", "split_")):
             db.update(conn, "ai_inspection_rule", {"is_deleted": 1, "synced_at": now}, "record_id=%s", (rid,))
             changed += 1
+    if changed:
+        inspection_tags.backfill(conn, ctx.vault)
     return ({ALL_SITES} if changed else set()), changed
 
 

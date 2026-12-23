@@ -331,3 +331,30 @@ def test_overview_offline_total_link_matches_inventory(client, synced):
     assert response.status_code == 200
     assert response.json()['total'] == overview['summary']['offline_total']
     assert all(r['status'] in ('offline','unlaunched','incomplete') for r in response.json()['rows'])
+
+
+def test_estate_page_is_bounded_and_respects_project_and_tag_scope(client, conn, synced):
+    from app import db
+    db.insert(conn, "ai_inspection_plot_project", dict(plot=PLOT_A, project="联动测试项目"))
+    db.update(conn, "ai_inspection_point", dict(rule_codes_json='["fire","water"]'), "record_id=%s", ("recP1",))
+    def load(**params):
+        return client.get(API, headers=ADMIN, params=dict(size=500, **params))
+    assert load().status_code == 422
+    assert load(estate=True, plot=PLOT_A).status_code == 422
+    assert load(estate=True, include_stats=False).status_code == 422
+    query = dict(estate=True, include_stats=False, plot=PLOT_A, scene="tag:water")
+    assert load(**query, project="其他项目").json()["total"] == 0
+    page = load(**query, project="联动测试项目").json()
+    assert page["total"] == 1 and page["rows"][0]["id"] == "recP1"
+    assert "summary" not in page and page["rows"][0]["rule_codes"] == ["fire", "water"]
+
+
+def test_same_event_counts_once_and_matches_two_scenes(client, machine, conn):
+    from app import db, clock
+    from test_events_feishu import new_event
+    eid = new_event(client, machine)
+    db.update(conn, "ai_inspection_event", dict(first_alarm_at=clock.now(), matched_rule_codes_json='["fire","water"]'),
+              "event_id=%s", (eid,))
+    summary = client.get(API, headers=ADMIN).json()["summary"]["inspection_day"]
+    assert summary["detected"] == 1
+    assert summary["types"] == {"fire": 1, "water": 1}

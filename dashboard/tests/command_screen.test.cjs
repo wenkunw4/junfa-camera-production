@@ -176,3 +176,100 @@ test('only Yitianfeng parcels 2 and 3 use architectural plot markers',()=>{
   for(const name of ['逸天峰2、3地块','逸天峰２，３地块','逸天峰2地块','逸天峰3号地块'])assert.ok(Engine.ytfLot(name));
   for(const name of ['逸天峰1地块','逸天峰4地块','逸天峰1、4地块','逸天峰１，４地块','逸天峰12地块','其他2地块','逸天峰项目'])assert.equal(Engine.ytfLot(name),0);
 });
+
+test('map cache only reuses coordinates and never retains previous counters or theme',()=>{
+  const stage=Object.assign(Object.create(Engine.Kunming3DStage.prototype),{
+    world:Engine.buildWorldGeo(kunmingGeo),theme:Engine.THEMES.jade,paused:true,cam:Engine.createCamera(),
+  });
+  const coords={A:{district:'盘龙区',lng:102.75,lat:25.11}};
+  stage.setData([{plot:'A',total:10,healthy:10}],coords);
+  const layout=stage._positions;
+  stage.setData([{plot:'A',total:10,offline:10}],coords);
+  assert.strictEqual(stage._positions,layout);
+  assert.equal(stage.plots[0].metrics.primary,'offline');
+  stage.setTheme('light');
+  assert.strictEqual(stage._positions,layout);
+  assert.equal(stage.plots[0].metrics.segments[0].color.hex,Engine.THEMES.light.palette.offline.hex);
+  coords.A.lng=102.76;
+  stage.setData([{plot:'A',total:10,healthy:10}],coords);
+  assert.notStrictEqual(stage._positions,layout);
+  assert.equal(stage.plots[0].lng,102.76);
+});
+
+test('paused map and settled camera stop drawing, return uses shortest orbit',()=>{
+  let scheduled=0,drawn=0;
+  const stage=Object.assign(Object.create(Engine.Kunming3DStage.prototype),{
+    cam:Engine.createCamera({yaw:Math.PI*34+.2}),_pointers:new Map(),
+    _requestDraw(){scheduled++},_render(){drawn++},
+  });
+  stage.flyTo({yaw:-.2});
+  assert.ok(Math.abs(stage.flyTarget.yaw-stage.cam.yaw)<.5);
+  for(let t=16;t<=640&&stage.flyTarget;t+=16)stage._loop(t);
+  assert.equal(stage.flyTarget,null);
+  assert.equal(scheduled,drawn);
+  const settled=drawn;
+  stage.setPaused(true);
+  stage._loop(720);
+  assert.equal(drawn,settled);
+});
+
+test('estate uses scoped batches, cancels stale reads and keeps only the latest plot',async()=>{
+  const nodes=new Map();
+  function el(key){
+    if(key && nodes.has(key))return nodes.get(key);
+    const node={
+      value:'',dataset:{},style:{setProperty(){}},classList:{toggle(){}},
+      querySelector:el,querySelectorAll:()=>[],addEventListener(){},append(){},
+      replaceChildren(){},setAttribute(){},getContext:()=>({clearRect(){}}),
+    };
+    if(key)nodes.set(key,node);
+    return node;
+  }
+  const document={createElement:()=>el(),createDocumentFragment:()=>el(),getElementById:el,addEventListener(){}};
+  const window={};
+  require('node:vm').runInNewContext(readFileSync(require.resolve('../management_web/estate.js'),'utf8'),{
+    window,document,URLSearchParams,AbortController,ResizeObserver:class{observe(){}},
+    requestAnimationFrame(){},cancelAnimationFrame(){},
+  });
+  const {open,close}=window.EstateView;
+  el('sub-plot').value='__none__';el('scene').value='tag:火灾';el('brand').value='海康';el('project').value='P';
+  let aborted=false;
+  const previous=open({plot:'A'},(_,signal)=>new Promise(resolve=>{
+    signal.addEventListener('abort',()=>{aborted=true;resolve({rows:[],total:0})});
+  }),()=>{},{});
+  assert.equal(el('#ev-loading').hidden,false);
+  const requests=[];
+  await open({plot:'B'},async url=>{
+    const params=Object.fromEntries(new URL(url,'https://example.org').searchParams);
+    requests.push(params);
+    const start=(Number(params.page)-1)*Number(params.size);
+    return {rows:Array.from({length:Math.min(500,501-start)},(_,i)=>({id:start+i,name:'5栋',tags:['火灾']})),total:501};
+  },()=>{},{});
+  await previous;
+  assert.equal(aborted,true);
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[0],{plot:'B',project:'P',brand:'海康',sub_plot:'',scene:'tag:火灾',size:'500',page:'1',include_stats:'false',estate:'true'});
+  assert.equal(requests[1].page,'2');
+  assert.equal(el('#ev-loading').hidden,true);
+  assert.match(el('#ev-count').textContent,/501 个点位/);
+  el('#ev-search').oninput({target:{value:'淹水'}});
+  assert.match(el('#ev-count').textContent,/0 个点位/);
+  close();
+});
+
+test('cruising renders the first frame immediately on initial load and resume',()=>{
+  let drawn=0;
+  const stage=Object.assign(Object.create(Engine.Kunming3DStage.prototype),{
+    autoOrbit:true,_pointers:new Map(),resize(){},_requestDraw(){},_stepPhysics(){},_render(){drawn++},
+  });
+  stage._loop(20);
+  assert.equal(drawn,1);
+  stage._loop(36);
+  assert.equal(drawn,1);
+  stage._loop(53);
+  assert.equal(drawn,2);
+  stage.setPaused(true);
+  stage.setPaused(false);
+  stage._loop(120);
+  assert.equal(drawn,3);
+});

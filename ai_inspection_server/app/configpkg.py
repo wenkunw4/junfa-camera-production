@@ -9,7 +9,7 @@ import json
 import threading
 from typing import Dict, Optional, Tuple
 
-from . import cells, clock, db, rule_prompts
+from . import cells, clock, db, inspection_tags, rule_prompts
 from .config_source import database_owned
 from .runtime import Ctx
 
@@ -60,7 +60,7 @@ def roster_fields(conn, ctx: Ctx, plot: str) -> dict:
 def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
     plot, sub = site["plot"], site["sub_plot"]
     points, codes = [], set()
-    for r in db.query(conn, "SELECT record_id, name, auto_no, rule_code, scene, record_type, fields_enc, status "
+    for r in db.query(conn, "SELECT record_id, name, auto_no, rule_code, rule_codes_json, scene, record_type, fields_enc, status "
                             "FROM ai_inspection_point "
                             "WHERE plot=%s AND sub_plot=%s AND is_deleted=0 ORDER BY id", (plot, sub)):
         if r["record_type"] and r["record_type"] != RECORD_TYPE_SCREENSHOT:
@@ -68,20 +68,28 @@ def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
         fields = ctx.vault.open(r["fields_enc"])
         # search 接口里公式、查找引用是 {"type":..,"value":[..]} 的形态，和现场以前读到的不一样。
         # 常用的几项在这里抹平成字符串，现场不必关心飞书的单元格长什么样。
-        points.append({"record_id": r["record_id"], "name": r["name"], "auto_no": r["auto_no"],
+        assigned = inspection_tags.effective_codes(r)
+        points.append({"rule_codes": assigned, "record_id": r["record_id"], "name": r["name"], "auto_no": r["auto_no"],
                        "rule_code": r["rule_code"], "scene": r["scene"], "link": cells.field(fields, "link"),
                        "fields": fields, "status": r["status"]})
-        if r["rule_code"]:
-            codes.add(r["rule_code"])
+        codes.update(assigned)
     rules = {}
     if codes:
-        for r in db.query(conn, "SELECT record_id, rule_code, fs_status, fields_json FROM ai_inspection_rule "
+        for r in db.query(conn, "SELECT record_id, rule_code, scene, tag, fs_status, fields_json FROM ai_inspection_rule "
                                 "WHERE is_deleted=0 AND rule_code IN (%s) ORDER BY id" % db.placeholders(len(codes)),
                           sorted(codes)):
             if r["fs_status"] == RULE_INACTIVE or r["rule_code"] in rules:
                 continue
             fields = rule_prompts.prepare_rule_fields_for_client(json.loads(r["fields_json"]))
-            rules[r["rule_code"]] = {"record_id": r["record_id"], "fields": fields}
+            if not fields.get(rule_prompts.FIELD_CRITERIA):
+                fields[rule_prompts.FIELD_CRITERIA] = rule_prompts.extract_rule_parts(fields)[0]
+            rules[r["rule_code"]] = {"record_id": r["record_id"], "fields": fields,
+                                     "tag": r["tag"] or r["scene"] or r["rule_code"]}
+    for point in points:
+        active = [code for code in point["rule_codes"] if code in rules]
+        point["rule_codes"] = active
+        point["rule_code"] = active[0] if active else ""
+        point["fields"]["巡检规则"] = point["rule_code"]
     model = _config_row(conn, ctx, "models", plot, sub)
     push_group = cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else []
     if model and ("推送群" in model["fields"] or push_group):

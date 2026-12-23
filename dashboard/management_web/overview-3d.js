@@ -88,8 +88,8 @@
       lastScopePlot: '',
     };
 
-    async function fetchJson(url) {
-      const resp = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
+    async function fetchJson(url, signal) {
+      const resp = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal });
       const body = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         const err = new Error(typeof body.detail === 'string' ? body.detail : `请求失败 (${resp.status})`);
@@ -279,7 +279,7 @@
     }
 
     const mapTheme = () => $('overview-3d-panel').classList.contains('twin-light') ? 'light' : 'jade';
-    function syncTheme() { stage?.setTheme(mapTheme()); }
+    function syncTheme() { stage?.setTheme(mapTheme()); window.EstateView?.syncTheme(); }
 
     function syncStageData() {
       renderScopeSummary();
@@ -293,6 +293,7 @@
       }else if($('ov3d-title')) $('ov3d-title').removeAttribute('title');
     }
 
+    let tipSite=null;
     function renderTooltip(plotName, clientX, clientY) {
       const tip = $('ov3d-tooltip');
       const wrap = $('ov3d-stage-wrap');
@@ -302,7 +303,14 @@
       }
       const s = (layer.sites || []).find(x => x.plot === plotName);
       if (!s) { tip.hidden = true; return; }
-      const meta = layer.coords[plotName] || {};
+      if(tipSite!==s){
+        tipSite=s;
+        showSiteStats(tip,s,layer.coords[plotName]||{});
+      }
+      placeTooltip(tip,wrap,clientX,clientY);
+    }
+
+    function showSiteStats(tip,s,meta){
       const onM = (s.machines || []).filter(m => m.online).length;
       const totM = (s.machines || []).length;
       if (s.members) {
@@ -315,7 +323,7 @@
         ? `
           <div class="ov3d-tip-title">${esc(s.plot)}</div>
           <div class="ov3d-tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')}</div>
-          <div class="ov3d-tip-foot">接入摄像头 ${fmtCount(s.total)} 路 · 点击光柱查看点位明细</div>
+          <div class="ov3d-tip-foot">接入摄像头 ${fmtCount(s.total)} 路 · 点击查看点位明细</div>
         `
         : `
           <div class="ov3d-tip-title">${esc(s.plot)}</div>
@@ -326,8 +334,11 @@
             <div><span>其中缺失</span><b class="ov3d-t-incomplete">${fmtCount(s.incomplete)}</b></div>
             <div><span>待确认</span><b class="ov3d-t-unlaunched">${fmtCount(s.unknown || 0)}</b></div>
           </div>
-          <div class="ov3d-tip-foot">在线率 ${fmtPct(s.healthy, s.total)} · 点击光柱查看点位明细</div>
+          <div class="ov3d-tip-foot">在线率 ${fmtPct(s.healthy, s.total)} · 点击查看点位明细</div>
         `;
+    }
+
+    function placeTooltip(tip,wrap,clientX,clientY){
       tip.hidden = false;
       const rect = wrap.getBoundingClientRect();
       const pad = 14;
@@ -399,7 +410,10 @@
     }
 
     async function selectPlot(plotName, { fly = true } = {}) {
-      if (fly && callbacks.onScope?.(plotName || '')) return;
+      if (fly && callbacks.onScope?.(plotName || '')) {
+        window.EstateView?.cancel();
+        return;
+      }
       const changed = plotName !== state.selectedPlot;
       state.selectedPlot = plotName || null;
       if (changed) {
@@ -424,8 +438,17 @@
 
       const s = (state.snapshot?.sites || []).find(x => x.plot === state.selectedPlot);
       if (!s) {
+        window.EstateView?.close();
+        stage?.setPaused(!visible);
         detailBox.hidden = true;
         globalBox.hidden = false;
+        return;
+      }
+
+      // The estate covers the rail. Avoid painting a hidden second camera view.
+      if(window.EstateView){
+        stage?.setPaused(true);
+        if(visible)await window.EstateView.open(s,fetchJson,()=>selectPlot(null),callbacks,!changed);
         return;
       }
 
@@ -459,10 +482,7 @@
         `).join('')
         : '<span class="muted">尚未接入现场终端</span>';
 
-      if (window.EstateView && visible) {
-        stage?.setPaused(true);
-        await window.EstateView.open(s, fetchJson, () => selectPlot(null), callbacks, !changed);
-      } else await loadPlotCameras();
+      await loadPlotCameras();
     }
 
     async function ensureGeography() {

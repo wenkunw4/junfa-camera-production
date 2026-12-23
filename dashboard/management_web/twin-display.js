@@ -106,8 +106,21 @@ window.TwinDisplay=(()=>{
       '<button data-site-name="'+e(p.plot)+'" style="--accent:'+ranks[Math.min(i,ranks.length-1)]+'"><strong>'+String(i+1).padStart(2,'0')+'</strong><b>'+p.pending_events+' 件</b>'+e(p.plot)+'<div><i style="width:'+100*p.pending_events/sorted[0].pending_events+'%"></i></div></button>').join('')||empty);
     const types=Object.entries(day.types||{}).sort((a,b)=>b[1]-a[1]);
     $('bottom').innerHTML='<div><h3>今日事件处置</h3><small>按当前状态统计</small></div><div class="twin-flow">'+['awaiting','processing','closed'].map((k,i)=>'<div><b style="color:'+colors[[2,1,3][i]]+'">'+number(day[k])+'</b><small>'+['待确认','处理中','已闭环'][i]+'</small></div>').join('')+'</div>';
-    $('frequency').innerHTML='<h3>高频异常类型<small>今日</small></h3>'+ (types.slice(0,4).map(([k,v])=>
-      '<div class="tf-bar" style="--share:'+100*v/types[0][1]+'%"><b>'+number(v)+'</b>'+e(k)+'</div>').join('')||'<small>今日暂无异常</small>');
+    const chosen=document.getElementById('scene')?.value || '';
+    const tagNames=data.options?.tags||{};
+    const focus=chosen.startsWith('tag:')?tagNames[chosen.slice(4)]:null;
+    let frequency='<h3>今日场景命中<button type="button" id="twin-tag-detail">场景分析 ›</button></h3>';
+    if(focus){
+      const stats=day.analysis?.[focus];
+      frequency+='<button class="tf-bar" data-tag="'+e(chosen)+'"><b>'+number(day.coverage?.[focus]||0)+' 台 ›</b>'+e(focus)+'</button>'+
+        '<div class="tf-bar"><b>'+number(day.types?.[focus]||0)+'</b>命中事件</div>'+
+        (stats?'<div class="tf-bar"><b>'+number(stats.normal)+' / '+number(stats.violation)+'</b>正常 / 违规</div>'+
+        '<div class="tf-bar"><b>'+number(stats.uncertain)+' / '+number(stats.failed)+'</b>未判定 / 失败</div>':'<small>今日暂无分项轮次</small>');
+    }else{
+      frequency+=types.slice(0,4).map(([k,v])=>
+        '<div class="tf-bar" style="--share:'+100*v/types[0][1]+'%"><b>'+number(v)+'</b>'+e(k)+'</div>').join('')||'<small>今日暂无异常</small>';
+    }
+    $('frequency').innerHTML=frequency;
     const low=sites.filter(p=>p.daily_analysis?.total).sort((a,b)=>a.daily_analysis.success/a.daily_analysis.total-b.daily_analysis.success/b.daily_analysis.total);
     $('low').innerHTML='<h3>地块分析排行<small>今日 · 低到高</small></h3>'+ (low.slice(0,5).map(p=>{
       const {success,total}=p.daily_analysis;
@@ -121,13 +134,40 @@ window.TwinDisplay=(()=>{
       $('body').innerHTML='<h3>'+name+'</h3>'+body;
       modal.showModal();
     };
+    $('tag-detail').onclick=()=>{
+      const coverage=day.coverage||{};
+      const analysis=day.analysis||{};
+      const names=Array.from(new Set([...Object.keys(coverage),...Object.keys(day.types||{}),...Object.keys(analysis)]));
+      const hits=k=>Object.hasOwn(day.types||{},k)?day.types[k]:0;
+      const count=k=>Object.hasOwn(coverage,k)?coverage[k]:0;
+      names.sort((a,b)=>hits(b)-hits(a)||count(b)-count(a)||a.localeCompare(b,'zh'));
+      const codes=new Map(Object.entries(tagNames).map(([code,tag])=>[tag,code]));
+      const rows=names.map(k=>{
+        const a=Object.hasOwn(analysis,k)?analysis[k]:null;
+        const stats=a?[a.normal+a.violation+a.uncertain+a.failed,a.normal,a.violation,a.uncertain,a.failed]:Array(5).fill(null);
+        const label=codes.has(k)&&count(k)?'<button data-tag="tag:'+e(codes.get(k))+'">'+e(k)+' ›</button>':e(k);
+        return '<tr><th>'+label+'</th>'+[count(k),...stats,hits(k)].map(n=>'<td>'+(n==null?'—':number(n))+'</td>').join('')+'</tr>';
+      });
+      display('今日场景分析 · '+number(day.detected)+' 条事件',`<section class="plot-breakdown">
+        <p>点击标签查看当前绑定的摄像头。分项轮次从升级后开始记录，不含截图失败。可同时命中多个标签，事件总数只计一次。</p>
+        <div><table><thead><tr><th>巡检标签 / 历史规则</th><th>覆盖点位</th><th>分析轮次</th><th>正常</th><th>违规</th><th>未判定</th><th>分析失败</th><th>命中事件</th></tr></thead>
+        <tbody>${rows.join('')||'<tr><td colspan="8">当前范围暂无标签数据</td></tr>'}</tbody></table></div>
+        <p>命中事件按今日首次报警统计，排除误判。持续违规可能有多轮分析，只产生一条事件。历史未分项的事件保留原名称。</p></section>`);
+    };
     $('more').onclick=$('events').onclick=()=>display('待处置事件 · 最近 50 条',alerts.map(incident).join('')||empty);
     const reportBody=hideHealthMetrics
       ?'<p>接入摄像头 '+info.n+' 台 · 在管小区 '+sites.length+' 个</p><p>今日识别 '+number(day.detected)+' 件 · 待确认 '+number(day.awaiting)+' · 处理中 '+number(day.processing)+' · 已闭环 '+number(day.closed)+'</p><small>今日按首次报警时间统计，排除误判。未关闭事件按是否已派单划分为处理中与待确认。</small>'
       :'<p>摄像头 '+info.n+' 台，在线率 '+(score==null?'—':score.toFixed(2)+'%')+'</p><p>在线 '+info.values[0]+' · 离线 '+info.values[1]+' · 缺失 '+info.values[2]+' · 待确认 '+info.values[3]+'</p><p>今日识别 '+number(day.detected)+' 件 · 待确认 '+number(day.awaiting)+' · 处理中 '+number(day.processing)+' · 已闭环 '+number(day.closed)+'</p><small>今日按首次报警时间统计，排除误判。未关闭事件按是否已派单划分为处理中与待确认。离线含客户端未上线。设备健康分为在线设备占全部设备的百分比。'+e($('health').title)+' '+'</small>';
     $('report').onclick=$('stamp').querySelector('button').onclick=()=>display('今日巡检报告 · '+time,reportBody);
     $('dismiss').onclick=()=>modal.close();
-    for(const area of ['ranking','live','body','low'])$(area).onclick=ev=>{
+    for(const area of ['ranking','live','body','low','frequency'])$(area).onclick=async ev=>{
+      const tag=ev.target.closest('[data-tag]')?.dataset.tag;
+      if(tag){
+        if(modal.open)modal.close();
+        if(document.fullscreenElement)await document.exitFullscreen();
+        metric(tag);
+        return;
+      }
       const b=ev.target.closest('[data-site-name]');if(!b)return;
       const p=sites.find(s=>s.plot===b.dataset.siteName);
       if(p){modal.close();open(p)}

@@ -1,26 +1,26 @@
-#estate{position:absolute;inset:0;z-index:50;display:flex;flex-direction:column;background:#082529;color:#e2fbf7;font:13px "Microsoft YaHei",sans-serif;--edge:#a0ebdd26}
+#estate{position:absolute;inset:0;z-index:50;display:flex;flex-direction:column;background:#081d2b;color:#e2fbf7;font:13px "Microsoft YaHei",sans-serif;--edge:#a0ebdd26}
 #estate[hidden]{display:none}
 #estate *{box-sizing:border-box}
 #estate header,#estate main,#ev-head,#ev-stats,#ev-tools{display:flex;align-items:center;gap:10px}
-#estate header{padding:13px 18px;border-bottom:1px solid var(--edge);background:#0c3033}
+#estate header{padding:13px 18px;border-bottom:1px solid var(--edge);background:#0d2635}
 #estate h2{font-size:18px;margin:0;color:white}
 #estate small,#ev-note,#ev-count{font-size:12px;color:#9ebfbd}
-#estate button,#ev-search{font:inherit;color:#c1e4df;background:#102f33;border:1px solid var(--edge);border-radius:8px;padding:8px 12px;cursor:pointer;height:auto;min-height:0}
+#estate button,#ev-search{font:inherit;color:#c1e4df;background:#102e3c;border:1px solid var(--edge);border-radius:8px;padding:8px 12px;cursor:pointer;height:auto;min-height:0}
 #estate button:hover,#estate button.chosen{background:#19524f;border-color:#5ccdb6;color:white}
 #ev-orbit{margin-left:auto}
 #estate #ev-orbit[aria-pressed=true]{color:#042f2c;background:#79e7c8}
 #estate #ev-orbit,#estate #ev-full{white-space:nowrap}
 #estate main{flex:1;min-height:0;align-items:stretch;gap:0;padding:0;margin:0;max-width:none;width:100%}
-#ev-scene{position:relative;flex:1;min-width:0;background:radial-gradient(ellipse at center,#205957,#0b3235 64%,#081f26)}
+#ev-scene{position:relative;flex:1;min-width:0;overflow:hidden;isolation:isolate;background:radial-gradient(ellipse at 49% 51%,#195259 0,#0b2b39 57%,#061421 100%)}
 #estate canvas{position:absolute;width:100%;height:100%;touch-action:none;cursor:grab;inset:0}
 #ev-stats{position:absolute;top:14px;left:16px;gap:6px;flex-wrap:wrap}
 #ev-stats strong{font-size:16px;margin-left:6px;font-variant-numeric:tabular-nums}
 #ev-tools{position:absolute;bottom:14px;right:14px;gap:4px}
 #ev-note{position:absolute;bottom:22px;left:16px;pointer-events:none}
-#estate aside{display:flex;flex-direction:column;gap:11px;width:clamp(265px,25%,350px);padding:17px 15px;background:#0b282c;border-left:1px solid var(--edge);min-height:0}
+#estate aside{display:flex;flex-direction:column;gap:11px;width:clamp(265px,25%,350px);padding:17px 15px;background:#0c2332;border-left:1px solid var(--edge);min-height:0}
 #ev-head{justify-content:space-between;font-size:15px}
 #estate #ev-clear{padding:4px 8px;font-size:12px;white-space:nowrap}
-#estate #ev-search{width:100%;cursor:text;background:#071e23;outline-color:#46cbb4}
+#estate #ev-search{width:100%;cursor:text;background:#081b27;outline-color:#46cbb4}
 #ev-search::placeholder{color:#88aaa9}
 #ev-zones{display:flex;flex-wrap:wrap;gap:5px;overflow:auto;max-height:105px;flex-shrink:0}
 #ev-zones button{padding:5px 8px;font-size:12px}
@@ -34,3 +34,20 @@
 #ov3d-stage-wrap:has(#estate:not([hidden]))>:not(#estate){visibility:hidden}
 @media(max-width:1100px){#ev-note{display:none}#ev-stats button{padding:5px}#ev-stats strong{font-size:13px}}
 @media(max-width:800px){#estate header{padding:8px;flex-wrap:wrap}#estate h2{font-size:14px}#estate main{flex-direction:column}#estate aside{width:100%;height:42%;gap:5px;padding:6px 12px}#ev-zones{flex-wrap:nowrap;white-space:nowrap;max-height:34px}#ev-count,#ev-ledger{display:none}#ev-head{position:absolute;bottom:100%;right:8px}#estate aside{position:relative}#ev-tools{bottom:32px}#overview-3d-panel:has(#estate:not([hidden])) .ov3d-stage-wrap{height:810px}}
+
+#ev-scene:before{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(#8aedd009 1px,transparent 1px),linear-gradient(90deg,#8aedd009 1px,transparent 1px);background-size:46px 46px;mask-image:radial-gradient(ellipse at center,#000,transparent 86%)}
+#ev-loading:not([hidden]){display:flex;gap:12px;align-items:center;position:absolute;inset:50% auto auto 50%;transform:translate(-50%,-50%);border:1px solid var(--edge);background:#102b39f5;color:#effffb;box-shadow:0 12px 44px #061f3145;border-radius:12px;padding:16px 24px;white-space:nowrap}
+#ev-loading:before{content:"";width:16px;height:16px;border:2px solid #5edfcc44;border-top-color:#60efd2;border-radius:50%;animation:load-rotate .8s linear infinite}
+@media(prefers-reduced-motion:reduce){#ev-loading:before{animation:none}}
+#estate .ev-row{content-visibility:auto;contain-intrinsic-block-size:auto 84px}
+#estate .ev-row small+small{color:#70d8c6;margin-top:3px}
+.twin-light #estate{--edge:#bed7d8;color:#103647;background:#f2f9f8}
+.twin-light #estate header,.twin-light #estate aside{background:#f3faf9}
+.twin-light #ev-scene{background:radial-gradient(ellipse at center,#fbfffe,#d8eeec 77%,#c6e0df)}
+.twin-light #ev-scene:before{filter:invert(1)}
+.twin-light #estate :is(h2,b){color:#0e3747}
+.twin-light #estate :is(small,#ev-note,#ev-count){color:#496775}
+.twin-light #estate :is(button,#ev-search){color:#13414b;background:#ffffffd9}
+.twin-light #estate #ev-ledger,.twin-light #estate button:is(.chosen,:hover){background:#d9f4ee;color:#00443e;border-color:#3da68d}
+.twin-light #estate :is(#ev-stats button,.ev-row span){color:var(--light-color)!important}
+.twin-light #estate .ev-row small+small{color:#067361}

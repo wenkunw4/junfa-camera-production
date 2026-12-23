@@ -421,3 +421,9 @@
 #audit-note {font-size:13px;color:#526e77}
 #audit-tools:not([hidden]) ~ .table-scroll table {min-width:1680px}
 #audit-tools:not([hidden]) ~ .table-scroll td:nth-child(6) {min-width:145px;white-space:normal}
+
+#loading:not([hidden]){position:fixed;inset:0;display:grid;place-items:center;pointer-events:none;z-index:1500;margin:0;padding:0;background:rgba(8,35,45,.1);border:0}
+#loading span{display:flex;align-items:center;gap:12px;color:#effffb;background:#102b39f5;box-shadow:0 12px 44px #061f3145;border:1px solid #558e92;border-radius:12px;padding:16px 24px;font:500 14px system-ui}
+#loading span:before{content:"";width:17px;height:17px;border:2px solid #5edfcc44;border-top-color:#60efd2;border-radius:50%;animation:load-rotate .8s linear infinite}
+@keyframes load-rotate{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){#loading span:before{animation:none}}

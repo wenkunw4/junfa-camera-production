@@ -13,7 +13,7 @@ import queue
 import threading
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import time as dtime
 from pathlib import Path
 from typing import Any
@@ -50,6 +50,7 @@ from src.utils import (
 )
 from src.violation_check import check as check_violation
 from src.ai_provider.base import CATEGORY_HINT
+from src.inspection_tags import merge_scenes, point_rules, scene_prompt, tag_name
 
 log = get_logger("inspector")
 
@@ -229,10 +230,7 @@ class Inspector:
             report.duration_sec = time.monotonic() - t0
             return report
         self._points_cache_by_id = {p["record_id"]: p for p in points}
-        rule_codes = {
-            extract_rule_code(p.get("fields", {}).get(FIELDS.F_POINTS_RULE))
-            for p in points
-        } - {""}
+        rule_codes = {code for p in points for code in point_rules(p)}
         if self._rules_cache is None:
             try:
                 self._rules_cache = self.reload_rules(rule_codes)
@@ -339,14 +337,15 @@ class Inspector:
                 if report is not None:
                     report.normal_skipped += 1
                 continue
-            rule_code = extract_rule_code(fields.get(FIELDS.F_POINTS_RULE))
-            if not rule_code or rule_code not in rules:
+            codes = point_rules(point)
+            missing = next((code for code in codes if code not in rules), None)
+            if not codes or missing:
                 log.info("点位 %s 跳过 (%s)", point_id,
-                         self._missing_rule_reason(rule_code, point_id))
+                         self._missing_rule_reason(missing or "", point_id))
                 if report is not None:
                     report.normal_skipped += 1
                 continue
-            if not rules[rule_code].get("fields", {}).get(FIELDS.F_RULES_PROMPT, ""):
+            if not all(rules[code].get("fields", {}).get(FIELDS.F_RULES_PROMPT, "") for code in codes):
                 log.info("点位 %s 跳过 (规则 Prompts 为空)", point_id)
                 if report is not None:
                     report.normal_skipped += 1
@@ -410,7 +409,7 @@ class Inspector:
 
         def _capture_worker() -> None:
             for item in iter(q_capture_in.get, None):
-                point, rule_code, rule, point_name, record_mode, point_auto, rule_auto = item
+                point, codes, rule, point_name, record_mode, point_auto, rule_auto = item
                 point_id = point["record_id"]
                 fields = point.get("fields", {})
                 t_cap = time.monotonic()
@@ -455,26 +454,24 @@ class Inspector:
                 _report_runtime(point_id, "online", "ai_pending")
                 if staged:
                     report.frame_path = cap.file_path
-                q_ai_in.put((point, cap, rule_code, rule, point_name,
+                q_ai_in.put((point, cap, codes, rule, point_name,
                              record_mode, point_auto, rule_auto))
 
         def _ai_worker() -> None:
             for item in iter(q_ai_in.get, None):
-                point, cap, rule_code, rule, point_name, record_mode, point_auto, rule_auto = item
+                point, cap, codes, rule, point_name, record_mode, point_auto, rule_auto = item
                 point_id = point["record_id"]
-                prompt = rule.get("fields", {}).get(FIELDS.F_RULES_PROMPT, "")
-                if self._hub is not None and prompt:
-                    # v3.0.2 中台模式：让模型顺带给出问题类别（保洁/绿化/秩序），中台按它选天问分类
-                    prompt = prompt + CATEGORY_HINT
                 t_ai = time.monotonic()
                 try:
-                    ai_result = self._ai.analyze(
-                        self._read_image_bytes(cap.file_path), prompt, point_id=point_id,
-                    )
+                    ai_result = self._analyze_scenes(point_id, cap.file_path, codes, rules, "rule_codes" in point)
+                    if "rule_codes" in point and getattr(ai_result, "matched_rule_codes", None):
+                        rule_auto = ai_result.matched_rule_codes[0]
+                        rule = rules[rule_auto]
                     _report_runtime(point_id, 'online', ai_at=int(time.time()*1000))
                 except AIJSONError as e:
                     _report_runtime(point_id, 'online', 'ai_parse_error')
-                    record_round(point_id, "分析失败", "ai_parse_error", cap.duration_ms, int((time.monotonic()-t_ai)*1000))
+                    record_round(point_id, "分析失败", "ai_parse_error", cap.duration_ms, int((time.monotonic()-t_ai)*1000),
+                                 getattr(e, "scene_outcomes", None) or dict.fromkeys(codes, "分析失败"))
                     # v2.9: 解析不出结论 = 这一轮没看清，不动（以前按「正常」处理，
                     # 事件化之后「正常」会触发比对，不能拿解析失败去推进恢复）
                     log.warning("点位 %s 大模型返回解析失败，按「无法判断」处理: %s", point_id, e)
@@ -488,7 +485,8 @@ class Inspector:
                             'ai_provider_rate_limit' if isinstance(e, ZhipuRateLimitError) else
                             'ai_timeout' if isinstance(e, ZhipuTimeoutError) else 'ai_error')
                     _report_runtime(point_id, 'online', code)
-                    record_round(point_id, "分析失败", code, cap.duration_ms, int((time.monotonic()-t_ai)*1000))
+                    record_round(point_id, "分析失败", code, cap.duration_ms, int((time.monotonic()-t_ai)*1000),
+                                 dict.fromkeys(codes, "分析失败"))
                     level = log.error if self._ai_fail_streak >= AI_FAIL_ALERT_STREAK else log.warning
                     level("点位 %s 大模型调用失败（连续 %d 次），这一轮不写: %s",
                           point_id, self._ai_fail_streak, e)
@@ -499,16 +497,12 @@ class Inspector:
                 self._ai_fail_streak = 0
                 log.info("点位 %s 大模型 dur=%dms status=%s", point_id,
                          int((time.monotonic() - t_ai) * 1000), ai_result.status)
-                if ai_result.status == AI_VIOLATION and ai_result.bboxes:
-                    # v2.9.2: 逐个框裁局部再问一次，否定的框丢掉，全否定按正常（试点首批误报）
-                    try:
-                        ai_result = check_violation(self._ai, cap.file_path, ai_result, point_id=point_id)
-                    except Exception as e:  # noqa: BLE001 - 复核出错按原判断走，不能拖死流水线
-                        log.exception("点位 %s 违规复核异常，按原判断: %s", point_id, e)
                 ai_ms = int((time.monotonic() - t_ai) * 1000)
                 if staged and ai_result.status in (AI_NORMAL, AI_VIOLATION):
                     report.clear_at = time.time()
-                record_round(point_id, ai_result.status, ai_result.reason, cap.duration_ms, ai_ms)
+                outcomes = ({codes[0]: ai_result.status} if len(codes) == 1
+                            else getattr(ai_result, "scene_outcomes", None))
+                record_round(point_id, ai_result.status, ai_result.reason, cap.duration_ms, ai_ms, outcomes)
                 _count(ai_total=1, ai_success=1)
                 q_write_in.put((
                     point, cap, ai_result, rule, point_name, record_mode, point_auto, rule_auto,
@@ -554,7 +548,8 @@ class Inspector:
             t.start()
         for point in valid_points:
             fields = point.get("fields", {})
-            rule_code = extract_rule_code(fields.get(FIELDS.F_POINTS_RULE))
+            codes = point_rules(point)
+            rule_code = codes[0]
             rule = rules[rule_code]
             record_mode = (
                 rule.get("fields", {}).get(FIELDS.F_RULES_RECORD_MODE, RECORD_MODE_VIOLATION_ONLY)
@@ -562,7 +557,7 @@ class Inspector:
             )
             rule_auto = extract_rule_code(rule.get("fields", {}).get(FIELDS.F_RULES_AUTO)) or rule_code
             q_capture_in.put((
-                point, rule_code, rule, fields.get(FIELDS.F_POINTS_NAME, ""),
+                point, codes, rule, fields.get(FIELDS.F_POINTS_NAME, ""),
                 record_mode, fields.get(FIELDS.F_POINTS_AUTO, ""), rule_auto,
             ))
         q_capture_in.put(None)
@@ -607,6 +602,37 @@ class Inspector:
             len(valid_points), totals["triggered"], totals["failed"], int(time.monotonic() - t0),
         )
         return totals["triggered"]
+
+    def _analyze_scenes(self, point_id: str, image_path: str, codes: list[str],
+                        rules: dict, tagged: bool) -> AIResult:
+        def verify(result, rejected=None):
+            try:
+                return check_violation(self._ai, image_path, result, point_id=point_id,
+                                       rejected_boxes=rejected)
+            except Exception as exc:  # 复核不可用时保留原结论
+                if rejected is not None:
+                    rejected.clear()
+                log.exception("点位 %s 违规复核异常，按原判断: %s", point_id, exc)
+                return result
+
+        rule = rules[codes[0]]
+        if len(codes) > 1:
+            prompt = scene_prompt(codes, rules)
+        else:
+            prompt = rule["fields"][FIELDS.F_RULES_PROMPT]
+            if tagged:
+                prompt = f"当前巡检标签【{tag_name(codes[0], rule)}】\n" + prompt
+            if self._hub is not None:
+                prompt += CATEGORY_HINT
+        result = self._ai.analyze(self._read_image_bytes(image_path), prompt, point_id=point_id)
+        if len(codes) > 1:
+            return merge_scenes(result, codes, rules, verify)
+        if result.status == AI_VIOLATION and result.bboxes:
+            result = verify(result)
+        if tagged and result.status == AI_VIOLATION:
+            result = replace(result, matched_rule_codes=codes,
+                             reason=f"【{tag_name(codes[0], rule)}】{result.reason}")
+        return result
 
     def _write_point(
         self, point: dict, cap: CaptureResult, ai_result: AIResult, rule: dict,

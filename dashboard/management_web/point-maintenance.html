@@ -16,15 +16,16 @@
  <section id="point-content" hidden>
   <div id="point-metrics" class="metric-grid" aria-label="点位统计"></div><div id="point-runtime-tags"></div>
   <article class="panel point-directory">
-   <div class="panel-title point-directory-title"><div><h2>点位台账</h2><p id="point-count" class="muted"></p><p id="point-table-status" class="muted" role="status" hidden></p></div><div class="point-directory-actions"><button type="button" class="secondary" id="point-export">下载点位明细</button><button type="button" class="secondary" id="point-import-open">批量导入</button><button type="button" class="secondary" id="batch-open" disabled>批量维护</button><button type="button" id="point-add" class="primary">新增点位</button></div></div>
+   <div class="panel-title point-directory-title"><div><h2>点位台账</h2><div class="point-selection"><span id="point-count" class="muted"></span><button type="button" class="detail-link" id="select-scope" hidden>全选筛选结果</button><button type="button" class="detail-link" id="clear-selected" hidden>清空选择</button></div><p id="point-table-status" class="muted" role="status" hidden></p></div><div class="point-directory-actions"><button type="button" class="secondary" id="point-export">下载点位明细</button><button type="button" class="secondary" id="point-import-open">批量导入</button><button type="button" class="secondary" id="tags-open" disabled>批量标签</button><button type="button" class="secondary" id="batch-open" disabled>批量维护</button><button type="button" id="point-add" class="primary">新增点位</button></div></div>
    <div class="point-filters">
     <label>项目<select id="point-project"></select></label>
     <label>标准地块<select id="point-plot"></select></label>
     <label>子地块<select id="point-sub"></select></label>
     <label>状态<select id="point-state"><option value="">全部状态</option><option>在线</option><option>离线合计</option><option>待确认</option><option>未上线</option><option>信息缺失</option></select></label>
+    <label>巡检标签<select id="point-tag"><option value="">全部标签</option></select></label>
     <label>搜索<input id="point-search" type="search" placeholder="名称、编号、IP 或规则"></label>
    </div>
-   <div class="table-scroll"><table><thead><tr><th><input type="checkbox" id="batch-page" aria-label="选择本页点位"></th><th>摄像头 / 编号</th><th>点位照片</th><th>子地块</th><th>品牌 / IP / 账号 / 密码</th><th>摄像头场景</th><th>AI 规则</th><th>状态 / 最近心跳</th><th>操作</th></tr></thead><tbody id="point-rows"></tbody></table></div>
+   <div class="table-scroll"><table><thead><tr><th><input type="checkbox" id="batch-page" aria-label="选择本页点位"></th><th>摄像头 / 编号</th><th>点位照片</th><th>子地块</th><th>品牌 / IP / 账号 / 密码</th><th>位置分类</th><th>巡检标签</th><th>状态 / 最近心跳</th><th>操作</th></tr></thead><tbody id="point-rows"></tbody></table></div>
    <footer class="table-footer"><span id="point-pagination"></span><div><button id="point-prev" class="page-button" aria-label="上一页">←</button><button id="point-next" class="page-button" aria-label="下一页">→</button></div></footer>
   </article>
  </section>
@@ -45,8 +46,8 @@
    <label><span>摄像头品牌 <b class="point-required" aria-hidden="true">*</b></span><input name="brand" list="point-brands" required maxlength="128"><datalist id="point-brands"></datalist></label>
    <label><span>摄像头账号 <b class="point-required" aria-hidden="true">*</b></span><input name="username" required maxlength="255" autocomplete="off"></label>
    <label><span>摄像头密码 <b class="point-required" id="point-password-required" aria-hidden="true">*</b></span><input name="password" type="text" required maxlength="255" autocomplete="off" spellcheck="false" autocapitalize="off"><small id="point-stream-hint"></small></label>
-   <label class="point-wide"><span>AI 巡检规则 <b class="point-required" aria-hidden="true">*</b></span><select name="rule_code" required></select></label>
-   <label>摄像头场景<input name="scene" readonly placeholder="由 AI 巡检规则带入"></label>
+   <div class="point-wide"><strong>巡检标签</strong><p class="muted">可多选，一次分析所选场景，命中多项合并为一条违规。</p><div class="tag-options" id="point-rule-codes"></div></div>
+   <label>位置分类<input name="scene" readonly placeholder="由首个标签带入"></label>
   </div>
   <div class="point-form-grid" id="point-more" role="tabpanel" aria-labelledby="point-tab-more" hidden>
    <label>摄像头通道<input name="channel" maxlength="8" inputmode="numeric" pattern="[0-9]+"></label>
@@ -80,6 +81,15 @@
   <span id="point-photo-position" aria-live="polite"></span>
   <button type="button" id="point-photo-next" class="secondary">下一张</button>
  </footer>
+</dialog>
+<dialog class="detail-dialog" id="tags-dialog" aria-labelledby="tags-title">
+ <header><h2 id="tags-title">维护巡检标签</h2></header>
+ <form id="tags-form" class="detail-body">
+  <p id="tags-scope"></p><p class="muted">勾选即添加，取消即移除。横线表示部分点位已绑定，未改动的标签保持原样。</p>
+  <div id="tags-options" class="tag-options"></div>
+  <p id="tags-preview" role="status"></p><p id="tags-error" role="alert"></p>
+  <div class="point-actions"><button type="button" id="tags-close" class="secondary">取消</button><button id="tags-save" class="primary">保存标签</button></div>
+ </form>
 </dialog>
 <dialog class="detail-dialog" id="batch-dialog"><header><h2>批量维护</h2></header>
 <form id="batch-form" class="detail-body"><p id="batch-scope"></p><div class="point-form-grid">

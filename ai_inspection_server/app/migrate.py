@@ -33,6 +33,38 @@ def split_statements(sql: str) -> list[str]:
     return [s.strip() for s in "\n".join(lines).split(";") if s.strip()]
 
 
+_TAG_COLUMNS = {
+    "022_rule_tags.sql": ("ai_inspection_rule", "tag", "varchar(128)"),
+    "023_point_rule_codes.sql": ("ai_inspection_point", "rule_codes_json", "text"),
+    "024_matched_rule_codes.sql": ("ai_inspection_event", "matched_rule_codes_json", "text"),
+}
+
+
+def _tag_ddl_applied(conn, filename: str, statement: str) -> bool:
+    """MySQL 5.7 的 DDL 自动提交。迁移中断再运行时，仅跳过结构完全相符的已建对象。"""
+    if filename not in _TAG_COLUMNS:
+        return False
+    table, column, expected_type = _TAG_COLUMNS[filename]
+    if statement.startswith("ALTER TABLE"):
+        row = db.one(conn, "SELECT COLUMN_TYPE AS col_type, IS_NULLABLE AS nullable FROM information_schema.COLUMNS "
+                           "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s AND COLUMN_NAME=%s", (table, column))
+        if not row:
+            return False
+        if row["col_type"].lower() != expected_type or row["nullable"] != "YES":
+            raise RuntimeError(f"{filename} 无法继续，已有的 {table}.{column} 类型或空值约束不符")
+        return True
+    if statement.startswith("CREATE UNIQUE INDEX uk_inspection_rule_tag "):
+        rows = db.query(conn, "SELECT COLUMN_NAME AS col, NON_UNIQUE AS non_unique, SUB_PART AS prefix_len "
+                              "FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() "
+                              "AND TABLE_NAME=%s AND INDEX_NAME='uk_inspection_rule_tag'", (table,))
+        if not rows:
+            return False
+        if rows != [{"col": column, "non_unique": 0, "prefix_len": None}]:
+            raise RuntimeError(f"{filename} 无法继续，已有的 uk_inspection_rule_tag 索引结构不符")
+        return True
+    return False
+
+
 def run(cfg=None, force: str | None = None) -> int:
     cfg = cfg or load()
     files = sorted((ROOT / "migrations").glob("*.sql"))
@@ -55,7 +87,8 @@ def run(cfg=None, force: str | None = None) -> int:
                 continue
             stmts = split_statements(body)
             for st in stmts:
-                db.execute(conn, st)
+                if not _tag_ddl_applied(conn, f.name, st):
+                    db.execute(conn, st)
             db.execute(conn,
                        "INSERT INTO ai_inspection_migration (filename, checksum, applied_at) "
                        "VALUES (%s,%s,%s) ON DUPLICATE KEY UPDATE "
@@ -63,6 +96,15 @@ def run(cfg=None, force: str | None = None) -> int:
                        (f.name, digest, dt.datetime.now()))
             log.info("%s  执行 %s 条语句 ✅", f.name, len(stmts))
             applied_now += 1
+        if (ROOT / "migrations" / "022_rule_tags.sql").is_file():
+            # DDL 单独记账，补数据可安全重试（包括部署中断后再次运行）。
+            from . import inspection_tags, sync
+            from .crypto import Vault
+            with db.transaction(conn):
+                changed = inspection_tags.backfill(conn, Vault(cfg.api.data_key))
+                if changed:
+                    sync.bump_site(conn, "*", "*")
+                    log.info("初始化巡检标签与独立场景规则 %d 条", changed)
         tables = [next(iter(r.values())) for r in db.query(conn, "SHOW TABLES")]
         log.info("本次执行 %s 个迁移，当前 %s 张表", applied_now, len(tables))
     return applied_now

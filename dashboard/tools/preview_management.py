@@ -88,7 +88,7 @@ def snapshot(query):
     for plot in sorted({r['plot'] for r in rows}):
         group=[r for r in rows if r['plot']==plot]
         hosts={m['id']:m for r in group for m in r['machines']}
-        sites.append(dict(plot=plot,sub_plot='',sub_plots=sorted({r['sub_plot'] for r in group}),
+        sites.append(dict(plot=plot,project=group[0]['project'],sub_plot='',sub_plots=sorted({r['sub_plot'] for r in group}),
                           total=len(group),missing=sum(bool(r['missing']) for r in group),
                           machines=list(hosts.values()),**{k:sum(r['status']==k for r in group) for k in LABELS}))
     for idx, item in enumerate(sites):

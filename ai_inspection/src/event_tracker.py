@@ -219,6 +219,7 @@ class EventAction:
     record_id: str = ""             # CREATE 时为空
     boxes: list[Box] = field(default_factory=list)   # CREATE / BUMP：本轮要画在照片上的框
     count: int = 1                  # 写入后的持续报警次数
+    compare_only: bool = False      # 比对旧图确认仍在，不是本轮主分析命中
 
 
 @dataclass
@@ -261,6 +262,7 @@ def resolve_round(
     plan: RoundPlan,
     verdicts: dict[str, Verdict | None],
     recovery: dict[str, int],
+    *, merge_matches: bool = False,
 ) -> tuple[list[EventAction], dict[str, int]]:
     """方案 3.3 / 3.4：本轮要写的动作 + 更新后的恢复计数
 
@@ -285,10 +287,17 @@ def resolve_round(
             for e in blind:
                 rec[e.record_id] = 0      # 单图仍判违规，取不到位置的记录不算恢复
             return [EventAction(Kind.CONFIRM, latest.record_id, count=latest.count + 1)], rec
+        # 多个标签同时命中时，将新位置一并并入匹配框最多的旧事件。
+        # 其他已匹配的历史事件仍清零恢复计数，不重复写入本轮的合并结论。
+        primary = None
+        if merge_matches and plan.matched:
+            primary = max(plan.matched, key=lambda rid: len(plan.matched[rid]))
         for rid, matched in plan.matched.items():
             rec[rid] = 0
-            actions.append(EventAction(Kind.BUMP, rid, list(matched), by_id[rid].count + 1))
-        if plan.new_boxes:
+            if primary is None or rid == primary:
+                drawn = list(matched if primary is None else boxes)
+                actions.append(EventAction(Kind.BUMP, rid, drawn, by_id[rid].count + 1))
+        if plan.new_boxes and primary is None:
             if blind:
                 # 有取不到位置的记录时不新建，累加到其中最近的一条；
                 # 照片换成带坐标的本轮图后，它下一轮就有位置了
@@ -310,7 +319,7 @@ def resolve_round(
         v = verdicts.get(rid)
         if v == Verdict.PRESENT:
             rec[rid] = 0
-            actions.append(EventAction(Kind.CONFIRM, rid, count=by_id[rid].count + 1))
+            actions.append(EventAction(Kind.CONFIRM, rid, count=by_id[rid].count + 1, compare_only=True))
         elif v == Verdict.GONE:
             rec[rid] += 1
             if rec[rid] >= RECOVER_ROUNDS:

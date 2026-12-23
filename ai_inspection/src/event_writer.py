@@ -206,7 +206,10 @@ class EventWriter:
         if unplaced:
             actions, new_recovery = resolve_unplaced(events, plan, verdicts, recovery)
         else:
-            actions, new_recovery = resolve_round(status, boxes, events, plan, verdicts, recovery)
+            actions, new_recovery = resolve_round(
+                status, boxes, events, plan, verdicts, recovery,
+                merge_matches=len(getattr(ai_result, "matched_rule_codes", ())) > 1,
+            )
 
         ctx = _WriteCtx(self, point, rule, cap, ai_result, point_name, point_auto,
                         unit_name, rule_auto, duration_ms)

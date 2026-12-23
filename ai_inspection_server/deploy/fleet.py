@@ -149,6 +149,9 @@ class Site:
             sched = self.cfg.schedule
             updated = {}
             for p in points:
+                # 已明确无有效规则的点位保留预览，避免占用取流和模型队列。
+                if p.get("rule_codes") == []:
+                    continue
                 key = p["record_id"]
                 freq = _resolve_point_frequency(p,sched.default_point_freq_sec,sched.min_point_freq_sec)
                 old = self.schedule.get(key)

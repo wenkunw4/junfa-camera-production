@@ -1,7 +1,7 @@
 """Operations on existing hub dispatch configuration and pending orders."""
 from fastapi import HTTPException
 
-from . import clock, configpkg, db, events, sync
+from . import clock, configpkg, db, events, inspection_tags, sync
 from .channels import tianwen
 from .cutover_sync import sync_dash_cutover
 
@@ -15,7 +15,8 @@ def list_sites(conn):
 def list_rules(conn):
     return db.query(
             conn, "SELECT rule_code, scene, fs_status, tw_type_value, tw_type_path, order_threshold, sla_minutes, "
-                  "tw_enabled FROM ai_inspection_rule WHERE is_deleted=0 ORDER BY rule_code")
+                  "tw_enabled FROM ai_inspection_rule WHERE is_deleted=0 AND rule_code<>%s ORDER BY rule_code",
+            (inspection_tags.LEGACY_CODE,))
 
 
 def update_site(conn, plot, sub_plot, values):

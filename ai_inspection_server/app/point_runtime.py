@@ -40,8 +40,11 @@ def ingest(conn, machine, items):
     return {'accepted':accepted}
 
 
-def read_all(conn):
+def read_all(conn, plot=""):
     try:
+        if plot:
+            return db.query(conn, "SELECT r.* FROM ai_inspection_point_runtime r JOIN ai_inspection_point p "
+                            "ON p.record_id=r.record_id WHERE p.is_deleted=0 AND p.plot=%s", (plot,)), True
         return db.query(conn,'SELECT * FROM ai_inspection_point_runtime'), True
     except Exception as exc:
         # Backwards compatible before the new migration is deployed; never conceal other DB failures.

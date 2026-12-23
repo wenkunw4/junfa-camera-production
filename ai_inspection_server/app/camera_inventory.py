@@ -5,6 +5,9 @@ import datetime as dt
 import hashlib
 import re
 from collections import Counter
+from functools import lru_cache
+
+from .inspection_tags import effective_codes, decode_codes
 from urllib.parse import urlsplit, unquote
 
 from pymysql import MySQLError
@@ -173,7 +176,21 @@ def dispatched_categories(conn, order_scope, args):
     return counts
 
 
-def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="", status="", q="", page=1, size=25, incomplete=False, include_stats=True):
+@lru_cache(maxsize=12288)
+def _cached_summary(vault, token):
+    # Only the credential-free, write-invalidated inventory projection is cached.
+    return vault.open(token)
+
+
+def event_tags(event, tags):
+    codes = decode_codes(event.get("matched_rule_codes_json"))
+    if codes:
+        return [tags.get(code, code) for code in codes]
+    # A historical compound rule does not prove that every constituent was hit.
+    return [event["rule_name"] or event["scene"] or "其他"]
+
+
+def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="", status="", q="", page=1, size=25, incomplete=False, include_stats=True, estate=False):
     now = clock.now()
     digital_plots = digital_scope.plots(conn)
     track_rollout = digital_plots is not None
@@ -197,19 +214,33 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         by_site.setdefault((m["plot"], m["sub_plot"]), []).append({
             "id": m["machine_id"], "version": m["cur_version"], "heartbeat": stamp(t),
             "online": bool(t and dt.timedelta(0) <= now - t <= dt.timedelta(minutes=offline_minutes))})
-    points = db.query(conn, "SELECT record_id, plot, sub_plot, name, auto_no, scene, rule_code, "
+    tags = {r["rule_code"]: r["tag"] or r["scene"] or r["rule_code"] for r in
+            db.query(conn, "SELECT rule_code,scene,tag FROM ai_inspection_rule WHERE is_deleted=0")}
+    where, point_args = "", ()
+    if plot:
+        # Keep the plot switcher populated without decrypting the whole fleet.
+        if not estate:
+            directory = db.query(conn, "SELECT DISTINCT plot,sub_plot FROM ai_inspection_point "
+                                        "WHERE is_deleted=0 AND plot<>''")
+            registered_sites.extend(digital_scope.filter_plots(directory, digital_plots))
+        where, point_args = " AND plot=%s", (plot,)
+    elif digital_plots is not None:
+        point_args = tuple(sorted(digital_plots))
+        where = " AND plot IN (" + db.placeholders(len(point_args)) + ")" if point_args else " AND 0=1"
+    points = db.query(conn, "SELECT record_id, plot, sub_plot, name, auto_no, scene, rule_code, rule_codes_json, "
                            "record_type, fs_status, status, last_ok_at, last_fail_at, synced_at, "
                            f"CASE WHEN {CURRENT_SUMMARY} THEN SUBSTR(inventory_enc,65) END AS summary_enc, "
                            f"CASE WHEN NOT COALESCE({CURRENT_SUMMARY},0) THEN fields_enc END AS fields_enc "
-                           "FROM ai_inspection_point WHERE is_deleted=0 ORDER BY (plot=''), plot, sub_plot, name, record_id")
+                           "FROM ai_inspection_point WHERE is_deleted=0" + where +
+                           " ORDER BY (plot=''), plot, sub_plot, name, record_id", point_args)
     points = digital_scope.filter_plots(points, digital_plots)
-    runtime_rows, runtime_available = point_runtime.read_all(conn)
+    runtime_rows, runtime_available = point_runtime.read_all(conn, plot)
     samples = {r['record_id']:r for r in runtime_rows}
     all_rows = []
     for p in points:
         unreadable = False
         try:
-            c = (ctx.vault.open(p["summary_enc"]) if p["summary_enc"]
+            c = (_cached_summary(ctx.vault, p["summary_enc"]) if p["summary_enc"]
                  else connection_summary(connection(ctx.vault.open(p["fields_enc"]))))
         except Exception:
             c, unreadable = connection({}), True
@@ -230,7 +261,9 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
                  else classify(p))
         state, reason, analysis, runtime_error = runtime_labels(state, sample, hosts)
         # 不返回原始字段、完整 RTSP 或错误原文（旧日志可能含明文密码）。
-        all_rows.append({"id": p["record_id"], "name": p["name"], "code": p["auto_no"],
+        codes = effective_codes(p)
+        all_rows.append({"rule_codes": codes, "tags": [tags.get(code, code) for code in codes],
+            "id": p["record_id"], "name": p["name"], "code": p["auto_no"],
             "plot": p["plot"], "sub_plot": p["sub_plot"], "scene": p["scene"] or "未分类",
             "rule_code": p["rule_code"], "record_type": p["record_type"],
             "brand": c["brand"] or "未登记", "ip": c["ip"], "port": c["port"], "channel": c["channel"],
@@ -251,12 +284,14 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
     needle = q.strip().casefold()
     rows = [r for r in all_rows if (not plot or r["plot"] == plot)
             and (sub_plot is None or r["sub_plot"] == sub_plot)
-            and (not brand or r["brand"] == brand) and (not scene or r["scene"] == scene)
+            and (not brand or r["brand"] == brand) and (not scene or (scene[4:] in r["rule_codes"] if scene.startswith("tag:") else r["scene"] == scene))
             and (not status or r["status"] == status or r["runtime_detail"] == status or (status == "offline_total" and r["status"] in ("offline","incomplete","unlaunched")))
             and (not incomplete or r["status"] == "incomplete")
             and (not needle or needle in " ".join(str(r[k]) for k in ("name", "code", "id", "ip", "plot", "sub_plot", "brand")).casefold())]
     page_rows = rows[(page - 1) * size:page * size]
     add_page_details(conn, ctx.vault, page_rows)
+    if estate:
+        return {"rows": page_rows, "total": len(rows), "page": page, "size": size}
     scope_rows = [r for r in all_rows if (not plot or r['plot']==plot) and (sub_plot is None or r['sub_plot']==sub_plot)]
     site_pairs = {(r["plot"], r["sub_plot"]) for r in registered_sites + all_rows if r["plot"]}
     selected, sites, misjudge_analysis, terminals = {}, [], {}, []
@@ -292,18 +327,18 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             scope = f" AND plot IN ({db.placeholders(len(groups))})"
             if sub_plot is not None:
                 scope += " AND sub_plot=%s"
-            recent = db.query(conn, "SELECT plot, point_name, rule_name, scene, alarm_count, last_alarm_at "
+            recent = db.query(conn, "SELECT plot, point_name, rule_name, scene, matched_rule_codes_json, alarm_count, last_alarm_at "
                               "FROM ai_inspection_event WHERE status='open' AND is_misjudge=0" + scope +
                               " ORDER BY last_alarm_at DESC LIMIT 50", tuple(params))
-            day["alerts"] = [dict(plot=r["plot"], point=r["point_name"], name=r["rule_name"] or r["scene"],
+            day["alerts"] = [dict(plot=r["plot"], point=r["point_name"], name="、".join(event_tags(r, tags)),
                                   alarms=r["alarm_count"], at=stamp(r["last_alarm_at"])) for r in recent]
             start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-            daily = db.query(conn, "SELECT plot, rule_name, scene, status, "
+            daily = db.query(conn, "SELECT plot, rule_name, scene, matched_rule_codes_json, status, "
                              "CASE WHEN EXISTS(SELECT 1 FROM ai_inspection_order o WHERE o.event_id=e.event_id "
                              "AND o.state='created' AND o.sent_at IS NOT NULL) THEN 1 ELSE 0 END AS sent, "
                              "COUNT(*) AS amount FROM ai_inspection_event e WHERE is_misjudge=0 "
                              "AND first_alarm_at>=%s AND first_alarm_at<%s" + scope +
-                             " GROUP BY plot, rule_name, scene, status, sent", (start,start+dt.timedelta(days=1),*params))
+                             " GROUP BY plot, rule_name, scene, matched_rule_codes_json, status, sent", (start,start+dt.timedelta(days=1),*params))
             for r in daily:
                 key = "closed" if r["status"] == "closed" else "processing" if r["sent"] else "awaiting"
                 amount = int(r["amount"])
@@ -312,8 +347,8 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
                 site_day["detected"] += amount
                 day[key] += amount
                 day["detected"] += amount
-                category = r["rule_name"] or r["scene"] or "其他"
-                day["types"][category] = day["types"].get(category, 0) + amount
+                for category in event_tags(r, tags):
+                    day["types"][category] = day["types"].get(category, 0) + amount
         for group in groups.values():
             group.setdefault("inspection_day", dict(detected=0, awaiting=0, processing=0, closed=0))
             event = open_events.get(group["plot"], {})
@@ -338,6 +373,9 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         detail_counts = Counter(r["runtime_detail"] for r in scope_rows)
         from . import daily_analysis
         selected["daily_analysis"] = daily_analysis.summary(scope_rows, now, groups)
+        day["analysis"] = {tags.get(code, code): totals for code, totals in
+                           (selected["daily_analysis"] or {}).pop("by_rule", {}).items()}
+        day["coverage"] = dict(Counter(tag for r in scope_rows for tag in r["tags"]))
         selected["inspection_day"] = day
         selected["runtime_details"] = {parent: {label: detail_counts[label] for label in labels}
                                        for parent, labels in RUNTIME_DETAILS.items()}
@@ -429,7 +467,8 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             "sites": sites, "order_sites": order_sites, "terminals": terminals, "unlaunched_plots": unlaunched_plots, "rows": page_rows, "total": len(rows), "page": page, "size": size,
             "options": {"projects": sorted(set(projects.values())), "plots": sorted({site_plot for site_plot,_ in site_pairs}),
                         "sub_plots": sorted({site_sub for site_plot,site_sub in site_pairs if not plot or site_plot == plot}),
-                        "brands": sorted({r["brand"] for r in all_rows}), "scenes": sorted({r["scene"] for r in all_rows})}}
+                        "brands": sorted({r["brand"] for r in all_rows}), "scenes": sorted({r["scene"] for r in all_rows}),
+                        "tags": {code: tags.get(code, code) for code in sorted({c for r in all_rows for c in r["rule_codes"]})}}}
 
 
 def add_page_details(conn, vault, rows):

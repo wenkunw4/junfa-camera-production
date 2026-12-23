@@ -22,7 +22,7 @@ from urllib.parse import urlsplit, parse_qs
 
 import requests
 
-from .. import cells, clock, configpkg, db, events, outbox
+from .. import cells, clock, configpkg, db, events, inspection_tags, outbox
 from ..config import TianwenConfig
 from ..runtime import Ctx
 
@@ -375,7 +375,11 @@ def unsafe_point_reason(conn, ev: dict, rule: dict) -> str:
         return "点位未确认有效"
     if not str(point["name"] or "").strip() or not str(ev.get("point_name") or "").strip():
         return "摄像头名称缺失"
-    if not point["rule_code"] or point["rule_code"] != ev["rule_code"]:
+    allowed = inspection_tags.effective_codes(point)
+    # 兼容灰度升级前已经产生的组合规则事件，明确覆盖后不再接受旧编码。
+    if point["rule_code"] == inspection_tags.LEGACY_CODE and point.get("rule_codes_json") is None:
+        allowed.append(inspection_tags.LEGACY_CODE)
+    if ev["rule_code"] not in allowed:
         return "点位规则缺失或与事件不一致"
     if not rule or rule["fs_status"] != "有效" or not rule["tw_enabled"]:
         return "规则不存在、无效或未启用天问建单"

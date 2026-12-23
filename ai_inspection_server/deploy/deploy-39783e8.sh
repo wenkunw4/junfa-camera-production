@@ -47,8 +47,20 @@ test "$(cat "$DR/.release-revision")" = "$REV"
 test "$(readlink -f "$DR/ai_inspection_server")" = "$HR"
 test -f "$HR/migrations/012_point_photos.sql"
 test -f "$HR/migrations/013_client_releases.sql"
+tag_release=0
+if [ -f "$HR/app/inspection_tags.py" ]; then
+    tag_release=1
+    test -f "$HR/migrations/022_rule_tags.sql"
+    test -f "$HR/migrations/023_point_rule_codes.sql"
+    test -f "$HR/migrations/024_matched_rule_codes.sql"
+fi
 "$D/.venv/bin/python" -m pip install --only-binary=:all: -r "$DR/requirements.txt"
 echo '执行中台数据库迁移…'
+# 旧同步进程无法识别本地拆分规则，迁移到切换期间避免它将新规则误删。
+if [ "$tag_release" = 1 ] && systemctl is-active --quiet ai-inspection-sync; then
+    trap 'systemctl start ai-inspection-sync' EXIT
+    systemctl stop ai-inspection-sync
+fi
 (
     cd "$HR"
     "$H/.venv/bin/python" - <<'PY'
@@ -73,6 +85,8 @@ if (Path("migrations") / "017_plot_project.sql").is_file():
     print("项目映射导入 " + json.dumps(report, ensure_ascii=False))
 with db.session(config.db, autocommit=True) as conn:
     required = ("012_point_photos.sql", "013_client_releases.sql")
+    if Path("app/inspection_tags.py").is_file():
+        required += ("022_rule_tags.sql", "023_point_rule_codes.sql", "024_matched_rule_codes.sql")
     inventory_migration = "014_camera_inventory_projection.sql"
     if (Path("migrations") / inventory_migration).is_file():
         required += (inventory_migration,)
@@ -88,34 +102,44 @@ with db.session(config.db, autocommit=True) as conn:
 PY
 )
 services="ai-inspection-api ai-inspection-worker ai-inspection-sync ai-dashboard-api"
+fleet=0
+if systemctl is-active --quiet ai-inspection-fleet; then
+    services="$services ai-inspection-fleet"
+    fleet=1
+fi
 if [ -f /etc/systemd/system/ai-inspection-auditor.service ] && systemctl is-enabled --quiet ai-inspection-auditor 2>/dev/null; then
     services="$services ai-inspection-auditor"
 fi
 rollback() {
+    trap - EXIT
     ln -sfnT "$OLD_H" "$H/src"
     ln -sfnT "$OLD_D" "$D/src"
     systemctl restart $services
 }
 healthy() {
     for unit in $services; do systemctl is-active --quiet "$unit" || return 1; done
+    if [ "$fleet" = 1 ]; then
+        [[ $(stat -c %Y /var/lib/junfa-a15/fleet/ready 2>/dev/null || echo 0) -ge $start ]] || return 1
+    fi
     curl -fsS --max-time 8 --resolve chat.wy-jf.com:13121:127.0.0.1 \
         https://chat.wy-jf.com:13121/ai_inspection/v1/healthz >/dev/null || return 1
     curl -fsS --max-time 8 http://127.0.0.1:13520/api/health >/dev/null || return 1
     curl -fsS --max-time 8 http://127.0.0.1:13520/manage/ >/dev/null
 }
 echo '切换中台及看板并检查服务…'
-if ! ln -sfnT "$HR" "$H/src" || ! ln -sfnT "$DR" "$D/src" || ! systemctl restart $services; then
-    rollback
-    exit 1
-fi
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
+trap rollback EXIT
+ln -sfnT "$HR" "$H/src"
+ln -sfnT "$DR" "$D/src"
+start=$(date +%s)
+systemctl restart $services
+for attempt in {1..45}; do
     if healthy; then
+        trap - EXIT
         printf '生产服务验收通过 %s\n' "$REV"
         exit 0
     fi
     sleep 2
 done
 echo '生产健康检查失败，正在恢复旧链接' >&2
-rollback
 exit 1
 )

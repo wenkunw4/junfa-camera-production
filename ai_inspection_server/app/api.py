@@ -75,6 +75,8 @@ class EventIn(BaseModel):
     point_name: str = ""
     unit_name: str = ""
     rule_code: str = ""
+    matched_rule_codes: Optional[List[str]] = Field(default=None, max_length=128)
+    analyzed_rule_codes: Optional[List[str]] = Field(default=None, max_length=128)
     scene: str = ""
     count: int = 0
     ai_status: str = ""
@@ -529,12 +531,14 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
     @ops.get("/cameras")
     def camera_inventory(plot: str = "", project: str = "", sub_plot: Optional[str] = None, brand: str = "",
                          scene: str = "", status: str = "", incomplete: bool = False, include_stats: bool = True, q: str = Query("", max_length=200),
-                         page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100), conn=Depends(get_conn)):
+                         page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=500), estate: bool = False, conn=Depends(get_conn)):
         from . import camera_inventory as inventory
+        if (estate and (not plot or include_stats)) or (not estate and size > 100):
+            raise HTTPException(422, "沙盘仅支持读取单个地块")
         if status and status != "offline_total" and status not in inventory.LABELS and not any(status in labels for labels in inventory.RUNTIME_DETAILS.values()):
             raise HTTPException(422, "状态筛选无效")
         data = inventory.snapshot(conn, ctx, plot=plot, project=project, sub_plot=sub_plot, brand=brand,
-                                  scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats)
+                                  scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats, estate=estate)
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
     @ops.get("/inspection-execution")

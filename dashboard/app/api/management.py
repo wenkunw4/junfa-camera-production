@@ -80,12 +80,16 @@ def overview(request: Request, plot: str = "", sub_plot: str | None = None,
 @router.get("/cameras")
 def cameras(request: Request, plot: str = "", project: str = "", sub_plot: str | None = None,
             brand: str = "", scene: str = "", status: str = "", incomplete: bool = False, include_stats: bool = True, q: str = Query("", max_length=200),
-            page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=100),
+            page: int = Query(1, ge=1), size: int = Query(25, ge=1, le=500), estate: bool = False,
             user: CurrentUser = Depends(load_user)):
     functional = user.source == "camera_feishu" and user.role == "overview"
     if not functional and not (user.is_admin and user.source in ("local", "camera_feishu")):
         raise HTTPException(403, "没有地块点位明细查看权限")
     params = dict(plot=plot, project=project, brand=brand, scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats)
+    if (estate and (not plot or include_stats)) or (not estate and size > 100):
+        raise HTTPException(422, "请按地块读取沙盘点位")
+    if estate:
+        params["estate"] = True
     if sub_plot is not None:
         params["sub_plot"] = sub_plot
     data = call_hub(request, "cameras", params=params)

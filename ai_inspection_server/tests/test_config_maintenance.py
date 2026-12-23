@@ -1,3 +1,4 @@
+import json
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -46,6 +47,28 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
         assert detail["fields"] and "private-test-key" not in str(detail)
         resp=client.post(url,json=dict(key=str(key),version="stale",changes={}),headers=headers)
         assert resp.status_code==409
+    rules_url = "/api/manage/config/rules"
+    [rule] = client.get(rules_url).json()
+    assert rule["tag"] == "规则名称"
+    key = rule["item_key"]
+    version = client.get(rules_url+"/form", params={"key":key}).json()["version"]
+    assert client.post(rules_url, headers=headers, json=dict(
+        key=key, version=version, changes={"巡检标签":"卫生"})).status_code == 200
+    new = {**configs["rules"], "规则编码":"R2", "巡检标签":" 卫生 "}
+    duplicate = client.post(rules_url, headers=headers, json=dict(
+        version=client.get(rules_url+"/form").json()["version"], changes=new))
+    assert duplicate.status_code == 409
+    blank = client.post(rules_url, headers=headers, json=dict(
+        key=key, version=client.get(rules_url+"/form", params={"key":key}).json()["version"],
+        changes={"业务判定标准":"  "}))
+    assert blank.status_code == 422
+    created = client.post(rules_url, headers=headers, json=dict(
+        version=client.get(rules_url+"/form").json()["version"],
+        changes={"规则编码":"R2","场景":"烟雾","摄像头位置分类":"环境类","业务判定标准":"检查烟雾"}))
+    assert created.status_code == 200
+    saved = json.loads(db.scalar(conn, "SELECT fields_json FROM ai_inspection_rule WHERE rule_code='R2'"))
+    assert saved["业务判定标准"] == "检查烟雾"
+    assert '"bboxes"' in saved["客户端输出要求"] and saved["客户端输出要求"] in saved["Prompts"]
     package=configpkg.get(conn,ctx,"A","B")[1]
     assert package["model"]["fields"]["API KEY"]=="private-test-key"
     assert package["release"]["fields"]["目标版本"]=="1.2.3"
@@ -71,7 +94,6 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     assert package["model"]["fields"]["API KEY"] == "private-test-key"
     [site] = client.get("/api/manage/config/sites").json()
     site_detail = client.get("/api/manage/config/sites/form", params={"key": site["item_key"]}).json()
-    import json
     site_groups = next(field for field in site_detail["fields"] if field["label"] == "推送群")
     assert json.loads(site_groups["value"]) == groups
     version = client.get(models+"/form", params={"key": model["item_key"]}).json()["version"]

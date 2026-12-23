@@ -181,8 +181,9 @@ def test_point_maintenance_publishes_to_terminal_and_denies_other_plot(monkeypat
     assert str(validation.sqref) == "H2:H501" and validation.formula1 == "InspectionRules"
     lookup_name, lookup_range = next(book.defined_names["InspectionRules"].destinations)
     options = [cells[0].value for cells in book[lookup_name][lookup_range]]
+    assert all("20260624002" not in option for option in options)
     assert set(options) == {
-        f"垃圾满溢 · {code}", "车库积水（已停用） · 20260624002",
+        f"垃圾满溢 · {code}",
         "缺少分类的规则（未配置场景） · 20260624099",
     }
     assert book[lookup_name].sheet_state == "hidden"
@@ -254,3 +255,34 @@ def test_point_maintenance_publishes_to_terminal_and_denies_other_plot(monkeypat
         basic, name="智能化组维护", host="192.0.2.12", version=selected["content_hash"]
     )).status_code == 200
     assert client.post(f"{path}/page-passwords", headers=headers, json={"record_ids":[rid]}).json()["passwords"][rid]
+
+    # Batch changes are atomic, including stale forms and removal of the last tag.
+    extra = "20260624998"
+    db.insert(conn, "ai_inspection_rule", dict(record_id="recRuleExtra", rule_code=extra, tag="消防",
+              scene="消防", fs_status="有效", fields_json=json.dumps(fields), content_hash="", synced_at=clock.now()))
+    def selections():
+        return {r["record_id"]: dict(version=r["content_hash"], codes=r["rule_codes"])
+                for r in client.get(path).json()["rows"] if r["record_id"] in targets}
+    targets = {rid, imported["CSV 地库"]["record_id"]}
+    before = selections()
+    assert len(before) == 2
+    def modify(points, **kw):
+        return client.post(path+"/tags", headers=headers, json=dict(points=points, **kw))
+    assert modify(before, add=["invalid"]).status_code == 422
+    assert modify({**before, "missing": before[rid]}, add=[extra]).status_code == 404
+    response = modify(before, add=[extra])
+    assert response.status_code == 200, response.text
+    assert response.json()["updated"] == 2
+    assert config_points()[rid]["rule_codes"] == [code, extra]
+    current = selections()
+    assert modify({**current, rid:before[rid]}, remove=[extra]).status_code == 409
+    assert selections() == current
+    assert modify(current, remove=[code, extra]).status_code == 422
+    assert modify(current, remove=[code]).json()["points"][rid] == [extra]
+    assert modify(selections(), remove=[extra], allow_empty=True).json()["points"][rid] == []
+    assert not selections()[rid]["codes"]
+    paused = selections()[rid]
+    result = client.put(f"{path}/{rid}", headers=headers, json=dict(
+        basic, name="暂停中更名", host="192.0.2.12", version=paused["version"], previous_codes=[], rule_codes=[]))
+    assert result.status_code == 200, result.text
+    assert selections()[rid]["codes"] == []

@@ -1,7 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const sections = {
-  rules:["巡检规则",["场景","规则编码"],["scene","rule_code"]],
+  rules:["巡检规则",["巡检标签","规则名称","规则编码","状态"],["tag","scene","rule_code","fs_status"]],
   sites:["地块与子地块",["标准地块","子地块"],["plot","sub_plot"]],
   models:["模型与远程维护",["标准地块","子地块","厂商","模型","模型配置","推送群"],["plot","sub_plot","provider","model_name","model_status","push_group_status"]],
   roster:["地块人员名册",["标准地块"],["plot"]],
@@ -189,10 +189,15 @@ async function openEditor(key,initialSite,choose=false) {
       }
       input.value=f.label==="是否启用" && !key?"1":f.value;
       input.dataset.original=f.value; input.name=f.label; input.disabled=f.locked;
+      if(f.label==="巡检标签"){
+        input.maxLength=128;
+        input.placeholder="默认使用规则名称，标签不可重复";
+      }
+      if(kind==="rules" && f.label==="场景")label.textContent="规则名称";
       label.append(input);
       if(f.prompt_shared) {
         const help=document.createElement("small");
-        help.textContent="客户端一审与中台二审共用（单一真源）：调整违规标准或增删豁免项只改这里，保存后客户端 1 分钟内生效、中台二审即时生效。";
+        help.textContent="仅填写本标签的违规条件与豁免项。多标签巡检会将各项标准一起交给模型。";
         label.append(help);
       }
       if(f.group_input) {
@@ -201,12 +206,13 @@ async function openEditor(key,initialSite,choose=false) {
         label.append(help);
       }
       if(f.collapsible) {
+        label.firstChild.textContent="画框与输出格式";
         const details=document.createElement("details");
         details.className="point-wide rule-shell-box";
         const summary=document.createElement("summary");
-        summary.textContent="客户端画框与输出格式（仅客户端一审使用，平时无需修改，点击展开）";
+        summary.textContent="单标签画框与输出格式（点击展开）";
         const help=document.createElement("small");
-        help.textContent="隔离坐标规范、允许标签及 JSON 示例，不送入中台二审模型；下发客户端时自动拼回完整 Prompts。";
+        help.textContent="新增规则时留空会自动填入单标签输出格式。多标签巡检使用统一的分项输出格式，AI 审核只读取业务判定标准。";
         label.append(help);
         details.append(summary, label);
         $("fields").append(details);
@@ -264,7 +270,7 @@ async function openEditor(key,initialSite,choose=false) {
 }
 $("title").textContent=document.title=title;
 $("hint").textContent=kind==="templates"?"模板用于生成点位地址，现有点位在重新保存时应用。":
-  kind==="rules"?"「业务判定标准」为单一真源，保存后同时作用于客户端一审（1 分钟内拉取）与中台二审（即时生效）。":
+  kind==="rules"?"每条规则对应一个唯一标签。改名会同步到已关联的点位，点位可在摄像头点位维护中批量调整。":
   kind==="models"?"模型库统一维护厂商与接口。每个子地块单独使用自己的 API Key、推送群和远程信息。":"";
 for(const text of [...headings,"操作"]){const th=document.createElement("th");th.textContent=text;$("head").append(th);}
 $("add").onclick=()=>openEditor("");

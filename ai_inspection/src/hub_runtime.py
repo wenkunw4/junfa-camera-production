@@ -304,7 +304,11 @@ class HubRuntime:
             fields.setdefault(FIELDS.F_POINTS_SUBPLOT, (self.package or {}).get("sub_plot") or self.cfg.sub_plot)
             if point.get("status"):
                 fields[FIELDS.F_POINTS_STATUS] = point["status"]
-            out.append({"record_id": point.get("record_id") or "", "fields": fields})
+            entry = {"record_id": point.get("record_id") or "", "fields": fields}
+            # 缺少此键为旧版单规则，显式空列表为未绑定，不能回退到表中旧值。
+            if "rule_codes" in point:
+                entry["rule_codes"] = point["rule_codes"]
+            out.append(entry)
         return out
 
     def rules(self) -> dict[str, dict]:
@@ -313,6 +317,8 @@ class HubRuntime:
             if not isinstance(row, dict):
                 continue
             out[str(code)] = {"record_id": row.get("record_id") or "", "fields": flatten_fields(row.get("fields"))}
+            if row.get("tag"):
+                out[str(code)]["tag"] = row["tag"]
         return out
 
     def model_override(self) -> dict | None:
@@ -383,7 +389,7 @@ class HubRuntime:
             })
             self._enqueue_event(event_id, 1, "create", ctx, boxes, 1, now_ms)
             self._enqueue_image(event_id, 1, "first", path, now_ms, boxes)
-            self._remember(ctx, event_id, 1, boxes, path, now_ms, fresh=True)
+            self._remember(ctx, event_id, 1, boxes, path, now_ms, fresh=True, reason=ctx.ai_result.reason)
             return
         if tracked is None:
             raise RuntimeError(f"{action.kind} 缺少本地事件 {action.record_id}")
@@ -407,28 +413,32 @@ class HubRuntime:
         latest = current.get("latest_path") or ""
         if action.kind == Kind.BUMP:
             latest = self._copy_image(event_id, "latest", ctx.cap.file_path)
+        # 比对确认旧问题仍在时，主分析可能正常或命中其他标签，沿用该事件的比对依据。
+        reason = current.get("ai_reason", "") if action.compare_only else ctx.ai_result.reason
         self.store.upsert_event({
             **current, "event_id": event_id, "count": action.count, "seq": seq,
             "boxes_json": _boxes_json(boxes), "first_boxes_json": _boxes_json(first),
-            "latest_path": latest, "status": "open",
+            "latest_path": latest, "status": "open", "ai_reason": reason,
         })
         # 事件先入队，图片后入队：同一轮推送时中台已经认识这个事件。
         # 上报的位置用合并后的框；画在这一张最新图上的仍只是本轮的框。
-        self._enqueue_event(event_id, seq, "bump", ctx, boxes, action.count, now_ms)
+        self._enqueue_event(event_id, seq, "bump", ctx, boxes, action.count, now_ms,
+                            compare_only=action.compare_only)
         if action.kind == Kind.BUMP:
             self._enqueue_image(event_id, seq, "latest", latest, now_ms, drawn)
         self._remember(ctx, event_id, action.count, boxes, latest or current.get("first_path") or "",
-                       int(current.get("created_ms") or now_ms), fresh=bool(getattr(tracked, "fresh", False)))
+                       int(current.get("created_ms") or now_ms), fresh=bool(getattr(tracked, "fresh", False)),
+                       reason=reason)
 
     def _remember(self, ctx: Any, event_id: str, count: int, boxes: list[Box], path: str,
-                  created_ms: int, fresh: bool) -> None:
+                  created_ms: int, fresh: bool, reason: str) -> None:
         from src.event_tracker import OpenEvent
         from src.event_writer import _Tracked
 
         name = "shot" + boxes_to_name_suffix(boxes)
         photos = [{"file_token": path, "name": name}] if path else []
         ctx._writer._remember(ctx.point["record_id"], _Tracked(
-            OpenEvent(event_id, count, boxes or None, created_ms), photos, ctx.ai_result.reason, fresh=fresh,
+            OpenEvent(event_id, count, boxes or None, created_ms), photos, reason, fresh=fresh,
         ))
 
     def _copy_image(self, event_id: str, kind: str, src: str) -> str:
@@ -438,7 +448,7 @@ class HubRuntime:
         return str(dest)
 
     def _enqueue_event(self, event_id: str, seq: int, action: str, ctx: Any, boxes: list[Box],
-                       count: int, at_ms: int) -> None:
+                       count: int, at_ms: int, *, compare_only: bool = False) -> None:
         payload = {
             "event_id": event_id, "seq": seq, "action": action, "at": at_ms,
             "point_record_id": ctx.point["record_id"], "point_name": ctx.point_name,
@@ -447,6 +457,15 @@ class HubRuntime:
             "category": str(getattr(ctx.ai_result, "category", "") or ""),
             "boxes": [b.to_bbox() for b in boxes], "duration_ms": int(ctx.duration_ms or 0),
         }
+        matches = getattr(ctx.ai_result, "matched_rule_codes", None)
+        if compare_only:
+            payload.update(ai_reason="", category="", rule_code="")
+        elif matches and action != "close":
+            payload["matched_rule_codes"] = matches
+            # Freeze the assignment used for this frame. A queued event may arrive
+            # after an operator has changed the live camera's tags.
+            if ctx.point.get("rule_codes"):
+                payload["analyzed_rule_codes"] = list(ctx.point["rule_codes"])
         self.store.enqueue("event", f"ev:{event_id}:{seq}", payload)
 
     def _enqueue_image(self, event_id: str, seq: int, kind: str, path: str, at_ms: int,

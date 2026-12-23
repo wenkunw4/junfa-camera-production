@@ -27,7 +27,7 @@ COLUMNS = {
 }
 FIELDS = {
     "sites": ["项目", *COLUMNS["sites"]], "templates": list(COLUMNS["templates"]),
-    "rules": ["规则编码","场景","摄像头位置分类","业务判定标准","客户端输出要求","工作开始时间","工作时长","记录方式","状态","职能负责人","复核人员"],
+    "rules": ["规则编码","场景","巡检标签","摄像头位置分类","业务判定标准","客户端输出要求","工作开始时间","工作时长","记录方式","状态","职能负责人","复核人员"],
     "models": [PLOT,SUB,PUSH_GROUP,"厂商","模型版本","接口地址","API KEY","超时秒数","每分钟配额","并发上限","todesk远程信息","状态"],
     "releases": [PLOT,SUB,"目标版本","安装包URL","SHA256","是否升级","中台接入码","备注"],
     "roster": [PLOT,"项目总姓名","地块主任姓名","地块环境主管姓名","地块秩序主管姓名"],
@@ -44,6 +44,10 @@ def scope(kind):
     table = TABLE.get(kind, "ai_inspection_config_row")
     condition = "1=1" if kind in COLUMNS else "is_deleted=0"
     args = ()
+    if kind == "rules":
+        from ai_inspection_server.app.inspection_tags import LEGACY_CODE
+        condition += " AND rule_code<>%s"
+        args = (LEGACY_CODE,)
     if table == "ai_inspection_config_row":
         condition += " AND table_key=%s"
         args = (kind,)
@@ -62,7 +66,7 @@ def fields_for(kind, row, vault):
     if kind in COLUMNS:
         return {label:row[col] for label,col in COLUMNS[kind].items()}
     if kind == "rules":
-        return json.loads(row["fields_json"])
+        return {**json.loads(row["fields_json"]), "巡检标签": row["tag"] or row["scene"]}
     return vault.open(row["fields_enc"])
 
 
@@ -94,7 +98,7 @@ def push_group_value(value):
 def records(kind: str, request: Request):
     from ai_inspection_server.app import digital_scope
     table, ident, condition, args = scope(kind)
-    cols = {"sites":"plot,sub_plot","rules":"scene,rule_code","templates":"path_prefix,stream_suffix"}.get(kind,"plot,sub_plot")
+    cols = {"sites":"plot,sub_plot","rules":"scene,rule_code,tag,fs_status","templates":"path_prefix,stream_suffix"}.get(kind,"plot,sub_plot")
     with db.session(request.app.state.cfg.db,autocommit=True) as conn:
         if kind == "models":
             rows = db.query(conn, "SELECT m.record_id AS item_key,m.plot,m.sub_plot,m.fields_enc,s.id AS site_id,s.push_group_json "
@@ -187,8 +191,12 @@ def form(kind: str, request: Request, key: str = ""):
                               collapsible=bool(kind == "rules" and label == "客户端输出要求"),
                               prompt_shared=bool(kind == "rules" and label == "业务判定标准"),
                               locked=bool(key and label in (PLOT,SUB,"规则编码","摄像头厂家"))))
-        impact = db.scalar(conn,"SELECT COUNT(*) FROM ai_inspection_point WHERE rule_code=%s AND is_deleted=0",
-                           (row["rule_code"],)) if kind=="rules" and row else None
+        impact = None
+        if kind == "rules" and row:
+            from ai_inspection_server.app.inspection_tags import effective_codes
+            counts = db.query(conn, "SELECT rule_code,rule_codes_json,COUNT(*) AS n FROM ai_inspection_point "
+                              "WHERE is_deleted=0 GROUP BY rule_code,rule_codes_json")
+            impact = sum(int(r["n"]) for r in counts if row["rule_code"] in effective_codes(r))
         sites = []
         if not key and kind in SITE_SCOPED:
             site_columns = "plot,sub_plot,push_group_json" if kind == "models" else "plot,sub_plot"
@@ -320,6 +328,12 @@ def save(kind: str, body: Edit, request: Request):
             values=dict(content_hash=vault.digest(sync._stable(kind,fields)),synced_at=now)
             if kind=="rules":
                 from ai_inspection_server.app import rule_prompts
+                from ai_inspection_server.app.inspection_tags import LEGACY_CODE, LEGACY_CODES, SHELL, normalize_tag
+                if "业务判定标准" in body.changes and not body.changes["业务判定标准"].strip():
+                    raise HTTPException(422, "业务判定标准不能为空")
+                # 新增规则无需手写 JSON 规范。兼容旧表完整 Prompts 和已自定义的单标签模板。
+                if not row and "业务判定标准" in body.changes and not text(fields.get("客户端输出要求")):
+                    fields["客户端输出要求"] = SHELL
                 # 若仅修改了两段之一，先补齐另一段（兼容尚未执行拆分脚本的存量规则）
                 if ("业务判定标准" in body.changes or "客户端输出要求" in body.changes) and "Prompts" not in body.changes:
                     prev_criteria, prev_shell, _ = rule_prompts.extract_rule_parts(fields_for(kind, row, vault))
@@ -337,8 +351,22 @@ def save(kind: str, body: Edit, request: Request):
                     raise HTTPException(422,"规则编码、场景和业务判定标准均为必填" + ("，新增规则须填写位置分类" if not row else ""))
                 if not row and db.one(conn,"SELECT id FROM ai_inspection_rule WHERE rule_code=%s AND is_deleted=0 FOR UPDATE",(code,)):
                     raise HTTPException(409,"规则编码已存在")
+                if len(code) > 64:
+                    raise HTTPException(422, "规则编码不能超过 64 个字符")
+                if code == LEGACY_CODE:
+                    raise HTTPException(422,"该编码已拆分并保留用于历史记录")
+                if (code in LEGACY_CODES and text(fields.get("状态")) == "无效"
+                        and db.one(conn, "SELECT id FROM ai_inspection_rule WHERE rule_code=%s "
+                                         "AND is_deleted=0 AND fs_status<>'无效'", (LEGACY_CODE,))):
+                    raise HTTPException(409, f"旧规则 {LEGACY_CODE} 仍在使用此标签，请在点位列表调整绑定")
+                tag = normalize_tag(text(fields.pop("巡检标签", text(fields["场景"]))))
+                if not tag or len(tag) > 128 or any(ord(ch)<32 for ch in tag):
+                    raise HTTPException(422,"巡检标签须为 1 至 128 个字符")
+                if db.one(conn, "SELECT id FROM ai_inspection_rule WHERE tag=%s AND record_id<>%s FOR UPDATE",
+                          (tag, body.key)):
+                    raise HTTPException(409, "巡检标签已存在，请换一个名称")
                 values=dict(content_hash=vault.digest(sync._stable(kind,fields)),synced_at=now)
-                values.update(rule_code=code,scene=text(fields["场景"]),fs_status=text(fields.get("状态")),fields_json=json.dumps(fields,ensure_ascii=False))
+                values.update(tag=tag,rule_code=code,scene=text(fields["场景"]),fs_status=text(fields.get("状态")),fields_json=json.dumps(fields,ensure_ascii=False))
             else:
                 if not row and db.one(conn,f"SELECT id FROM {table} WHERE {condition} AND plot=%s AND sub_plot=%s FOR UPDATE",args+(plot,sub)):
                     raise HTTPException(409,"该地块已有配置")

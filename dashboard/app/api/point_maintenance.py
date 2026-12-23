@@ -103,11 +103,12 @@ def logout(response: Response):
 
 
 def active_rules(conn, *, include_inactive=False):
-    from ai_inspection_server.app import cells
+    from ai_inspection_server.app import cells, inspection_tags
     state_filter = "" if include_inactive else "AND fs_status<>'无效' "
-    rows = db.query(conn, "SELECT rule_code,scene,fields_json,fs_status FROM ai_inspection_rule "
-                          "WHERE is_deleted=0 AND rule_code<>'' " + state_filter + "ORDER BY scene,rule_code")
-    return [dict(rule_code=r["rule_code"], name=r["scene"],
+    rows = db.query(conn, "SELECT rule_code,scene,tag,fields_json,fs_status FROM ai_inspection_rule "
+                          "WHERE is_deleted=0 AND rule_code<>'' AND rule_code<>%s " + state_filter +
+                          "ORDER BY scene,rule_code", (inspection_tags.LEGACY_CODE,))
+    return [dict(rule_code=r["rule_code"], name=r["scene"], tag=r["tag"] or r["scene"] or r["rule_code"],
                  enabled=r["fs_status"] != "无效",
                  category=cells.field(json.loads(r["fields_json"]), "摄像头位置分类")) for r in rows]
 
@@ -189,7 +190,7 @@ def inventory(request: Request, plot: str = "", project: str = "", member=Depend
         rules = active_rules(conn)
         scenes = []
         templates = db.query(conn, "SELECT brand,path_prefix,stream_suffix FROM ai_inspection_rtsp_template ORDER BY brand")
-        rows = db.query(conn, "SELECT record_id,plot,name,auto_no,sub_plot,scene,rule_code,status,fs_status,content_hash,"
+        rows = db.query(conn, "SELECT record_id,plot,name,auto_no,sub_plot,scene,rule_code,rule_codes_json,status,fs_status,content_hash,"
                               f"last_ok_at,last_fail_at,fields_enc FROM ai_inspection_point WHERE plot IN ({marks}) AND is_deleted=0 "
                               "ORDER BY plot,sub_plot,name,record_id", scope)
         photos_by_point = {row["record_id"]: [] for row in rows}
@@ -218,7 +219,10 @@ def inventory(request: Request, plot: str = "", project: str = "", member=Depend
                    f"JOIN ai_inspection_point p ON p.record_id=r.record_id WHERE p.plot IN ({marks}) AND p.is_deleted=0", scope)}
         vault = _vault()
         heartbeat_pairs = digital_scope.reported_pairs(conn) if digital_scope.plots(conn) is not None else None
+        from ai_inspection_server.app.inspection_tags import effective_codes
         for row in rows:
+            row["rule_codes"] = effective_codes(row)
+            row.pop("rule_codes_json")
             row["photo_ids"] = photos_by_point[row["record_id"]]
             row.update(inventory_fields(vault, row.pop("fields_enc")))
             missing = not all(row[key] for key in ("sub_plot", "brand", "ip", "username", "has_password", "has_stream"))
@@ -248,6 +252,8 @@ class PointForm(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     scene: str = Field(default="", max_length=64)
     rule_code: str = Field(min_length=1, max_length=64)
+    rule_codes: list[str] | None = None
+    previous_codes: list[str] | None = None
     brand: str = Field(max_length=128)
     link: SecretStr = Field(default=SecretStr(""), repr=False)
     host: str = Field(default="", max_length=253)
@@ -475,7 +481,7 @@ def save(request: Request, body: PointForm, record_id: str = "",
 def save_point(conn, body, plots, user, record_id="", *, catalog=None, touched=None):
     from ai_inspection_server.app import camera_inventory, clock, cells, sync, db as hub_db
     from ai_inspection_server.app.config_source import LOCAL_POINT_PREFIX
-    values = {key: value.strip() for key, value in body.model_dump(exclude={"link","password","port","work_start","work_duration","detect_region"}).items()}
+    values = {key: value.strip() for key, value in body.model_dump(exclude={"rule_codes","previous_codes","link","password","port","work_start","work_duration","detect_region"}).items()}
     values["link"] = body.link.get_secret_value().strip()
     if len(values["link"]) > 2048:
         raise HTTPException(422, "RTSP 地址过长")
@@ -494,15 +500,28 @@ def save_point(conn, body, plots, user, record_id="", *, catalog=None, touched=N
     if not site_exists:
         raise HTTPException(422, "请选择该标准地块下已登记的子地块")
     rules = catalog[1] if catalog else active_rules(conn)
-    matches = {r["category"] for r in rules if r["rule_code"] == values["rule_code"]}
-    if len(matches) != 1:
-        raise HTTPException(422, "请选择分类明确的有效 AI 规则")
-    category = matches.pop()
-    if not category and old and old["rule_code"] == values["rule_code"]:
-        category = old["scene"]
-    if not category or len(category) > 64:
-        raise HTTPException(422, "该规则缺少有效的摄像头位置分类")
-    values["scene"] = category
+    # Saving unrelated camera fields must not remap the original location category,
+    # convert inherited tags into overrides, or resume an intentionally paused point.
+    unchanged = False
+    if old and body.rule_codes is not None:
+        unchanged = check_codes(old, body.previous_codes) == body.rule_codes
+    if unchanged:
+        values["rule_code"] = old["rule_code"]
+        values["scene"] = old["scene"]
+    else:
+        if body.rule_codes is not None:
+            if not body.rule_codes or values["rule_code"] not in body.rule_codes:
+                raise HTTPException(422, "请选择有效的巡检标签")
+            validate_codes(body.rule_codes, rules)
+        matches = {r["category"] for r in rules if r["rule_code"] == values["rule_code"]}
+        if len(matches) != 1:
+            raise HTTPException(422, "请选择分类明确的有效 AI 规则")
+        category = matches.pop()
+        if not category and old and old["rule_code"] == values["rule_code"]:
+            category = old["scene"]
+        if not category or len(category) > 64:
+            raise HTTPException(422, "该规则缺少有效的摄像头位置分类")
+        values["scene"] = category
     rid = record_id or LOCAL_POINT_PREFIX + uuid4().hex
     fields = vault.open(old["fields_enc"]) if old else {}
     from ai_inspection_server.app.camera_inventory import connection
@@ -575,6 +594,12 @@ def save_point(conn, body, plots, user, record_id="", *, catalog=None, touched=N
     row = dict(plot=plot, sub_plot=sub, name=values["name"], auto_no=code, scene=values["scene"],
                rule_code=values["rule_code"], record_type=record_type, content_hash=vault.digest(fields),
                synced_at=clock.now(), **camera_inventory.point_payload(vault, fields))
+    if body.rule_codes is not None and not unchanged:
+        row["rule_codes_json"] = json.dumps(body.rule_codes, ensure_ascii=False)
+    elif old and values["rule_code"] != old["rule_code"]:
+        # A legacy single-rule edit must not silently invalidate explicit bindings.
+        if old.get("rule_codes_json") is not None:
+            raise HTTPException(409, "点位已有巡检标签，请刷新后重新选择")
     if old:
         hub_db.update(conn, "ai_inspection_point", row, "record_id=%s", (rid,))
         if old["sub_plot"] != sub:
@@ -712,6 +737,81 @@ def audit(conn, user, action, record_id, plot):
     from ai_inspection_server.app import db as hub_db
     hub_db.insert(conn, "camera_management_point_audit", dict(
         actor=user.open_id or f"local:{user.id}", action=action, record_id=record_id, plot=plot))
+
+
+def validate_codes(codes, rules):
+    valid = {r["rule_code"] for r in rules}
+    if len(codes) != len(set(codes)) or not set(codes) <= valid:
+        raise HTTPException(422, "巡检标签重复、已停用或不存在，请刷新后重试")
+
+
+def check_codes(row, expected):
+    from ai_inspection_server.app.inspection_tags import effective_codes
+    current = effective_codes(row)
+    if expected != current:
+        raise HTTPException(409, "点位标签已变更，请刷新后重试")
+    return current
+
+
+class TagSelection(BaseModel):
+    version: str = Field(max_length=64)
+    codes: list[str]
+
+
+class TagEdit(BaseModel):
+    points: dict[str, TagSelection] = Field(min_length=1, max_length=500)
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
+    allow_empty: bool = False
+
+
+@router.post("/tags")
+def edit_tags(request: Request, body: TagEdit, member=Depends(access), user=Depends(load_user)):
+    """Patch only selected codes. Lock and verify the whole selection before writing."""
+    from ai_inspection_server.app import sync, db as hub_db
+    require_intent(request)
+    ids = tuple(sorted(body.points))
+    remove = set(body.remove)
+    if not (body.add or remove) or remove.intersection(body.add):
+        raise HTTPException(422, "请选择要添加或移除的不同标签")
+    with db.session(request.app.state.cfg.db) as conn:
+        plots = allowed_plots(conn, member)
+        validate_codes(body.add, active_rules(conn))
+        rows = db.query(conn, "SELECT record_id,plot,sub_plot,rule_code,rule_codes_json,content_hash "
+                        "FROM ai_inspection_point WHERE is_deleted=0 AND record_id IN ("
+                        + ",".join(["%s"] * len(ids)) + ") ORDER BY record_id FOR UPDATE", ids)
+        if {r["record_id"] for r in rows} != set(ids) or any(r["plot"] not in plots for r in rows):
+            raise HTTPException(404, "点位不存在或无权访问")
+        changed = {}
+        affected = set()
+        for row in rows:
+            rid = row["record_id"]
+            prev = body.points[rid]
+            if prev.version != row["content_hash"]:
+                raise HTTPException(409, "点位已被修改，请刷新后重试")
+            current = check_codes(row, prev.codes)
+            updated = [code for code in dict.fromkeys(current + body.add) if code not in remove]
+            if current == updated:
+                continue
+            if not updated and not body.allow_empty:
+                raise HTTPException(422, "移除全部标签会暂停点位巡检，请确认后重试")
+            changed[rid] = updated
+            affected.add((row["plot"], row["sub_plot"]))
+        if changed:
+            # A whole selection often shares a single new combination.
+            grouped = {}
+            for rid, codes in changed.items():
+                grouped.setdefault(tuple(codes), []).append(rid)
+            for codes, group in grouped.items():
+                hub_db.execute(conn, "UPDATE ai_inspection_point SET rule_codes_json=%s WHERE record_id IN ("
+                               + hub_db.placeholders(len(group)) + ")", (json.dumps(codes, ensure_ascii=False), *group))
+            actor = user.open_id or f"local:{user.id}"
+            hub_db.executemany(conn, "INSERT INTO camera_management_point_audit(actor,action,record_id,plot) "
+                              "VALUES (%s,%s,%s,%s)", [(actor, "tags", r["record_id"], r["plot"])
+                                                        for r in rows if r["record_id"] in changed])
+        for plot, sub in sorted(affected):
+            sync.bump_site(conn, plot, sub)
+    return {"updated": len(changed), "points": changed}
 
 
 class BatchUpdate(BaseModel):

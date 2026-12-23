@@ -12,7 +12,7 @@ import logging
 import re
 from typing import Optional
 
-from . import clock, db, outbox, sync
+from . import clock, db, inspection_tags, outbox, sync
 from .runtime import Ctx, kv_get, kv_set
 
 log = logging.getLogger(__name__)
@@ -129,6 +129,19 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
         hold_recovery = False
         if action in ("create", "bump"):
             if action == "bump":
+                if body.get("matched_rule_codes"):
+                    prior = inspection_tags.decode_codes(ev.get("matched_rule_codes_json")) or [ev["rule_code"]]
+                    if not set(body["matched_rule_codes"]).issubset(prior):
+                        point = db.one(conn, "SELECT rule_code, rule_codes_json FROM ai_inspection_point "
+                                             "WHERE record_id=%s AND plot=%s AND sub_plot=%s AND is_deleted=0",
+                                       (ev["point_record_id"], ev["plot"], ev["sub_plot"])) or {}
+                        matches, names = _matched_rules(conn, point, body, body.get("rule_code"),
+                                                        central_worker=machine.get("central_worker", False))
+                        # Preserve the first dispatch classification but include later hits once in analytics.
+                        combined = list(dict.fromkeys(prior + matches))
+                        values["rule_name"] = "、".join(dict.fromkeys(
+                            n for n in (ev["rule_name"] + "、" + names).split("、") if n))[:128]
+                        values["matched_rule_codes_json"] = json.dumps(combined, ensure_ascii=False)
                 given = int(body.get("count") or 0)
                 values["alarm_count"] = given if given > ev["alarm_count"] else ev["alarm_count"] + 1
                 values["last_alarm_at"] = max(at, ev["last_alarm_at"])
@@ -217,19 +230,49 @@ def new_event_channel(conn, site: dict, body: dict, now) -> str:
     return channel
 
 
+def _matched_rules(conn, point, body, code: str, *, central_worker=False) -> tuple[list[str], str]:
+    """编码来自本轮命中项，名称只信任本地规则表。单个事件仍按首个命中规则派单。"""
+    supplied = body.get("matched_rule_codes")
+    matched = inspection_tags.decode_codes(supplied)
+    if supplied is not None:
+        assigned = inspection_tags.effective_codes(point)
+        # Only the authenticated central scheduler can attest to the bindings of
+        # an in-flight round. The point and enabled rule list are still checked.
+        if central_worker and point and body.get("analyzed_rule_codes"):
+            assigned = inspection_tags.decode_codes(body["analyzed_rule_codes"])
+        if (not matched or len(matched) != len(supplied) or matched[0] != code
+                or not set(matched).issubset(assigned)):
+            raise Rejected(422, "bad_rule_codes", "命中场景与该点位巡检标签不一致")
+    lookup = matched or ([code] if code else [])
+    if not lookup:
+        return [], ""
+    rows = db.query(conn, "SELECT rule_code, scene, tag, fs_status FROM ai_inspection_rule "
+                          "WHERE is_deleted=0 AND rule_code IN (%s) ORDER BY id" % db.placeholders(len(lookup)),
+                    lookup)
+    by_code = {}
+    for row in rows:
+        if not matched or row["fs_status"] != "无效":
+            by_code.setdefault(row["rule_code"], row)
+    if matched:
+        if not set(matched).issubset(by_code):
+            raise Rejected(422, "bad_rule_codes", "命中场景包含无效规则")
+        names = [by_code[c]["tag"] or by_code[c]["scene"] or c for c in matched]
+        return matched, "、".join(names)[:128]
+    return [], by_code.get(code, {}).get("scene", "")
+
+
 def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int, at, now,
             audit_state: str = "") -> dict:
     rid = str(body.get("point_record_id") or "")
     if not rid.isascii():
         raise Rejected(422, "bad_point", "point_record_id 应是飞书的 record_id")
-    point = db.one(conn, "SELECT plot, sub_plot, name, auto_no, rule_code, scene FROM ai_inspection_point "
+    point = db.one(conn, "SELECT plot, sub_plot, name, auto_no, rule_code, rule_codes_json, scene FROM ai_inspection_point "
                          "WHERE record_id=%s", (rid,)) if rid else None
     if point and (point["plot"], point["sub_plot"]) != (machine["plot"], machine["sub_plot"]):
         raise Rejected(403, "not_your_point", "这个点位不属于本机所在地块")
     point = point or {}
     rule_code = str(body.get("rule_code") or point.get("rule_code") or "")[:64]
-    rule = db.one(conn, "SELECT scene FROM ai_inspection_rule WHERE rule_code=%s AND is_deleted=0 "
-                        "ORDER BY id LIMIT 1", (rule_code,)) if rule_code else None
+    matches, rule_name = _matched_rules(conn, point, body, rule_code, central_worker=machine.get("central_worker", False))
     boxes = body.get("boxes")
     name = str(body.get("point_name") or point.get("name") or "")[:255]
     db.insert(conn, "ai_inspection_event", {
@@ -237,7 +280,8 @@ def _create(conn, machine: dict, site: dict, body: dict, event_id: str, seq: int
         "machine_id": machine["machine_id"], "point_record_id": rid[:64],
         "point_key": str(point.get("auto_no") or name)[:64], "point_name": name,
         "unit_name": str(body.get("unit_name") or "")[:128],
-        "rule_code": rule_code, "rule_name": (rule or {}).get("scene", ""),
+        "rule_code": rule_code, "rule_name": rule_name,
+        "matched_rule_codes_json": json.dumps(matches, ensure_ascii=False) if matches else None,
         "scene": str(body.get("scene") or point.get("scene") or "")[:64],
         "channel": new_event_channel(conn, site, body, now), "status": "open", "alarm_count": max(1, int(body.get("count") or 1)),
         "last_seq": seq, "ai_status": str(body.get("ai_status") or "违规")[:32],

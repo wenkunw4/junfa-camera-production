@@ -200,7 +200,7 @@ window.Yitianfeng = (() => {
     if(/[23]\s*[、,和及/]+\s*[23]/.test(s))return 0;
     return Number(s.match(/([23])\s*(?:号)?地块/)?.[1]||0);
   }
-  function draw(c,{W,H,yaw,tilt,zoom,dx,dy,lot,groups=[],active=''}) {
+  function draw(c,{W,H,yaw,tilt,zoom,dx,dy,lot,groups=[],active='',light=false}) {
     const C=Math.cos(yaw),S=Math.sin(yaw),T=Math.sin(tilt),U=Math.cos(tilt);
     const left=lot===2?603:-45,right=lot===3?603:1295;
     const groupFor=b=>groups.find(g=>g.area===b.id+'栋'&&g.visible.length&&(!parcel(g.rows[0].sub_plot)||parcel(g.rows[0].sub_plot)===b.lot));
@@ -309,19 +309,30 @@ window.Yitianfeng = (() => {
       }
     }
     const hits=[];
+    const statusColors=light?{healthy:'#087964',offline:'#c23d33',unknown:'#7440be'}:{healthy:'#44e1b5',offline:'#ff8876',unknown:'#c4a5ff'};
     c.save();c.font='600 13px "Microsoft YaHei",sans-serif';c.textAlign='center';c.textBaseline='middle';
     for(const b of buildings){
       const g=groupFor(b);
       const [x,y]=p(b.x,b.y,b.h+26);
       const label=b.id+' 栋'+(g?'  ·  '+g.visible.length:'');
-      const w=c.measureText(label).width+22;
-      let v=y-19;
-      while(hits.some(h=>Math.abs(h.x-x)<(w+h.w)/2+3&&Math.abs(h.y-v)<29))v-=30;
-      c.strokeStyle='#bcece4';c.beginPath();c.moveTo(x,y);c.lineTo(x,v);c.stroke();
-      c.beginPath();c.roundRect(x-w/2,v-13,w,26,6);
-      c.fillStyle=g&&active===g.key?'#00796a':'#0b2234ed';c.fill();c.stroke();
-      c.fillStyle='#fff';c.fillText(label,x,v);
-      hits.push({x,y:v,w,key:g?.key});
+      const w=c.measureText(label).width+(g?32:20);
+      if(x<0||x>W||y<-24||y>H)continue;
+      const px=Math.max(w/2+4,Math.min(W-w/2-4,x));
+      let v;
+      for(const d of [-22,-54,14,-86,46]){
+        const candidate=Math.max(72,Math.min(H-63,y+d));
+        if(!hits.some(h=>Math.abs(h.x-px)<(w+h.w)/2+4&&Math.abs(h.y-candidate)<30)){v=candidate;break}
+      }
+      if(v===undefined)continue;
+      const accent=statusColors[g?.alert]||'#95b8c7';
+      c.strokeStyle=light?'#376076':'#a1d6df';c.lineWidth=1;
+      c.beginPath();c.moveTo(x,y);c.lineTo(px,v);c.stroke();
+      c.beginPath();c.roundRect(px-w/2,v-13,w,26,7);
+      c.fillStyle=g&&active===g.key?'#00796a':light?'#fcfffffa':'#071d30f5';
+      c.fill();c.stroke();
+      if(g){c.beginPath();c.arc(px-w/2+12,v,3.5,0,Math.PI*2);c.fillStyle=accent;c.fill();}
+      c.fillStyle=light&&active!==g?.key?'#0e3747':'#fff';c.fillText(label,px+(g?6:0),v);
+      hits.push({x:px,y:v,w,key:g?.key});
     }
     c.restore();
     const focus=selected&&groupFor(selected);

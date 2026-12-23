@@ -287,3 +287,12 @@
 
 #ov3d-scope-badge{cursor:pointer}
 #ov3d-scope-badge:hover{text-decoration:underline}
+
+#twin-tag-detail{float:right;border:0;color:#49ddcd;font:500 12px system-ui;cursor:pointer;background:none;padding:2px}
+.twin-light #twin-tag-detail{color:#10786c}
+
+#twin-frequency button.tf-bar{background:#15516a;color:#cff9ff;text-align:left;border:0;cursor:pointer}
+#twin-frequency .tf-bar{--share:0%}
+#overview-3d-panel.twin-light #twin-frequency button.tf-bar{background:#d3f2ed;color:#0e554f}
+#twin-modal .plot-breakdown [data-tag]{padding:0;color:#42dfcc;text-align:left;cursor:pointer}
+#overview-3d-panel.twin-light #twin-modal .plot-breakdown [data-tag]{color:#076f62}

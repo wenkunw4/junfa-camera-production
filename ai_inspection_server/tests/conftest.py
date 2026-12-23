@@ -95,6 +95,7 @@ def to_sqlite(ddl: str) -> list:
         col = re.sub(r"\s+COMMENT '.*?'", "", col.strip())
         col = re.sub(r"\s+AFTER \w+$", "", col)
         out.append("ALTER TABLE %s ADD COLUMN %s" % (name, col))
+    out.extend(re.findall(r"CREATE UNIQUE INDEX [^;]+", ddl))
     return out
 
 

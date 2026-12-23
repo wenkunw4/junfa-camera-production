@@ -150,7 +150,25 @@ class CentralCapture(RTSPCapture):
                 return CaptureResult(False, None, "中台视频帧解码或写入失败", int((time.monotonic()-start)*1000))
 
 
-def record_round(point, outcome, reason, capture_ms, analysis_ms):
+def _count_scenes(conn, point, at, outcomes):
+    # Keep one counter per point/rule, resetting on the next Beijing calendar day.
+    # The existing six-column history stays readable by old releases.
+    conn.execute("CREATE TABLE IF NOT EXISTS scene_day (point TEXT,code TEXT,day INTEGER,"
+                 "normal INTEGER,violation INTEGER,uncertain INTEGER,failed INTEGER,"
+                 "PRIMARY KEY(point,code)) WITHOUT ROWID")
+    day = (at + 28800000) // 86400000
+    counts = [(point, code, day, status == "正常", status == "违规",
+               status not in ("正常", "违规", "分析失败"), status == "分析失败")
+              for code, status in outcomes.items()]
+    conn.executemany(
+        "INSERT INTO scene_day VALUES (?,?,?,?,?,?,?) ON CONFLICT(point,code) DO UPDATE SET "
+        "normal=(day=excluded.day)*normal+excluded.normal, "
+        "violation=(day=excluded.day)*violation+excluded.violation, "
+        "uncertain=(day=excluded.day)*uncertain+excluded.uncertain, "
+        "failed=(day=excluded.day)*failed+excluded.failed, day=excluded.day", counts)
+
+
+def record_round(point, outcome, reason, capture_ms, analysis_ms, scene_outcomes=None):
     if not is_worker():
         return
     import sqlite3
@@ -161,7 +179,10 @@ def record_round(point, outcome, reason, capture_ms, analysis_ms):
                          "reason TEXT,capture_ms INTEGER,analysis_ms INTEGER)")
             conn.execute("CREATE INDEX IF NOT EXISTS rounds_by_point ON rounds(point,at)")
             conn.execute("DELETE FROM rounds WHERE rowid IN (SELECT rowid FROM rounds WHERE point=? ORDER BY at DESC LIMIT -1 OFFSET 999)", (point,))
+            at = int(time.time()*1000)
             conn.execute("INSERT INTO rounds VALUES(?,?,?,?,?,?)",
-                         (point,int(time.time()*1000),outcome,str(reason or "")[:500],capture_ms,analysis_ms))
+                         (point,at,outcome,str(reason or "")[:500],capture_ms,analysis_ms))
+            if scene_outcomes:
+                _count_scenes(conn, point, at, scene_outcomes)
     except (OSError, KeyError, sqlite3.Error):
         log.exception("无法记录 A15 巡检结果")
