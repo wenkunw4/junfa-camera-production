@@ -874,3 +874,86 @@ def test_repeat_recovery_reupload_refreshes_timestamp_and_never_false_timeouts(c
     assert "已恢复->放行" in (auditor.tick(conn, ctx, store, sched, breaker) or "")
     worker.run_jobs(conn, ctx, store)
     assert len(_recovered_cards(ctx)) == 1
+
+
+def test_handled_tianwen_order_closes_silently_and_never_sends_recovery_card(client, conn, ctx, store, machine, now):
+    """StarRocks 已回填天问工单为已完成(1)或误判(2)后，所有链路都应静默关单，不再补发「现场已恢复，请到天问结单」。"""
+    _setup_tianwen_site(client)
+    ai_audit.save_settings(conn, {"mode": "block", "max_block_wait_sec": 60, "auditor_stale_sec": 30})
+    fake = FakeAuditClient([
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+        ai_audit.AuditResponse('{"verdict":"确认","what_seen":"垃圾","reason":"真实垃圾"}', 1200, 30, 3000),
+    ])
+    ctx.auditor = fake
+    sched = worker.Schedule()
+    breaker = ai_audit.CircuitBreaker()
+
+    # 1. worker 定时同步：handling_status=1(已结单) / 2(误判) 主动关闭 open 事件（含已被恢复二审拦截的），不发恢复卡
+    e_done = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    e_void = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    db.update(conn, "ai_inspection_event", {"recovery_audit_state": events.AUDIT_BLOCKED}, "event_id=%s", (e_void,))
+    db.update(conn, "ai_inspection_order", {"handling_status": 1}, "event_id=%s", (e_done,))
+    db.update(conn, "ai_inspection_order", {"handling_status": 2, "ai_misjudge_note": "AI误判"}, "event_id=%s", (e_void,))
+    assert tw.close_handled_orders(conn, store) == 2
+    ev_done, ev_void = events.get(conn, e_done), events.get(conn, e_void)
+    assert (ev_done["status"], ev_done["close_reason"], ev_done["is_misjudge"]) == ("closed", "tianwen_closed", 0)
+    assert (ev_void["status"], ev_void["close_reason"], ev_void["is_misjudge"]) == ("closed", "tianwen_void", 1)
+    assert tw.get_order(conn, e_done)["is_closed"] == 1 and tw.get_order(conn, e_void)["is_closed"] == 1
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 0
+
+    # 2. 竞态：handling_status 刚回填为 1，worker 尚未巡检时客户端先报 close → 直接静默关闭，不进恢复二审、不发恢复卡
+    e_ingest = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    db.update(conn, "ai_inspection_order", {"handling_status": 1}, "event_id=%s", (e_ingest,))
+    before_calls = len(fake.calls)
+    res_close = _close_with_recovery(client, machine, e_ingest, seq=2)
+    assert res_close["status"] == "closed" and res_close["close_reason"] == "tianwen_closed"
+    assert tw.get_order(conn, e_ingest)["is_closed"] == 1
+    assert auditor.tick(conn, ctx, store, sched, breaker) is None
+    assert len(fake.calls) == before_calls
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 0
+
+    # 3. 挂起恢复二审期间天问结单：auditor 跳过模型调用，且 release_stale_pending 静默关单不计超时也不发卡
+    e_pend1 = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, e_pend1, seq=2)
+    db.update(conn, "ai_inspection_order", {"handling_status": 1}, "event_id=%s", (e_pend1,))
+    before_calls = len(fake.calls)
+    assert auditor.tick(conn, ctx, store, sched, breaker) is None
+    assert len(fake.calls) == before_calls
+    assert events.get(conn, e_pend1)["recovery_audit_state"] == events.AUDIT_SKIPPED_CLOSED
+    assert tw.close_handled_orders(conn, store) == 1
+    assert events.get(conn, e_pend1)["close_reason"] == "tianwen_closed"
+
+    e_pend2 = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, e_pend2, seq=2)
+    db.update(conn, "ai_inspection_order", {"handling_status": 2}, "event_id=%s", (e_pend2,))
+    ai_audit.touch_heartbeat(conn)
+    now.tick(seconds=65)
+    assert ai_audit.release_stale_pending(conn, ctx, store) == 0
+    ev_p2 = events.get(conn, e_pend2)
+    assert (ev_p2["status"], ev_p2["close_reason"], ev_p2["is_misjudge"]) == ("closed", "tianwen_void", 1)
+    assert db.one(conn, "SELECT id FROM ai_inspection_recovery_audit WHERE event_id=%s", (e_pend2,)) is None
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 0
+
+    # 4. 二审正在调用模型中途天问结单：release_recovery_after_audit 兜底静默关单，不发恢复卡
+    e_inflight = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    _close_with_recovery(client, machine, e_inflight, seq=2)
+    db.update(conn, "ai_inspection_order", {"handling_status": 1}, "event_id=%s", (e_inflight,))
+    assert events.release_recovery_after_audit(conn, ctx, e_inflight, events.AUDIT_PASSED, store=store) is True
+    assert events.get(conn, e_inflight)["close_reason"] == "tianwen_closed"
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 0
+
+    # 5. 已排入 outbox 的恢复卡片在发送前工单被回填为已结单：notify.send 最终拦截，不发飞书
+    e_outbox = _create_confirmed_order_event(client, machine, conn, ctx, store, now)
+    tw.notify(conn, events.get(conn, e_outbox), "recovered")
+    db.update(conn, "ai_inspection_order", {"handling_status": 1}, "event_id=%s", (e_outbox,))
+    worker.run_jobs(conn, ctx, store)
+    assert len(_recovered_cards(ctx)) == 0

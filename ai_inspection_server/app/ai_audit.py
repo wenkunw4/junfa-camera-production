@@ -933,14 +933,15 @@ def pick_next_block(conn) -> Optional[str]:
 def pick_next_recovery_block(conn) -> Optional[str]:
     """拦截模式：挑出最早一条恢复待审且恢复图已就绪的未关闭事件。"""
     now = clock.now()
-    # 事件或对应天问单已提前关闭的直接跳过，不再浪费 GPU 也不发恢复卡片
+    # 事件或对应天问单已提前关闭（含天问回填为已完成/误判）的直接跳过，不再浪费模型也不发恢复卡片
     db.execute(
         conn,
         "UPDATE ai_inspection_event SET recovery_audit_state=%s, updated_at=%s "
         "WHERE recovery_audit_state=%s AND ("
         "  status<>'open' OR NOT EXISTS ("
         "    SELECT 1 FROM ai_inspection_order o "
-        "    WHERE o.event_id=ai_inspection_event.event_id AND o.state='created' AND o.is_closed=0"
+        "    WHERE o.event_id=ai_inspection_event.event_id AND o.state='created' AND o.is_closed=0 "
+        "      AND COALESCE(o.handling_status, 0) NOT IN (1, 2)"
         "  )"
         ")",
         (events.AUDIT_SKIPPED_CLOSED, now, events.AUDIT_PENDING),
@@ -950,6 +951,7 @@ def pick_next_recovery_block(conn) -> Optional[str]:
         "SELECT e.event_id FROM ai_inspection_event e "
         "JOIN ai_inspection_event_image i ON i.event_id=e.event_id AND i.kind='recovery' AND i.state='ready' "
         "JOIN ai_inspection_order o ON o.event_id=e.event_id AND o.state='created' AND o.is_closed=0 "
+        "  AND COALESCE(o.handling_status, 0) NOT IN (1, 2) "
         "WHERE e.recovery_audit_state=%s AND e.status='open' "
         "ORDER BY e.updated_at ASC, e.id ASC LIMIT 1",
         (events.AUDIT_PENDING,),
@@ -1357,13 +1359,23 @@ def release_all_pending(conn, ctx: Optional[runtime.Ctx] = None, *,
         if events.release_after_audit(conn, ctx, ev["event_id"], events.AUDIT_FALLBACK_PASSED, in_tx=in_tx):
             released += 1
 
-    rec_rows = db.query(conn, "SELECT event_id, status FROM ai_inspection_event "
-                              "WHERE recovery_audit_state=%s ORDER BY id ASC", (events.AUDIT_PENDING,))
+    rec_rows = db.query(
+        conn,
+        "SELECT e.event_id, e.status, o.state AS order_state, o.handling_status "
+        "FROM ai_inspection_event e "
+        "LEFT JOIN ai_inspection_order o ON o.event_id=e.event_id "
+        "WHERE e.recovery_audit_state=%s ORDER BY e.id ASC",
+        (events.AUDIT_PENDING,),
+    )
     for ev in rec_rows:
         if ev["status"] != "open":
             db.update(conn, "ai_inspection_event",
                       {"recovery_audit_state": events.AUDIT_SKIPPED_CLOSED, "updated_at": now},
                       "event_id=%s AND recovery_audit_state=%s", (ev["event_id"], events.AUDIT_PENDING))
+            continue
+        if ev.get("order_state") == "created" and int(ev.get("handling_status") or 0) in (1, 2):
+            events.release_recovery_after_audit(conn, ctx, ev["event_id"], events.AUDIT_SKIPPED_CLOSED,
+                                                store=store, in_tx=in_tx)
             continue
         existing = db.one(conn, "SELECT id FROM ai_inspection_recovery_audit WHERE event_id=%s", (ev["event_id"],))
         if not existing:
@@ -1393,9 +1405,10 @@ def release_stale_pending(conn, ctx: runtime.Ctx, store) -> int:
     rec_rows = db.query(
         conn,
         "SELECT e.event_id, e.status, e.updated_at, e.recovered_at, "
-        "i.created_at AS img_at "
+        "i.created_at AS img_at, o.state AS order_state, o.handling_status "
         "FROM ai_inspection_event e "
         "LEFT JOIN ai_inspection_event_image i ON i.event_id=e.event_id AND i.kind='recovery' AND i.state='ready' "
+        "LEFT JOIN ai_inspection_order o ON o.event_id=e.event_id "
         "WHERE e.recovery_audit_state=%s ORDER BY e.id ASC LIMIT 100",
         (events.AUDIT_PENDING,),
     )
@@ -1446,6 +1459,9 @@ def release_stale_pending(conn, ctx: runtime.Ctx, store) -> int:
             db.update(conn, "ai_inspection_event",
                       {"recovery_audit_state": events.AUDIT_SKIPPED_CLOSED, "updated_at": now},
                       "event_id=%s AND recovery_audit_state=%s", (eid, events.AUDIT_PENDING))
+            continue
+        if r.get("order_state") == "created" and int(r.get("handling_status") or 0) in (1, 2):
+            events.release_recovery_after_audit(conn, ctx, eid, events.AUDIT_SKIPPED_CLOSED, store=store)
             continue
         reason = ""
         if r["img_at"] is not None:

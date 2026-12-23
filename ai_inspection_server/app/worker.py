@@ -162,6 +162,8 @@ def refresh_tianwen(conn, ctx: Ctx) -> str:
 def tick(conn, ctx: Ctx, store, sched: Schedule,
          audit_breaker: "ai_audit.CircuitBreaker | None" = None) -> int:
     cfg = ctx.cfg
+    # StarRocks 已回填结单/误判的天问工单先同步关闭对应事件，避免继续恢复二审或补发恢复卡片
+    sched.every("同步天问已结工单关闭事件", 60, lambda: tianwen.close_handled_orders(conn, store))
     n = run_jobs(conn, ctx, store)
     # 防卡单兜底：每 15 秒检查超时或审核进程失联的 pending 事件并自动降级放行
     sched.every("二审超时兜底", 15, lambda: ai_audit.release_stale_pending(conn, ctx, store))

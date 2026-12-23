@@ -29,6 +29,7 @@ from ..runtime import Ctx
 log = logging.getLogger(__name__)
 
 OPEN_STATES = ("pending_config", "pending", "sending", "failed", "verifying", "manual")
+HANDLED_STATUSES = (1, 2)  # StarRocks 回填状态：1=已完成结单，2=明确反馈AI误判
 CATEGORIES = ("保洁", "绿化", "秩序")
 TOKEN_KV = "tianwen:token"
 PUBLIC_PLACE_NAME = "AI巡检摄像头"
@@ -355,6 +356,12 @@ def get_order(conn, event_id: str) -> Optional[dict]:
     return db.one(conn, "SELECT * FROM ai_inspection_order WHERE event_id=%s", (event_id,))
 
 
+def is_order_handled(order: Optional[dict]) -> bool:
+    """天问工单是否已由 StarRocks 回填为已完成（1）或明确误判（2）。"""
+    return bool(order and order.get("state") == "created"
+                and int(order.get("handling_status") or 0) in HANDLED_STATUSES)
+
+
 def notify(conn, ev: dict, kind: str, extra: str = "") -> None:
     outbox.enqueue(conn, "notify", f"notify:{ev['event_id']}:{kind}:{extra}", {"kind": kind, "extra": extra},
                    event_id=ev["event_id"])
@@ -402,7 +409,7 @@ def on_event(conn, ctx: Ctx, site: dict, ev: dict, action: str) -> None:
     """事件新建 / 累加 / 恢复之后：该不该建单、该发哪条提醒"""
     order = get_order(conn, ev["event_id"])
     if action == "close":
-        if order and not order["is_closed"] and order["state"] == "created":
+        if order and not order["is_closed"] and order["state"] == "created" and not is_order_handled(order):
             notify(conn, ev, "recovered")           # 天问接口不支持关单，提醒人去结
         return
     rule = _rule(conn, ev["rule_code"]) or {}
@@ -682,6 +689,31 @@ def poll(conn, ctx: Ctx, store) -> dict:
                     continue
                 _set(conn, o, **values)
     return result
+
+
+def close_handled_orders(conn, store) -> int:
+    """StarRocks 反馈监控已将天问工单回填为已完成(1)或误判(2)时，关闭仍 open 的巡检事件，
+    停止现场跟踪与恢复二审，不再向物业群补发「现场已恢复，请到天问结单」卡片。"""
+    rows = db.query(
+        conn,
+        "SELECT o.*, e.status AS ev_status FROM ai_inspection_order o "
+        "JOIN ai_inspection_event e ON e.event_id=o.event_id "
+        "WHERE o.channel='tianwen' AND o.state='created' AND o.handling_status IN (1, 2) "
+        "AND (e.status='open' OR o.is_closed=0)",
+    )
+    if not rows:
+        return 0
+    now = clock.now()
+    closed = 0
+    for o in rows:
+        void = int(o.get("handling_status") or 0) == 2
+        if not o["is_closed"]:
+            _set(conn, o, is_closed=1, closed_at=now)
+        if o["ev_status"] == "open":
+            ev = events.get(conn, o["event_id"])
+            if ev and events.close(conn, store, ev, "tianwen_void" if void else "tianwen_closed", misjudge=void):
+                closed += 1
+    return closed
 
 
 def untrack_closed(conn) -> int:

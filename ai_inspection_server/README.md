@@ -392,3 +392,12 @@ cd /opt/ai-dashboard && .venv/bin/python -m app.sync.runner cutover --plot 观�
   - 仅当二审明确判定 **`已恢复`** 时，才关闭事件并向物业群推送绿色 **「现场已恢复，请到天问结单」** 卡片；判定 **`未恢复`** 或 **`存疑`** 时拦截群卡片并保持事件 `open`（与天问未结工单和看板状态保持一致）。
   - 超时、审核进程失联、熔断或切换出 `block` 模式时自动降级放行（fail-open），并新增 `GET /admin/audits/recovery` 查询接口及 `summary.recovery` 统计。
 - **回滚**：在管理后台将二审模式切出 `block`（如 `shadow`/`off`），系统自动释放所有挂起的恢复审核任务。
+
+### 天问已结单/误判工单联动关闭事件并禁止补发恢复卡片（2026-12-23）
+
+- **改动原因与行为**：
+  - 定时反馈任务已将 StarRocks 中已结单（`handling_status=1`）或确认误判（`handling_status=2`）的状态回填至 `ai_inspection_order`，但此前未联动关闭仍处于 `open` 的巡检事件，导致此前被恢复二审拦截的跨天旧单在数天后恢复通过时仍向物业群补发「现场已恢复，请到天问结单」卡片。
+  - 新增 `tianwen.close_handled_orders` 并在 `worker` 每 60 秒周期执行：发现 `handling_status IN (1, 2)` 的天问工单时，自动将对应 `open` 事件静默关闭为 `tianwen_closed` / `tianwen_void`（并置 `order.is_closed=1`、刷新站点配置版本以通知客户端停止跟踪）。
+  - 同时在 `events.ingest`（收到 `close`）、`ai_audit`（恢复待审选取、超时兜底与切换模式放行）、`events.release_recovery_after_audit`、`tianwen.on_event` 及 `notify.send` 增加多重兜底，确保已结单或误判工单在任意竞态窗口下都不再消耗恢复二审模型、不再向物业群补发恢复卡片。
+- **配置与迁移**：无新增数据库迁移，无新增环境变量。
+- **回滚**：回切 `/opt/ai-inspection/src` 软链至上一版本并重启 `ai-inspection-api`、`ai-inspection-worker`、`ai-inspection-auditor` 即可。

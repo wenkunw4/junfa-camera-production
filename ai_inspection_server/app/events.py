@@ -127,6 +127,8 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
             return public(get(conn, event_id))
         values = {"last_seq": seq, "updated_at": now}
         hold_recovery = False
+        order = None
+        order_handled = False
         if action in ("create", "bump"):
             if action == "bump":
                 if body.get("matched_rule_codes"):
@@ -156,9 +158,25 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
                 values["boxes_json"] = json.dumps(boxes, ensure_ascii=False)
         else:
             from . import ai_audit
-            order = db.one(conn, "SELECT state, is_closed FROM ai_inspection_order WHERE event_id=%s",
+            from .channels import tianwen
+            order = db.one(conn, "SELECT id, state, is_closed, handling_status FROM ai_inspection_order WHERE event_id=%s",
                            (event_id,)) if ev["channel"] == "tianwen" else None
-            if (ev["channel"] == "tianwen"
+            order_handled = tianwen.is_order_handled(order)
+            if order_handled:
+                # 天问工单已回填为已完成或误判：直接静默关单，不进恢复二审、不补发恢复卡片
+                void = int(order.get("handling_status") or 0) == 2
+                values.update({
+                    "status": "closed",
+                    "close_reason": "tianwen_void" if void else "tianwen_closed",
+                    "is_misjudge": 1 if void else ev["is_misjudge"],
+                    "recovered_at": at,
+                    "closed_at": now,
+                })
+                if ev.get("audit_state") == AUDIT_PENDING:
+                    values["audit_state"] = AUDIT_SKIPPED_CLOSED
+                if ev.get("recovery_audit_state") == AUDIT_PENDING:
+                    values["recovery_audit_state"] = AUDIT_SKIPPED_CLOSED
+            elif (ev["channel"] == "tianwen"
                     and ev.get("audit_state") not in AUDIT_HOLD_STATES
                     and order and order["state"] == "created" and not order["is_closed"]
                     and ai_audit.should_hold_new_event(conn, ctx.cfg.audit)):
@@ -175,6 +193,9 @@ def ingest(conn, ctx: Ctx, store, machine: dict, site: dict, body: dict) -> dict
         # 带上序号条件：两个请求同时到，只有一个能改成功
         if not db.update(conn, "ai_inspection_event", values, "event_id=%s AND last_seq<%s", (event_id, seq)):
             return public(get(conn, event_id), duplicate=True)
+        if action == "close" and order_handled and order and not order["is_closed"]:
+            db.update(conn, "ai_inspection_order", {"is_closed": 1, "closed_at": now, "updated_at": now},
+                      "id=%s AND is_closed=0", (order["id"],))
         if hold_recovery and prev_rec_state in (AUDIT_BLOCKED, AUDIT_BLOCKED_UNCERTAIN):
             # 曾被恢复二审拦截的事件再次上报恢复：先把历史恢复图置为 replaced，
             # 防止新恢复图到达前被拿旧图重审或用旧 created_at 误判超时放行。
@@ -385,8 +406,10 @@ def rescue_blocked(conn, event_id: str, *, ctx: Optional[Ctx] = None, store=None
 
 def release_recovery_after_audit(conn, ctx: Optional[Ctx], event_id: str, new_state: str,
                                  *, store=None, in_tx: bool = False) -> bool:
-    """恢复二审放行或超时/异常降级放行：原子关闭事件并触发「现场已恢复」群提醒（幂等）。"""
+    """恢复二审放行或超时/异常降级放行：原子关闭事件并触发「现场已恢复」群提醒（幂等）。
+    若对应天问工单已回填为已完成或误判，则改为静默关闭，不再推送群恢复卡片。"""
     from . import configpkg
+    from .channels import tianwen
     now = clock.now()
     tx = contextlib.nullcontext(conn) if in_tx else db.transaction(conn)
     with tx:
@@ -398,6 +421,29 @@ def release_recovery_after_audit(conn, ctx: Optional[Ctx], event_id: str, new_st
                       {"recovery_audit_state": AUDIT_SKIPPED_CLOSED, "updated_at": now},
                       "event_id=%s AND recovery_audit_state=%s", (event_id, AUDIT_PENDING))
             return False
+        order = db.one(conn, "SELECT id, state, is_closed, handling_status FROM ai_inspection_order WHERE event_id=%s",
+                       (event_id,)) if ev["channel"] == "tianwen" else None
+        if tianwen.is_order_handled(order):
+            void = int(order.get("handling_status") or 0) == 2
+            n = db.update(conn, "ai_inspection_event", {
+                "status": "closed",
+                "close_reason": "tianwen_void" if void else "tianwen_closed",
+                "is_misjudge": 1 if void else ev["is_misjudge"],
+                "closed_at": now,
+                "recovered_at": ev.get("recovered_at") or now,
+                "recovery_audit_state": AUDIT_SKIPPED_CLOSED,
+                "updated_at": now,
+            }, "event_id=%s AND recovery_audit_state=%s AND status='open'", (event_id, AUDIT_PENDING))
+            if not n:
+                return False
+            if not order["is_closed"]:
+                db.update(conn, "ai_inspection_order", {"is_closed": 1, "closed_at": now, "updated_at": now},
+                          "id=%s AND is_closed=0", (order["id"],))
+            ev = get(conn, event_id)
+            if store is not None:
+                store.set_expiry(conn, ev)
+            sync.bump_site(conn, ev["plot"], ev["sub_plot"])
+            return True
         n = db.update(conn, "ai_inspection_event", {
             "status": "closed", "close_reason": REASON_AI_RECOVERED,
             "closed_at": now, "recovered_at": ev.get("recovered_at") or now,

@@ -80,6 +80,10 @@ def send(conn, ctx: Ctx, store, job: dict) -> None:
     if ev is None or kind not in TITLES:
         return
     order = tianwen.get_order(conn, ev["event_id"])
+    if kind == "recovered" and tianwen.is_order_handled(order):
+        log.info("天问工单已结单或已判误判，跳过发送恢复卡片：event=%s tw_order_id=%s handling_status=%s",
+                 ev["event_id"], order.get("tw_order_id"), order.get("handling_status"))
+        return
     site = configpkg.site_row(conn, ev["plot"], ev["sub_plot"]) or {}
     ops = ctx.cfg.feishu.ops_chat_id
     if kind in ("order_failed", "order_unknown"):
