@@ -114,3 +114,13 @@ def test_stages_release_upstream_threads():
         finally:
             release.set()
         first.result(2)
+
+def test_local_qwen_only():
+    from types import SimpleNamespace
+    from app.fleet_control import is_local_qwen
+    cfg = SimpleNamespace(model="qwen3.8:latest", base_url="https://chat.wy-jf.com:3000/v1/")
+    assert is_local_qwen(cfg)
+    cfg.model = "qwen3.6-flash"
+    assert not is_local_qwen(cfg)
+    cfg.model, cfg.base_url = "qwen3.8:latest", "https://example.org/v1"
+    assert not is_local_qwen(cfg)

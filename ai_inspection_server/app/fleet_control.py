@@ -8,6 +8,11 @@ import time
 from math import ceil
 
 
+def is_local_qwen(model):
+    return (model.model == "qwen3.8:latest" and
+            model.base_url.rstrip("/") == "https://chat.wy-jf.com:3000/v1")
+
+
 def site_capacity(schedule, maximum):
     # Budget 15 seconds per inspection including headroom, bounded by operator limits.
     return min(maximum, max(2, ceil(round(sum(15 / v[1] for v in schedule.values()), 8))))

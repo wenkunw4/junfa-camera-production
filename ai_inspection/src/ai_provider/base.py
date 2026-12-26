@@ -528,6 +528,8 @@ class BaseAIProvider(AIProvider):
                     ],
                 }],
                 response_format={"type": "json_object"},
+                **({"extra_body": {"reasoning_effort": "none"}}
+                   if getattr(self, "disable_thinking", False) else {}),
                 timeout=timeout,
             )
         except Exception as e:  # openai SDK 异常统一映射到我们的异常层级
