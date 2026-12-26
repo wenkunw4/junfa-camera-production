@@ -269,7 +269,7 @@
 .model-cards h3,#model-library h2{font-size:16px;margin:12px 0}
 .model-cards small,.library-fields p{color:#52736b;line-height:1.7}
 .library-fields,.library-fields label{display:grid;gap:12px}
-.library-fields input{border:1px solid #cddfdb;padding:10px;border-radius:8px}
+.library-fields :is(input,select){border:1px solid #cddfdb;padding:10px;border-radius:8px}
 .library-fields output,.point-wide output{font-size:12px;margin-left:8px;color:#995221}
 .library-fields footer{display:flex;gap:12px}
 @media(max-width:600px){#detail .inspection-profile{margin:8px;padding:10px}#detail .profile-steps{grid-template-columns:1fr 1fr}#detail .profile-rounds:not(:empty){padding:12px}}

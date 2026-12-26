@@ -136,6 +136,12 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     monkeypatch.setattr(config.library.requests,"post",fake_post)
     check=client.post(library+"/probe",headers=headers,json=dict(base=entry["base"],model="vision-1",key=model["item_key"]))
     assert check.json()["found"] and "new-private-key" not in check.text
+    before = configpkg.get(conn,ctx,"A","B")[0]
+    [entry] = client.post(library,headers=headers,json=dict(entry,thinking="off",thinking_api="qwen")).json()
+    after, pkg = configpkg.get(conn,ctx,"A","B")
+    assert before != after and pkg["model"]["inspection_options"] == {"enable_thinking": False}
+    assert client.post(library,headers=headers,json=dict(entry,thinking="default")).status_code == 200
+    assert configpkg.get(conn,ctx,"A","B")[1]["model"]["inspection_options"] == {}
     from app import clock, runtime
     from app import digital_scope as local_scope
     from ai_inspection_server.app import digital_scope

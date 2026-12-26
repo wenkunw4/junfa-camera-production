@@ -23,7 +23,7 @@ from src.hub_runtime import HubRuntime
 from src.inspector import Inspector, InspectionReport
 from src.feishu_constants import FIELDS
 from app.execution import Window, publish
-from app.fleet_control import is_local_qwen, DueQueue, SiteLimit, site_capacity, Stages, observation
+from app.fleet_control import DueQueue, SiteLimit, site_capacity, Stages, observation
 from src.utils import ZhipuRateLimitError, parse_work_start, parse_work_duration_hours, is_in_work_hours
 from src.utils import ConfigError, ZhipuTimeoutError
 from functools import partial, lru_cache
@@ -133,20 +133,20 @@ class Site:
             raise RuntimeError("模型未配置")
         model = self.cfg.local_ai_provider.with_overrides(override)
         provider = get_ai_provider(model) if model != self.model else None
-        return self.hub.version,model,provider,self.hub.points(),self.hub.rules()
+        return self.hub.version,model,provider,self.hub.points(),self.hub.rules(),pkg["model"].get("inspection_options", {})
 
     def apply(self, result, now):
         if result:
-            version,model,provider,points,rules = result
+            version,model,provider,points,rules,options = result
             if self.inspector is None:
                 self.inspector = FleetInspector(self.cfg,self.api,provider,self.camera)
                 self.inspector.fleet_single = True
             if provider:
-                provider.disable_thinking = is_local_qwen(model)
                 self.limit = SiteLimit(MODEL, SITE_CAP, ZhipuRateLimitError, expired_error=ZhipuTimeoutError)
                 provider.fleet_limit = self.limit
                 self.inspector._ai = provider
                 self.cfg.ai_provider = self.model = model
+            self.inspector._ai.inspection_options = options
             sched = self.cfg.schedule
             updated = {}
             for p in points:

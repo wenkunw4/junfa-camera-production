@@ -11,7 +11,8 @@ from typing import Dict, Optional, Tuple
 
 from . import cells, clock, db, inspection_tags, rule_prompts
 from .config_source import database_owned
-from .runtime import Ctx
+from .runtime import Ctx, kv_get
+from . import model_thinking
 
 RECORD_TYPE_SCREENSHOT = "截图"
 RULE_INACTIVE = "无效"
@@ -91,6 +92,9 @@ def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
         point["rule_code"] = active[0] if active else ""
         point["fields"]["巡检规则"] = point["rule_code"]
     model = _config_row(conn, ctx, "models", plot, sub)
+    if model:
+        catalog = json.loads(kv_get(conn, model_thinking.KEY) or "{}")
+        model["inspection_options"] = model_thinking.resolve(model["fields"], catalog)
     push_group = cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else []
     if model and ("推送群" in model["fields"] or push_group):
         model["fields"]["推送群"] = push_group

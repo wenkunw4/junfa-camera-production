@@ -6,6 +6,7 @@ import os
 import re
 import time
 from urllib.parse import urlsplit
+from typing import Literal
 from uuid import uuid4
 
 import requests
@@ -54,6 +55,8 @@ class Definition(BaseModel):
     provider: str = Field(min_length=1,max_length=64)
     model: str = Field(min_length=1,max_length=160)
     base: str = Field(min_length=1,max_length=400)
+    thinking: Literal["default", "off", "on"] | None = None
+    thinking_api: Literal["auto", "openai", "qwen", "thinking"] | None = None
     remove: bool = False
 
 
@@ -97,7 +100,7 @@ def library(request: Request, include_existing: bool = False):
 
 @router.post("")
 def maintain(body: Definition, request: Request):
-    from ai_inspection_server.app import runtime, digital_scope
+    from ai_inspection_server.app import runtime, digital_scope, model_thinking as mt, sync
     writable(request)
     vault = _vault()
     value = dict(name=body.name.strip(), provider=body.provider.strip(), model=body.model.strip(),
@@ -112,26 +115,36 @@ def maintain(body: Definition, request: Request):
             raise HTTPException(409,"模型已变更，请刷新")
         if not body.remove and any(v["name"]==value["name"] and k!=key for k,v in items.items()):
             raise HTTPException(409,"模型名称重复")
-        if old:
-            allowed = digital_scope.plots(conn)
-            rows = db.query(conn,"SELECT id,plot,sub_plot,fields_enc FROM ai_inspection_config_row "
-                            "WHERE table_key='models' AND is_deleted=0 FOR UPDATE")
-            for row in rows:
-                fields = vault.open(row["fields_enc"])
-                if fields.get(LINK) != key:
-                    continue
-                if body.remove or any(value[k] != old[k] for k in ("provider", "model", "base")):
-                    raise HTTPException(409,"模型已被引用，无法删除或替换。请新增模型后在「模型与远程维护」切换。")
-                if allowed is not None and row["plot"] not in allowed:
-                    raise HTTPException(409,"存在范围外关联地块")
+        previous = items.copy()
         if body.remove:
             items.pop(key,None)
         else:
+            auto = mt.automatic(value["model"], value["base"])
+            value["thinking"] = body.thinking or (old or {}).get("thinking") or ("off" if auto else "default")
+            value["thinking_api"] = body.thinking_api or (old or {}).get("thinking_api") or "auto"
+            if value["thinking"] != "default" and not mt.options(value):
+                raise HTTPException(422, "请指定支持的思考参数，或跟随模型默认")
             items[key] = value
+        affected = set()
+        allowed = digital_scope.plots(conn)
+        rows = db.query(conn,"SELECT plot,sub_plot,fields_enc FROM ai_inspection_config_row "
+                        "WHERE table_key='models' AND is_deleted=0 FOR UPDATE")
+        for row in rows:
+            fields = vault.open(row["fields_enc"])
+            linked = old and fields.get(LINK) == key
+            if linked and (body.remove or any(value[k] != old[k] for k in ("provider","model","base"))):
+                raise HTTPException(409,"模型已被引用，无法删除或替换。请新增模型后在「模型与远程维护」切换。")
+            changed = mt.resolve(fields, previous) != mt.resolve(fields, items)
+            if (linked or changed) and allowed is not None and row["plot"] not in allowed:
+                raise HTTPException(409,"存在范围外关联地块")
+            if changed:
+                affected.add((row["plot"], row["sub_plot"]))
         encoded = json.dumps(items,ensure_ascii=False)
         if len(encoded.encode()) > 64000:
             raise HTTPException(422,"模型库已满")
         runtime.kv_set(conn,KEY,encoded)
+        for plot, sub in sorted(affected):
+            sync.bump_site(conn, plot, sub)
     return public(items)
 
 
@@ -154,6 +167,8 @@ def bind(fields, changes, items, previous):
 
 
 class Probe(BaseModel):
+    provider: str = ""
+    model_id: str = ""
     base: str = Field(max_length=400)
     model: str = Field(min_length=1,max_length=160)
     secret: str = Field(default="",max_length=1024)
@@ -193,7 +208,11 @@ def run_probe(body, request, address):
     image = io.BytesIO()
     Image.new("RGB",(256,256),(0,0,255)).save(image,"PNG")
     uri = "data:image/png;base64,"+base64.b64encode(image.getvalue()).decode("ascii")
-    payload = {"model":body.model,"messages":[{"role":"user","content":[
+    from ai_inspection_server.app import model_thinking
+    with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+        opts = model_thinking.resolve_item(dict(provider=body.provider, model=body.model, base=address),
+                                           catalog(conn), body.model_id)
+    payload = {**opts, "model":body.model,"messages":[{"role":"user","content":[
         {"type":"image_url","image_url":{"url":uri}},
         {"type":"text","text":"图中主要颜色是什么？仅回答中文颜色名称。"}]}],"max_tokens":256}
     start = time.monotonic()

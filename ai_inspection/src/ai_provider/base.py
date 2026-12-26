@@ -512,6 +512,7 @@ class BaseAIProvider(AIProvider):
             return self._send_vision(image_b64, prompt, timeout)
 
     def _send_vision(self, image_b64, prompt, timeout):
+        options = getattr(self, "inspection_options", None)
         try:
             resp = self._client.chat.completions.create(
                 model=self._cfg.model,
@@ -528,8 +529,7 @@ class BaseAIProvider(AIProvider):
                     ],
                 }],
                 response_format={"type": "json_object"},
-                **({"extra_body": {"reasoning_effort": "none"}}
-                   if getattr(self, "disable_thinking", False) else {}),
+                **({"extra_body": options} if options else {}),
                 timeout=timeout,
             )
         except Exception as e:  # openai SDK 异常统一映射到我们的异常层级

@@ -599,7 +599,8 @@ function drawLibrary(){
     const card=document.createElement("article");card.className="panel";
     const provider=d.provider.toLowerCase()==="zhipu"?"智谱 · zhipu":d.provider;
     for(const [tag,value] of [["small",provider+" · "+(d.id?"共享模型":"已有独立模型")],["h3",d.name],
-        ["p","模型 ID　"+d.model],["small",d.base||"接口地址待核对"]]){
+        ["p","模型 ID　"+d.model],["small",d.base||"接口地址待核对"],
+        ["small","巡检思考 · "+({default:"跟随模型默认",off:"关闭",on:"开启"})[d.thinking||defaultThinking(d.model,d.base||"")]]]){
       const node=document.createElement(tag);node.textContent=value;card.append(node);
     }
     const btn=document.createElement("button");btn.className="secondary";
@@ -608,19 +609,34 @@ function drawLibrary(){
     card.append(btn);grid.append(card);
   }
 }
+function defaultThinking(model,base){
+  return model.trim().toLowerCase()==="qwen3.6-flash" ||
+    (model.trim()==="qwen3.8:latest" && base.trim().replace(/[/]+$/,"")==="https://chat.wy-jf.com:3000/v1")?"off":"default";
+}
 function definitionDialog(d={}){
   const dialog=document.createElement("dialog");dialog.className="detail-dialog";
-  dialog.innerHTML='<header><h2>视觉模型配置</h2><button class="close-button">×</button></header><form class="detail-body library-fields"><p>使用兼容 OpenAI 的视觉接口。本地部署请提供巡检机器可访问的 HTTPS 地址。已引用的模型仅可改显示名称，更换版本请新增模型。</p><label>显示名称<input name="name" required placeholder="例如 A15 本地视觉模型"></label><label>厂商标识<input name="provider" required placeholder="zhipu、tongyi、doubao 或 custom"></label><label>模型 ID<input name="model" required placeholder="填写服务端实际模型名"></label><label>接口根地址<input type="url" name="base" required placeholder="https://vision.example.com/v1"></label><output></output><footer><button type="submit" class="primary">保存模型</button><button type="button" class="secondary">删除</button></footer></form>';
+  dialog.innerHTML='<header><h2>视觉模型配置</h2><button class="close-button">×</button></header><form class="detail-body library-fields"><p>使用兼容 OpenAI 的视觉接口。本地部署请提供巡检机器可访问的 HTTPS 地址。思考模式同步到关联地块的巡检，AI 二审保持独立。已引用模型更换版本请新增模型。</p><label>显示名称<input name="name" required placeholder="例如 A15 本地视觉模型"></label><label>厂商标识<input name="provider" required placeholder="zhipu、tongyi、doubao 或 custom"></label><label>模型 ID<input name="model" required placeholder="填写服务端实际模型名"></label><label>接口根地址<input type="url" name="base" required placeholder="https://vision.example.com/v1"></label><label>巡检思考模式<select name="thinking"><option value="default">跟随模型默认</option><option value="off">关闭</option><option value="on">开启</option></select></label><label>思考参数<select name="thinking_api"><option value="auto">自动识别</option><option value="qwen">千问 · enable_thinking</option><option value="openai">OpenAI / Ollama · reasoning_effort</option><option value="thinking">thinking.type</option></select></label><output></output><footer><button type="submit" class="primary">保存模型</button><button type="button" class="secondary">删除</button></footer></form>';
   document.body.append(dialog);
   dialog.onclose=()=>dialog.remove();dialog.querySelector("header button").onclick=()=>dialog.close();
   const f=dialog.querySelector("form"),del=f.querySelector(".secondary");
   for(const input of f.querySelectorAll("input")) input.value=d[input.name]||"";
+  const {model,base,thinking,thinking_api:protocol}=f.elements;
+  protocol.value=d.thinking_api||"auto";
+  const showProtocol=()=>{protocol.parentElement.style.display=thinking.value==="default"?"none":"grid";};
+  function syncMode(){
+    thinking.disabled=model.value.trim().toLowerCase()==="glm-4.1v-thinking-flash";
+    thinking.value=thinking.disabled?"default":d.thinking||defaultThinking(model.value,base.value);
+    showProtocol();
+  }
+  model.onchange=base.onchange=syncMode;
+  thinking.onchange=showProtocol;
+  syncMode();
   del.hidden=!d.id;del.onclick=()=>{if(confirm("确认删除该模型？")) persist(true);};
   f.onsubmit=e=>{e.preventDefault();persist(false);};
   async function persist(remove){
     const output=f.querySelector("output");
     try{
-      definitions=await api("/catalog",postJSON({...d,...Object.fromEntries(new FormData(f)),remove}));
+      definitions=await api("/catalog",postJSON({...d,...Object.fromEntries(new FormData(f)),thinking:thinking.value,remove}));
       dialog.close();await refresh();
     }catch(err){(dialog.open?output:$("message")).textContent=err.message;}
   }
@@ -653,7 +669,7 @@ function addPicker(row){
   btn.onclick=async()=>{
     btn.disabled=true;result.textContent="正在测试图片识别…";
     try{
-      const r=await api("/catalog/probe",postJSON({base:el("接口地址").value,model:el("模型版本").value,secret:el("API KEY").value,key:currentKey}));
+      const r=await api("/catalog/probe",postJSON({provider:el("厂商").value,model_id:select.value,base:el("接口地址").value,model:el("模型版本").value,secret:el("API KEY").value,key:currentKey}));
       result.textContent=(r.found?"视觉测试通过，已识别蓝色":"接口可达，未按要求回答蓝色")+" · "+r.ms+" ms";
     }catch(err){result.textContent=err.message;}finally{btn.disabled=false;}
   };
