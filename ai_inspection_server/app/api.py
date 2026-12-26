@@ -552,24 +552,27 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             raise HTTPException(503, "暂无执行快照，请检查中台调度服务，启动后约一分钟再试") from None
         return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
-    @ops.get("/cameras/{record_id}/rounds")
-    def camera_rounds(record_id: str, conn=Depends(get_conn)):
+    def scoped_history(record_id, conn):
         from . import digital_scope
         from pathlib import Path
-        import sqlite3
-        from contextlib import closing
         point = db.one(conn, "SELECT plot,sub_plot FROM ai_inspection_point WHERE record_id=%s AND is_deleted=0", (record_id,))
         allowed = digital_scope.plots(conn)
         if not point or (allowed is not None and point["plot"] not in allowed):
             raise HTTPException(404, "点位不可用")
-        history = Path(os.getenv("JUNFA_A15_HISTORY", "/var/lib/junfa-a15/rounds.db")).resolve()
-        if not history.is_file():
-            return {"rows": []}
-        with closing(sqlite3.connect(history.as_uri()+"?mode=ro", uri=True)) as history_db:
-            history_db.row_factory = sqlite3.Row
-            rows = history_db.execute("SELECT * FROM rounds WHERE point=? ORDER BY at DESC LIMIT 10", (record_id,))
-            from .capture_status import round_view
-            return {"rows": [round_view(row) for row in rows]}
+        return Path(os.getenv("JUNFA_A15_HISTORY", "/var/lib/junfa-a15/rounds.db")).resolve()
+
+    @ops.get("/cameras/{record_id}/rounds")
+    def camera_rounds(record_id: str, conn=Depends(get_conn)):
+        from .round_images import recent
+        return {"rows": recent(scoped_history(record_id, conn), record_id)}
+
+    @ops.get("/cameras/{record_id}/rounds/{seq}/image")
+    def camera_round_image(record_id: str, seq: int, at: int, marked: bool = True, conn=Depends(get_conn)):
+        from .round_images import load
+        raw = load(scoped_history(record_id, conn), record_id, seq, at, marked)
+        if not raw:
+            raise HTTPException(404, "本轮无图片或已过保留期")
+        return Response(raw, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
 
     @ops.post("/cameras/{record_id}/credentials")
     def camera_credentials(record_id: str, conn=Depends(get_conn)):

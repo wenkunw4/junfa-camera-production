@@ -301,6 +301,17 @@ configForm.onsubmit=async e=>{
 };
 if(isLibrary) {
   $("title").textContent=document.title="大模型管理";
+  const evaluate=document.createElement("button");
+  evaluate.textContent="巡检模型评测";
+  evaluate.onclick=async()=>{
+    evaluate.disabled=true;
+    try {
+      const {openEvaluation}=await import("./model-eval.js");
+      await openEvaluation({api,postJSON,definitions});
+    } catch(error){ $("message").textContent=error.message; }
+    finally { evaluate.disabled=false; }
+  };
+  $("add").before(evaluate);
   $("add").textContent="新增模型";$("add").onclick=()=>definitionDialog();
   const block=document.createElement("section");block.id="model-library";
   $("hint").textContent="统一管理视觉模型的厂商、模型 ID 和接口地址。已有独立模型存入模型库后可供选择，原配置保持不变。";

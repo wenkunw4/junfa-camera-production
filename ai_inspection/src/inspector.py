@@ -471,7 +471,7 @@ class Inspector:
                 except AIJSONError as e:
                     _report_runtime(point_id, 'online', 'ai_parse_error')
                     record_round(point_id, "分析失败", "ai_parse_error", cap.duration_ms, int((time.monotonic()-t_ai)*1000),
-                                 getattr(e, "scene_outcomes", None) or dict.fromkeys(codes, "分析失败"))
+                                 getattr(e, "scene_outcomes", None) or dict.fromkeys(codes, "分析失败"), image_path=cap.file_path)
                     # v2.9: 解析不出结论 = 这一轮没看清，不动（以前按「正常」处理，
                     # 事件化之后「正常」会触发比对，不能拿解析失败去推进恢复）
                     log.warning("点位 %s 大模型返回解析失败，按「无法判断」处理: %s", point_id, e)
@@ -486,7 +486,7 @@ class Inspector:
                             'ai_timeout' if isinstance(e, ZhipuTimeoutError) else 'ai_error')
                     _report_runtime(point_id, 'online', code)
                     record_round(point_id, "分析失败", code, cap.duration_ms, int((time.monotonic()-t_ai)*1000),
-                                 dict.fromkeys(codes, "分析失败"))
+                                 dict.fromkeys(codes, "分析失败"), image_path=cap.file_path)
                     level = log.error if self._ai_fail_streak >= AI_FAIL_ALERT_STREAK else log.warning
                     level("点位 %s 大模型调用失败（连续 %d 次），这一轮不写: %s",
                           point_id, self._ai_fail_streak, e)
@@ -502,7 +502,8 @@ class Inspector:
                     report.clear_at = time.time()
                 outcomes = ({codes[0]: ai_result.status} if len(codes) == 1
                             else getattr(ai_result, "scene_outcomes", None))
-                record_round(point_id, ai_result.status, ai_result.reason, cap.duration_ms, ai_ms, outcomes)
+                record_round(point_id, ai_result.status, ai_result.reason, cap.duration_ms, ai_ms, outcomes,
+                             image_path=cap.file_path, boxes=getattr(ai_result, "bboxes", None))
                 _count(ai_total=1, ai_success=1)
                 q_write_in.put((
                     point, cap, ai_result, rule, point_name, record_mode, point_auto, rule_auto,

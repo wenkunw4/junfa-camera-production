@@ -168,7 +168,53 @@ def _count_scenes(conn, point, at, outcomes):
         "failed=(day=excluded.day)*failed+excluded.failed, day=excluded.day", counts)
 
 
-def record_round(point, outcome, reason, capture_ms, analysis_ms, scene_outcomes=None):
+def _round_preview(path):
+    if not path:
+        return None
+    from PIL import Image
+    import io
+    with Image.open(path) as im:
+        im.draft("RGB", (800, 450))
+        im.thumbnail((960, 720), Image.Resampling.BILINEAR)
+        rgb = im.convert("RGB")
+        for quality in (76, 55, 38):
+            buf = io.BytesIO()
+            rgb.save(buf, "JPEG", quality=quality)
+            if buf.tell() <= 65536:
+                return buf.getvalue()
+            rgb.thumbnail((640, 480) if quality == 76 else (400, 300))
+
+
+def _save_preview(point, at, seq, path, boxes):
+    # Separate file so preview storage failure cannot roll back a patrol result.
+    import sqlite3
+    import json
+    import shutil
+    from contextlib import closing
+    target = Path(os.environ["JUNFA_A15_HISTORY"]).with_suffix(".previews.db")
+    jpeg = None
+    try:
+        if path and shutil.disk_usage(target.parent).free > 1024**3:
+            jpeg = _round_preview(path)
+    except Exception:
+        log.warning("巡检预览图压缩失败，点位 %s", point)
+    if not jpeg and not target.exists():
+        return
+    marks = [{"label": str(b.get("label", ""))[:30], "box_2d": b["box_2d"]}
+             for b in (boxes or [])[:32] if isinstance(b, dict) and
+             isinstance(b.get("box_2d"), list) and len(b["box_2d"]) == 4 and
+             all(isinstance(v, (int, float)) and 0 <= v <= 1000 for v in b["box_2d"])]
+    with closing(sqlite3.connect(target, timeout=1)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS previews(point TEXT, at INTEGER, seq INTEGER, "
+                   "boxes TEXT, jpeg BLOB, PRIMARY KEY(point,at,seq))")
+        db.execute("INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?)",
+                   (point, at, seq, json.dumps(marks, ensure_ascii=False), jpeg))
+        db.execute("DELETE FROM previews WHERE rowid IN (SELECT rowid FROM previews WHERE point=? "
+                   "ORDER BY at DESC,seq DESC LIMIT -1 OFFSET 10)", (point,))
+
+
+def record_round(point, outcome, reason, capture_ms, analysis_ms, scene_outcomes=None,
+                 image_path=None, boxes=None):
     if not is_worker():
         return
     import sqlite3
@@ -178,11 +224,16 @@ def record_round(point, outcome, reason, capture_ms, analysis_ms, scene_outcomes
             conn.execute("CREATE TABLE IF NOT EXISTS rounds (point TEXT,at INTEGER,outcome TEXT,"
                          "reason TEXT,capture_ms INTEGER,analysis_ms INTEGER)")
             conn.execute("CREATE INDEX IF NOT EXISTS rounds_by_point ON rounds(point,at)")
-            conn.execute("DELETE FROM rounds WHERE rowid IN (SELECT rowid FROM rounds WHERE point=? ORDER BY at DESC LIMIT -1 OFFSET 999)", (point,))
+            conn.execute("DELETE FROM rounds WHERE rowid IN (SELECT rowid FROM rounds WHERE point=? ORDER BY at DESC,rowid DESC LIMIT -1 OFFSET 999)", (point,))
             at = int(time.time()*1000)
-            conn.execute("INSERT INTO rounds VALUES(?,?,?,?,?,?)",
+            cursor = conn.execute("INSERT INTO rounds VALUES(?,?,?,?,?,?)",
                          (point,at,outcome,str(reason or "")[:500],capture_ms,analysis_ms))
             if scene_outcomes:
                 _count_scenes(conn, point, at, scene_outcomes)
     except (OSError, KeyError, sqlite3.Error):
         log.exception("无法记录 A15 巡检结果")
+        return
+    try:
+        _save_preview(point, at, cursor.lastrowid, image_path, boxes)
+    except Exception:
+        log.warning("巡检预览图保存失败，点位 %s", point, exc_info=True)

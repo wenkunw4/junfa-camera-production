@@ -152,6 +152,31 @@ def camera_rounds(record_id: str, request: Request, user: CurrentUser = Depends(
     return JSONResponse(call_hub(request, f"cameras/{record_id}/rounds"), headers={"Cache-Control": "no-store"})
 
 
+def hub_jpeg(request, path, params=None):
+    cfg = request.app.state.cfg.api
+    if not cfg.hub_base or not cfg.hub_admin_token:
+        raise HTTPException(503, "中台图片接口未配置")
+    try:
+        with requests.get(cfg.hub_base.rstrip("/") + "/admin/" + path, params=params,
+                          headers={"Authorization": "Bearer " + cfg.hub_admin_token},
+                          timeout=(4, 15), allow_redirects=False) as resp:
+            if resp.status_code == 404:
+                raise HTTPException(404, "图片不存在或已过保留期")
+            if resp.status_code != 200 or not resp.content.startswith(b"\xff\xd8"):
+                raise HTTPException(502, "图片读取失败")
+            return Response(resp.content, media_type="image/jpeg", headers={"Cache-Control":"private, no-store"})
+    except requests.RequestException:
+        raise HTTPException(502, "中台图片暂不可用") from None
+
+
+@router.get("/cameras/{record_id}/rounds/{seq}/image")
+def round_image(record_id: str, seq: int, at: int, request: Request, marked: bool = True,
+                user: CurrentUser = Depends(require_management_admin)):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", record_id):
+        raise HTTPException(422, "点位标识无效")
+    return hub_jpeg(request, f"cameras/{record_id}/rounds/{seq}/image", dict(at=at, marked=marked))
+
+
 @router.get("/map-geo")
 def map_geo(user: CurrentUser = Depends(require_management_viewer)):
     path = ROOT / "web" / "data" / "kunming.geojson"

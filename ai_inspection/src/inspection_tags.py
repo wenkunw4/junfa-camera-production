@@ -1,8 +1,9 @@
 """多标签巡检。单次请求按编码逐项判断，合并为一个点位结论后沿用原事件跟踪。"""
 from __future__ import annotations
 
-import json
 from typing import Callable
+
+from src.scene_format import scene_prompt, tag_name
 
 from src.ai_provider.base import (AIResult, STATUS_NORMAL, STATUS_NO_IMAGE,
                                   STATUS_UNCERTAIN, STATUS_VIOLATION, normalize_category)
@@ -27,32 +28,6 @@ def point_rules(point: dict) -> list[str]:
     if not isinstance(codes, list) or not all(isinstance(code, str) and code.strip() for code in codes):
         return []
     return list(dict.fromkeys(code.strip() for code in codes))
-
-
-def tag_name(code: str, rule: dict) -> str:
-    return str(rule.get("tag") or rule["fields"].get(FIELDS.F_RULES_SCENE) or code)
-
-
-def scene_prompt(codes: list[str], rules: dict) -> str:
-    # 多条规则共用输出格式，去掉单规则的 JSON 模板和示例，保留各自的业务判定和豁免。
-    criteria = []
-    for code in codes:
-        rule = rules[code]
-        fields = rule["fields"]
-        criteria.append({"code": code, "tag": tag_name(code, rule),
-                         "criteria": fields.get("业务判定标准") or fields[FIELDS.F_RULES_PROMPT]})
-    return (
-        "检查同一张监控图。仅逐项判断以下巡检标签，不扩展到其他场景。"
-        "每项标准与豁免独立适用，忽略标准中关于输出格式的要求。\n"
-        + json.dumps(criteria, ensure_ascii=False, separators=(",", ":"))
-        + '\n仅返回一个 JSON 对象 {"scenes":[{"code":"规则编码","status":"正常或违规或无法判断",'
-          '"reason":"简短可见依据","category":"","bboxes":[]}]}。'
-          "按输入顺序每个 code 原样返回一次，不得遗漏或新增。对所有违规分别报告。"
-          "看不清填无法判断。每条违规 category 选保洁、绿化或秩序，"
-          'bboxes 按 [{"label":"目标名称","box_2d":[左,上,右,下]}] 返回。'
-          "每个框紧贴可见异常，按横纵轴分别归一化为 0 到 1000 的整数，"
-          "无法定位则保留违规结论并返回空数组。"
-    )
 
 
 def merge_scenes(result: AIResult, codes: list[str], rules: dict,

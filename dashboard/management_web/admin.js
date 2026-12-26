@@ -556,7 +556,37 @@ if (typeof document !== 'undefined') (() => {
         <details><summary>全部 ${rows.length} 轮日志</summary></details>`;
       const log=r=>`<article><b>${e(r.outcome)}</b><time>${e(time(r.at))}</time><p>${e(runtimeErrors[r.reason] || r.reason || '无补充说明')}</p>
         ${r.cause?`<p><b>${e(r.cause)}</b> · ${e(r.suggestion)}</p>`:''}
-        <small>取图 ${e(r.capture_ms)} ms　·　${['截图失败','离线','连接待确认','取流路径不存在'].includes(r.outcome)?'未进入分析':'分析 '+e(r.analysis_ms)+' ms'}</small></article>`;
+        <small>取图 ${e(r.capture_ms)} ms　·　${['截图失败','离线','连接待确认','取流路径不存在'].includes(r.outcome)?'未进入分析':'分析 '+e(r.analysis_ms)+' ms'}</small>
+        ${r.has_image?`<button class="round-open" data-round="${rows.indexOf(r)}">查看本轮图片${r.marked?' · 含标注':''}</button>`:'<small> · 本轮无留图</small>'}</article>`;
+      rounds.addEventListener('click',ev=>{
+        const trigger=ev.target.closest('[data-round]');
+        if(!trigger)return;
+        const dialog=document.createElement('dialog');
+        dialog.className='round-view';
+        dialog.innerHTML='<header><strong></strong><button data-close>关闭</button></header><img alt="本轮巡检图片"><p></p><footer><button data-prev>上一轮</button><button data-mark></button><button data-next>下一轮</button></footer>';
+        section.append(dialog);
+        const find=s=>dialog.querySelector(s);
+        let index=Number(trigger.dataset.round);
+        const show=(i,mark=true)=>{
+          const r=rows[i];index=i;
+          find('strong').textContent=time(r.at)+' · '+r.outcome+' · '+(rows.length-i)+' / '+rows.length;
+          find('p').textContent=(r.has_image?'':'本轮无留图 · ')+(runtimeErrors[r.reason]||r.reason||'无补充说明');
+          find('[data-prev]').disabled=i===rows.length-1;
+          find('[data-next]').disabled=i===0;
+          find('[data-mark]').hidden=!r.marked;
+          find('[data-mark]').textContent=mark?'隐藏标注':'显示标注';
+          find('[data-mark]').onclick=()=>show(i,!mark);
+          const img=new Image();img.alt='正在读取本轮图片…';
+          find('img').replaceWith(img);img.hidden=!r.has_image;
+          img.onerror=()=>{img.alt='图片已轮转或读取失败，请刷新画像';};
+          if(r.has_image)img.src='/api/manage/cameras/'+encodeURIComponent(row.id)+'/rounds/'+r.seq+'/image?at='+r.at+'&marked='+Number(mark);
+        };
+        find('[data-prev]').onclick=()=>show(index+1);
+        find('[data-next]').onclick=()=>show(index-1);
+        find('[data-close]').onclick=()=>dialog.close();
+        dialog.onclose=()=>dialog.remove();
+        show(index);dialog.showModal();
+      });
       const buttons=rounds.querySelectorAll("button");
       buttons.forEach((button,i)=>button.onclick=()=>{
         buttons.forEach(b=>b.setAttribute("aria-pressed",String(button===b)));

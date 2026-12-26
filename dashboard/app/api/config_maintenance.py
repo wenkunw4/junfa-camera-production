@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from pymysql.err import IntegrityError
 
 from .. import db
-from . import model_library as library
+from . import model_eval, model_library as library
 from .client_releases import router as client_releases_router
 from .management import require_management_admin
 from .point_maintenance import _vault
@@ -17,6 +17,7 @@ from .point_maintenance import _vault
 router = APIRouter(prefix="/api/manage/config", dependencies=[Depends(require_management_admin)])
 router.include_router(client_releases_router)
 router.include_router(library.router)
+router.include_router(model_eval.router)
 PLOT, SUB = "标准地块", "子地块"
 PUSH_GROUP = "推送群"
 SITE_SCOPED = {"models", "releases", "roster"}

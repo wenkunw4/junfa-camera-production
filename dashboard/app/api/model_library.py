@@ -191,20 +191,7 @@ def require_allowed(address):
 
 
 def run_probe(body, request, address):
-    from ai_inspection_server.app import digital_scope
-    from ai_inspection_server.app.cells import field
-    secret = body.secret.strip()
-    if not secret and body.key:
-        with db.session(request.app.state.cfg.db,autocommit=True) as conn:
-            row = db.one(conn,"SELECT plot,fields_enc FROM ai_inspection_config_row WHERE table_key='models' "
-                         "AND record_id=%s AND is_deleted=0",(body.key,))
-            scope = digital_scope.plots(conn)
-            if row and (scope is None or row["plot"] in scope):
-                fields = _vault().open(row["fields_enc"])
-                if field(fields,"接口地址").rstrip("/") == address:
-                    secret = field(fields,"API KEY").strip()
-    if not secret or re.search(r"[\s,，;；]",secret) or not secret.isascii():
-        raise HTTPException(422,"请填写一个用于测试的 API Key")
+    secret = test_secret(body, request, address)
     image = io.BytesIO()
     Image.new("RGB",(256,256),(0,0,255)).save(image,"PNG")
     uri = "data:image/png;base64,"+base64.b64encode(image.getvalue()).decode("ascii")
@@ -215,6 +202,12 @@ def run_probe(body, request, address):
     payload = {**opts, "model":body.model,"messages":[{"role":"user","content":[
         {"type":"image_url","image_url":{"url":uri}},
         {"type":"text","text":"图中主要颜色是什么？仅回答中文颜色名称。"}]}],"max_tokens":256}
+    answer, ms = vision_request(address, secret, payload)
+    return {"found":answer.strip().strip("。.!！").lower() in ("蓝","蓝色","blue","纯蓝色"),
+            "ms":ms}
+
+
+def vision_request(address, secret, payload):
     start = time.monotonic()
     try:
         with requests.post(address+"/chat/completions",json=payload,
@@ -237,5 +230,22 @@ def run_probe(body, request, address):
                 raise ValueError()
     except (requests.RequestException,ValueError,KeyError,IndexError,TypeError,AttributeError,OSError):
         raise HTTPException(422,"无法取得视觉结果，请检查网络、证书和接口格式") from None
-    return {"found":answer.strip().strip("。.!！").lower() in ("蓝","蓝色","blue","纯蓝色"),
-            "ms":round((time.monotonic()-start)*1000)}
+    return answer, round((time.monotonic()-start)*1000)
+
+
+def test_secret(body, request, address):
+    from ai_inspection_server.app import digital_scope
+    from ai_inspection_server.app.cells import field
+    secret = body.secret.strip()
+    if not secret and body.key:
+        with db.session(request.app.state.cfg.db,autocommit=True) as conn:
+            row = db.one(conn,"SELECT plot,fields_enc FROM ai_inspection_config_row WHERE table_key='models' "
+                         "AND record_id=%s AND is_deleted=0",(body.key,))
+            scope = digital_scope.plots(conn)
+            if row and (scope is None or row["plot"] in scope):
+                fields = _vault().open(row["fields_enc"])
+                if field(fields,"接口地址").rstrip("/") == address:
+                    secret = field(fields,"API KEY").strip()
+    if not secret or re.search(r"[\s,，;；]",secret) or not secret.isascii():
+        raise HTTPException(422,"请填写一个用于测试的 API Key")
+    return secret

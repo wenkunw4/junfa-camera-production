@@ -30,6 +30,7 @@ from typing import Any
 
 from openai import APIConnectionError, APITimeoutError, OpenAI
 
+from src.scene_format import CATEGORY_HINT
 from src.config import AIProviderConfig
 from src.rate_limit import TokenBucket
 from src.utils import (
@@ -62,18 +63,6 @@ _TREAT_AS_NORMAL = {STATUS_UNCERTAIN, STATUS_NO_IMAGE}
 #: v3.0.2 问题类别。环境分保洁、绿化，其余都算秩序。
 CATEGORIES = ("保洁", "绿化", "秩序")
 
-#: 中台模式下追加在每条规则提示词后面：让模型在原有 JSON 里多给一个 category。
-#: 不改飞书规则表里的提示词，也不影响 status / reason / bboxes 的判断。
-CATEGORY_HINT = (
-    "\n\n【补充要求】在你输出的 JSON 里再加一个字段 \"category\"，表示发现的问题属于哪一类，只能是下面三个之一："
-    "\"保洁\"（垃圾、杂物、污渍、积水、垃圾桶满溢等环境卫生问题）、"
-    "\"绿化\"（草坪、树木、花草的枯死、倒伏、缺损、杂草、乱踩踏等）、"
-    "\"秩序\"（车辆违停、占道、人员行为、消防安全、门岗值守等其他问题）。"
-    "category 只用来给上面要求检查的问题归类：不要因为这里列了别的问题就扩大检查范围、改变判定结论。"
-    "若规则要求输出 box_2d，按当前输入图的左、上、右、下顺序填写，横纵轴分别归一化到 0 至 1000。"
-    "每个框紧贴可见的异常目标，无法确定位置时返回空框列表，保留事件判断。"
-    "没有发现问题时填 \"\"。其余字段和格式保持不变。"
-)
 
 
 def normalize_category(value: Any) -> str:

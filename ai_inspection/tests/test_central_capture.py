@@ -62,3 +62,23 @@ def test_scene_counters_keep_one_round_and_reset_at_beijing_midnight(tmp_path, m
         central.record_round("a", "无法判断", "", 1, 2, {"x": "无法判断"})
         assert conn.execute("SELECT * FROM scene_day WHERE day=1").fetchall() == [("a", "x", 1, 0, 0, 1, 0)]
     conn.close()
+
+
+
+def test_preview_rotation_including_missing_frames(tmp_path, monkeypatch):
+    import shutil
+    from types import SimpleNamespace
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=2**31))
+    monkeypatch.setenv("JUNFA_A15_MODE", "worker")
+    monkeypatch.setenv("JUNFA_A15_HISTORY", str(tmp_path/"rounds.db"))
+    path = tmp_path/"f.jpg"
+    Image.new("RGB", (1200, 800)).save(path)
+    for i in range(12):
+        central.record_round("a", "违规", "", 1, 1, image_path=path, boxes=[{"box_2d":[1,2,3,4]}])
+    central.record_round("a", "截图失败", "", 1, 0)
+    with sqlite3.connect(tmp_path/"rounds.previews.db") as db:
+        assert db.execute("SELECT count(*),min(seq),count(jpeg) FROM previews").fetchone() == (10,4,9)
+        size, boxes = db.execute("SELECT length(jpeg), boxes FROM previews WHERE seq=12").fetchone()
+        assert 0 < size <= 65536 and "box_2d" in boxes
+    with sqlite3.connect(tmp_path/"rounds.db") as db:
+        assert db.execute("SELECT count(*) FROM rounds").fetchone()[0] == 13
