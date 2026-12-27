@@ -27,6 +27,10 @@ def options(item):
         return {}
     protocol = item.get("thinking_api") or "auto"
     if protocol == "auto":
+        # New API 的 Ollama 渠道可透传布尔 think，4B 不使用分级思考。
+        # 仅在管理员显式选择开关时生效，保留历史配置的模型默认行为。
+        if model.lower() == "qwen3.5:4b" and base == "https://chat.wy-jf.com:3000/v1":
+            return {"think": mode == "on"}
         protocol = auto
     enabled = mode == "on"
     if protocol == "qwen":

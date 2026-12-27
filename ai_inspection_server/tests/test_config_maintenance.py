@@ -142,6 +142,15 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     assert before != after and pkg["model"]["inspection_options"] == {"enable_thinking": False}
     assert client.post(library,headers=headers,json=dict(entry,thinking="default")).status_code == 200
     assert configpkg.get(conn,ctx,"A","B")[1]["model"]["inspection_options"] == {}
+    local = dict(name="本地4B", provider="本地qwen", model="qwen3.5:4b",
+                 base="https://chat.wy-jf.com:3000/v1", thinking_api="auto")
+    from ai_inspection_server.app.model_thinking import options
+    for mode, expected in [("on", {"think": True}), ("off", {"think": False}), ("default", {})]:
+        saved = client.post(library, headers=headers, json=dict(local, thinking=mode))
+        assert saved.status_code == 200, saved.text
+        local = next(m for m in client.get(library).json() if m["model"] == "qwen3.5:4b")
+        assert local["thinking"] == mode and options(local) == expected
+    assert client.post(library, headers=headers, json=dict(local, remove=True)).status_code == 200
     from app import clock, runtime
     from app import digital_scope as local_scope
     from ai_inspection_server.app import digital_scope
