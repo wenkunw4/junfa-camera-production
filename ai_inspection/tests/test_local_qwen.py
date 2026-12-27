@@ -79,3 +79,16 @@ def test_local_route_never_uses_compatibility_client(monkeypatch):
     with pytest.raises(ZhipuTimeoutError):
         BaseAIProvider._openai_compatible_analyze(provider,"image","prompt",30)
     assert call.call_count==2
+
+
+def test_vllm_direct(monkeypatch):
+    from src import ollama_chat
+    async def post(self, url, json):
+        assert url == "http://127.0.0.1:18139/v1/chat/completions"
+        assert json["model"] == "qwen3.5:9b"
+        assert json["chat_template_kwargs"] == {"enable_thinking": False}
+        assert json["response_format"]["type"] == "json_object"
+        assert json["messages"][0]["content"][1]["image_url"]["url"] == "data:image/jpeg;base64,abc"
+        return ollama_chat.httpx.Response(200,json={"choices":[{"finish_reason":"stop","message":{"content":"{}"}}]})
+    monkeypatch.setattr(ollama_chat.httpx.AsyncClient,"post",post)
+    assert ollama_chat.analyze("qwen3.5:9b","abc","test",10,{"vllm":True,"think":False}) == "{}"

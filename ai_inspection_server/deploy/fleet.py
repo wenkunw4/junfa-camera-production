@@ -135,7 +135,9 @@ class Site:
         direct = pkg["model"].get("direct_ollama") is True
         if direct:
             # Keep the provider's rate limiter, never send a site credential to loopback.
-            override.update(type="ollama", keys=["ollama"], base_url="http://127.0.0.1:11434")
+            vllm = pkg["model"].get("inspection_options", {}).get("vllm") is True
+            override.update(type="vllm" if vllm else "ollama", keys=["local"],
+                            base_url="http://127.0.0.1:18139/v1" if vllm else "http://127.0.0.1:11434")
         model = self.cfg.local_ai_provider.with_overrides(override, local_ollama=direct)
         provider = get_ai_provider(model) if model != self.model else None
         return self.hub.version,model,provider,self.hub.points(),self.hub.rules(),pkg["model"].get("inspection_options", {})
@@ -148,12 +150,13 @@ class Site:
                 self.inspector.fleet_single = True
             if provider:
                 self.limit = SiteLimit(MODEL, SITE_CAP, ZhipuRateLimitError, expired_error=ZhipuTimeoutError)
-                provider.direct_ollama = model.base_url == "http://127.0.0.1:11434"
+                vllm = model.base_url == "http://127.0.0.1:18139/v1"
+                provider.direct_ollama = vllm or model.base_url == "http://127.0.0.1:11434"
                 if provider.direct_ollama:
-                    log.info("地块 %s 巡检本机直连 Ollama %s", self.name, model.model)
+                    log.info("地块 %s 巡检本机直连 %s %s", self.name, "vLLM" if vllm else "Ollama", model.model)
                 if provider.direct_ollama or (model.model.lower() == "qwen3.5:4b" and
                         model.base_url.rstrip("/") == "https://chat.wy-jf.com:3000/v1"):
-                    self.limit.recovery = LOCAL_MODELS.setdefault(model.model.lower(), LocalRecovery())
+                    self.limit.recovery = LOCAL_MODELS.setdefault("vllm-local" if vllm else model.model.lower(), LocalRecovery(4 if vllm else None))
                 provider.fleet_limit = self.limit
                 self.inspector._ai = provider
                 self.cfg.ai_provider = self.model = model

@@ -58,6 +58,7 @@ class Definition(BaseModel):
     thinking: Literal["default", "off", "on"] | None = None
     thinking_api: Literal["auto", "openai", "qwen", "thinking"] | None = None
     direct: bool = False
+    vllm: bool | None = None
     remove: bool = False
 
 
@@ -123,6 +124,8 @@ def maintain(body: Definition, request: Request):
         else:
             if body.direct:
                 value["direct"] = True
+                if body.vllm if body.vllm is not None else (old or {}).get("vllm"):
+                    value["vllm"] = True
                 if "cloud" in value["model"].lower():
                     raise HTTPException(422,"请使用本机已安装的模型")
                 if not old:

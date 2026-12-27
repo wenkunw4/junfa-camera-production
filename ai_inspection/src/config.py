@@ -194,7 +194,7 @@ class AIProviderConfig:
             raise ConfigError(f"远端大模型配置身份字段缺失 {missing}（全有或全无）")
 
         base_url = str(remote["base_url"]).strip()
-        if not base_url.startswith("https://") and not (local_ollama and base_url == "http://127.0.0.1:11434"):
+        if not base_url.startswith("https://") and not (local_ollama and base_url in ("http://127.0.0.1:11434", "http://127.0.0.1:18139/v1")):
             raise ConfigError(f"远端 base_url 必须是 https：{base_url!r}")
 
         merged = replace(

@@ -152,6 +152,10 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     probe = dict(model_id=direct["id"], model=direct["model"],base=direct["base"])
     assert client.post(library+"/probe",headers=headers,json=probe).json()["found"]
     assert client.post(library+"/probe",headers=headers,json=dict(probe,model="other")).status_code==409
+    [direct] = client.post(library,headers=headers,json=dict(direct,vllm=True)).json()
+    local_pkg = configpkg.get(conn,ctx,"A","B")[1]["model"]
+    assert local_pkg["inspection_options"] == {"vllm":True, "think":False}
+    assert local_pkg["fields"]["接口地址"] == "http://127.0.0.1:18139/v1"
     [current] = client.post(library,headers=headers,json=dict(direct,direct=False)).json()
     assert configpkg.get(conn,ctx,"A","B")[1]["model"]["fields"]["API KEY"]=="new-private-key"
     local = dict(name="本地4B", provider="本地qwen", model="qwen3.5:4b",

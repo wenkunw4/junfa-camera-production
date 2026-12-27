@@ -81,12 +81,12 @@ class Stages(ExitStack):
 
 
 class LocalRecovery:
-    """One dispatcher-owned recovery window for all sites on the local 4B."""
-    def __init__(self):
+    """One dispatcher-owned recovery window for sites sharing a local inference service."""
+    def __init__(self, ceiling=None):
         self.active = 0
         self.retry_at = 0
         self.delay = 0
-        self.capacity = None
+        self.ceiling = self.capacity = ceiling
         self.successes = 0
 
     def available(self, now):
@@ -117,7 +117,8 @@ class LocalRecovery:
             if self.active + 1 >= self.capacity:
                 self.successes += 1
                 if self.successes >= self.capacity:
-                    self.capacity += 1
+                    if not self.ceiling or self.capacity < self.ceiling:
+                        self.capacity += 1
                     self.successes = 0
 
 

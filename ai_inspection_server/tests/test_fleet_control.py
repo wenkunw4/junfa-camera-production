@@ -172,3 +172,18 @@ def test_local_deadline_rechecked_after_slot_and_timeout_reported():
         assert report.requests == 1 and sem.acquire(False)
     finally:
         del observation.report
+
+
+def test_shared_vllm_ceiling():
+    from app.fleet_control import LocalRecovery
+    from types import SimpleNamespace
+    group = LocalRecovery(4)
+    for i in range(20):
+        batch = [SimpleNamespace(model_replied=True) for _ in range(4)]
+        for r in batch:
+            assert group.available(i)
+            group.start(r)
+        assert not group.available(i)
+        for r in batch:
+            group.finish(r, i)
+    assert group.capacity == 4

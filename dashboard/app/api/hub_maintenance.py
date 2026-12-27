@@ -357,12 +357,12 @@ def _audit_models(conn):
         identity = [row[k] for k in ("provider", "model", "base")]
         direct = row.get("direct") is True
         if direct:
-            identity.append("ollama-local")
+            identity.append("vllm-local" if row.get("vllm") else "ollama-local")
         ref = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         options[ref] = {k: row[k] for k in ("name", "provider", "model", "base")}
         if direct:
-            from ai_inspection_server.app.model_thinking import LOCAL_BASE
-            options[ref].update(direct=True, base=LOCAL_BASE)
+            from ai_inspection_server.app.model_thinking import LOCAL_BASE, VLLM_BASE
+            options[ref].update(direct=True, vllm=bool(row.get("vllm")), base=VLLM_BASE if row.get("vllm") else LOCAL_BASE)
     return options
 
 
@@ -443,7 +443,7 @@ def get_audit_settings(request: Request):
         target = raw_values.get("_target")
         if target and target["ref"] not in options:
             options[target["ref"]] = dict(name="已保存快照（模型库已变更）", model=target["model"],
-                                          provider=target["provider"], base=target["base"], direct=bool(target.get("direct")))
+                                          provider=target["provider"], base=target["base"], direct=bool(target.get("direct")), vllm=bool(target.get("vllm")))
     return {
         "values": _visible_settings(raw_values),
         "models": options, "selected": target["ref"] if target else "",

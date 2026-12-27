@@ -5,6 +5,7 @@ KEY = "vision-model-library-v1"
 LINK = "巡检模型ID"
 
 
+VLLM_BASE = "http://127.0.0.1:18139/v1"
 LOCAL_BASE = "http://127.0.0.1:11434"
 
 
@@ -33,7 +34,10 @@ def options(item):
     _, model, base = identity(item)
     if item.get("direct"):
         mode = item.get("thinking")
-        return {"think": mode == "on"} if mode in ("on", "off") else {}
+        opts = {"think": mode == "on"} if mode in ("on", "off") else {}
+        if item.get("vllm"):
+            opts["vllm"] = True
+        return opts
     if model.lower() == "glm-4.1v-thinking-flash":
         return {}
     auto = automatic(model, base)

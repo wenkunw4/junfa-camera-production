@@ -265,6 +265,9 @@ def effective_config(conn, base: AuditConfig, *, use_cache: bool = False) -> Aud
             eff.provider, eff.base_url = "ollama", LOCAL_BASE
             eff.audit_token, eff.think = "", False
             eff.direct_ollama = True
+            if target.get("vllm"):
+                from .model_thinking import VLLM_BASE
+                eff.provider, eff.base_url = "openai", VLLM_BASE
         else:
             eff.audit_token = target["token"]
     if "recovery_template" in ov:
@@ -402,6 +405,8 @@ class AuditClient:
             "max_tokens": 1024 if self.cfg.think else 256,
             "messages": [{"role": "user", "content": parts}],
         }
+        if getattr(self.cfg, "direct_ollama", False):
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
         headers = {"Content-Type": "application/json"}
         if self.cfg.api_key:
             headers["Authorization"] = "Bearer " + self.cfg.api_key

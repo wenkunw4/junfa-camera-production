@@ -31,7 +31,7 @@
     $("probe-box").hidden=!m;
     $("auth-field").hidden=!m || !!m.direct;
     $("auth-field").style.display=$("auth-field").hidden?"none":"";
-    $("endpoint").textContent=m?.direct?"本机 Ollama 直连 · 无需密钥 · 审核关闭思考":m?m.provider+" · "+m.base:"沿用服务启动配置，支持原有 Ollama 服务";
+    $("endpoint").textContent=m?.direct?(m.vllm?"本机 vLLM":"本机 Ollama")+" 直连 · 无需密钥 · 审核关闭思考":m?m.provider+" · "+m.base:"沿用服务启动配置，支持原有 Ollama 服务";
     $("secret").value="";
     $("secret").required=!!m && !m.direct && ref!==selected;
     $("secret").placeholder=selected===ref?"留空保留已保存的审核密钥":"请输入审核密钥";

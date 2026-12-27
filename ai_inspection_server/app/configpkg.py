@@ -98,7 +98,8 @@ def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
         if model_thinking.direct(model["fields"], catalog):
             model["direct_ollama"] = True
             model["fields"].pop("API KEY", None)
-            model["fields"]["接口地址"] = model_thinking.LOCAL_BASE
+            model["fields"]["接口地址"] = (model_thinking.VLLM_BASE if model["inspection_options"].get("vllm")
+                                         else model_thinking.LOCAL_BASE)
     push_group = cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else []
     if model and ("推送群" in model["fields"] or push_group):
         model["fields"]["推送群"] = push_group
