@@ -295,8 +295,14 @@ class BaseAIProvider(AIProvider):
         key = self._current_key()
         bucket = self._rate_limiters[key]
         semaphore = self._concurrency_semaphores[key]
+        gate = getattr(self, "fleet_limit", None) if single_attempt else None
+        if gate and gate.recovery:
+            gate.budget(timeout)
+            timeout = gate.remaining(timeout)
         if not bucket.acquire(blocking=True, timeout=timeout):
             raise LocalModelLimitError("ai_local_qpm", "客户端每分钟请求配额等待超时")
+        if gate and gate.recovery:
+            timeout = gate.remaining(timeout)
         if not semaphore.acquire(blocking=True, timeout=timeout):
             raise LocalModelLimitError("ai_local_concurrency", "客户端并发槽位等待超时")
         try:
@@ -497,7 +503,18 @@ class BaseAIProvider(AIProvider):
              且都接受 base64 编码的图片 url。协议相同，参数相同。
         """
         from contextlib import nullcontext
-        with getattr(self, "fleet_limit", nullcontext()):
+        with getattr(self, "fleet_limit", nullcontext()) as gate:
+            if gate and gate.recovery:
+                timeout = gate.remaining(timeout)
+                if timeout <= 0:
+                    raise ZhipuTimeoutError("本轮请求已过期")
+            if getattr(self, "direct_ollama", False):
+                from src.ollama_chat import analyze
+                try:
+                    return analyze(self._cfg.model, image_b64, prompt, timeout, self.inspection_options)
+                except (TimeoutError, ValueError) as exc:
+                    error = ZhipuTimeoutError if isinstance(exc, TimeoutError) else ZhipuError
+                    raise error(str(exc)) from None
             return self._send_vision(image_b64, prompt, timeout)
 
     def _send_vision(self, image_b64, prompt, timeout):

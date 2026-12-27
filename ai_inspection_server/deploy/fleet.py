@@ -23,7 +23,7 @@ from src.hub_runtime import HubRuntime
 from src.inspector import Inspector, InspectionReport
 from src.feishu_constants import FIELDS
 from app.execution import Window, publish
-from app.fleet_control import DueQueue, SiteLimit, site_capacity, Stages, observation
+from app.fleet_control import DueQueue, LocalRecovery, SiteLimit, site_capacity, Stages, observation
 from src.utils import ZhipuRateLimitError, parse_work_start, parse_work_duration_hours, is_in_work_hours
 from src.utils import ConfigError, ZhipuTimeoutError
 from functools import partial, lru_cache
@@ -43,6 +43,7 @@ SITE_CAP = limit("SITE_INFLIGHT", 6, 16)
 DECODERS = threading.BoundedSemaphore(limit("DECODERS", 4, 32))
 MODEL_SLOTS = limit("MODEL_INFLIGHT", 48, 256)
 MODEL = threading.BoundedSemaphore(MODEL_SLOTS)
+LOCAL_MODELS = {}
 
 
 def next_slot(owner, point, interval, now):
@@ -131,7 +132,11 @@ class Site:
         override = self.hub.model_override()
         if not override:
             raise RuntimeError("模型未配置")
-        model = self.cfg.local_ai_provider.with_overrides(override)
+        direct = pkg["model"].get("direct_ollama") is True
+        if direct:
+            # Keep the provider's rate limiter, never send a site credential to loopback.
+            override.update(type="ollama", keys=["ollama"], base_url="http://127.0.0.1:11434")
+        model = self.cfg.local_ai_provider.with_overrides(override, local_ollama=direct)
         provider = get_ai_provider(model) if model != self.model else None
         return self.hub.version,model,provider,self.hub.points(),self.hub.rules(),pkg["model"].get("inspection_options", {})
 
@@ -143,6 +148,12 @@ class Site:
                 self.inspector.fleet_single = True
             if provider:
                 self.limit = SiteLimit(MODEL, SITE_CAP, ZhipuRateLimitError, expired_error=ZhipuTimeoutError)
+                provider.direct_ollama = model.base_url == "http://127.0.0.1:11434"
+                if provider.direct_ollama:
+                    log.info("地块 %s 巡检本机直连 Ollama %s", self.name, model.model)
+                if provider.direct_ollama or (model.model.lower() == "qwen3.5:4b" and
+                        model.base_url.rstrip("/") == "https://chat.wy-jf.com:3000/v1"):
+                    self.limit.recovery = LOCAL_MODELS.setdefault(model.model.lower(), LocalRecovery())
                 provider.fleet_limit = self.limit
                 self.inspector._ai = provider
                 self.cfg.ai_provider = self.model = model
@@ -248,6 +259,8 @@ def main():
                 for task in list(running):
                     if task.done():
                         site,key,window,stats=running.pop(task)
+                        if hasattr(stats, "local_probe"):
+                            stats.local_group.finish(stats, now)
                         window.finish(now, stats, task.exception() is not None)
                         site.limit.record(stats)
                         site.busy.discard(key)
@@ -279,9 +292,14 @@ def main():
                     for site in active:
                         if len(running)>=CAPACITY:
                             break
+                        if site.limit and site.limit.recovery and not site.limit.recovery.available(now):
+                            continue
                         point=site.take(now)
                         if point:
                             stats = InspectionReport()
+                            if site.limit.recovery:
+                                stats.local_group = site.limit.recovery
+                                stats.local_group.start(stats)
                             stats.deadline = site.schedule[point["record_id"]][0]
                             stats.planned = stats.deadline - site.schedule[point["record_id"]][1]
                             stats.dispatch_ms = max(0, round((time.time()-stats.planned)*1000))

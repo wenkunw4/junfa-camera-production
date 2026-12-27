@@ -610,7 +610,7 @@ function drawLibrary(){
     const card=document.createElement("article");card.className="panel";
     const provider=d.provider.toLowerCase()==="zhipu"?"智谱 · zhipu":d.provider;
     for(const [tag,value] of [["small",provider+" · "+(d.id?"共享模型":"已有独立模型")],["h3",d.name],
-        ["p","模型 ID　"+d.model],["small",d.base||"接口地址待核对"],
+        ["p","模型 ID　"+d.model],["small",d.direct?"本机 Ollama 直连 · 127.0.0.1:11434":d.base||"接口地址待核对"],
         ["small","巡检思考 · "+({default:"跟随模型默认",off:"关闭",on:"开启"})[d.thinking||defaultThinking(d.model,d.base||"")]]]){
       const node=document.createElement(tag);node.textContent=value;card.append(node);
     }
@@ -626,19 +626,31 @@ function defaultThinking(model,base){
 }
 function definitionDialog(d={}){
   const dialog=document.createElement("dialog");dialog.className="detail-dialog";
-  dialog.innerHTML='<header><h2>视觉模型配置</h2><button class="close-button">×</button></header><form class="detail-body library-fields"><p>使用兼容 OpenAI 的视觉接口。本地部署请提供巡检机器可访问的 HTTPS 地址。思考模式同步到关联地块的巡检，AI 二审保持独立。已引用模型更换版本请新增模型。</p><label>显示名称<input name="name" required placeholder="例如 A15 本地视觉模型"></label><label>厂商标识<input name="provider" required placeholder="zhipu、tongyi、doubao 或 custom"></label><label>模型 ID<input name="model" required placeholder="填写服务端实际模型名"></label><label>接口根地址<input type="url" name="base" required placeholder="https://vision.example.com/v1"></label><label>巡检思考模式<select name="thinking"><option value="default">跟随模型默认</option><option value="off">关闭</option><option value="on">开启</option></select></label><label>思考参数<select name="thinking_api"><option value="auto">自动识别</option><option value="qwen">千问 · enable_thinking</option><option value="openai">OpenAI / Ollama · reasoning_effort</option><option value="thinking">thinking.type</option></select></label><output></output><footer><button type="submit" class="primary">保存模型</button><button type="button" class="secondary">删除</button></footer></form>';
+  dialog.innerHTML='<header><h2>视觉模型配置</h2><button class="close-button">×</button></header><form class="detail-body library-fields"><p>本机直连使用中台服务器的 Ollama，无需 Key，不经过 New API。其他服务使用 HTTPS 接口。思考模式同步到关联地块的巡检，AI 二审保持独立。已引用模型更换版本请新增模型。</p><label>显示名称<input name="name" required placeholder="例如 A15 本地视觉模型"></label><label>厂商标识<input name="provider" required placeholder="zhipu、tongyi、doubao 或 custom"></label><label>模型 ID<input name="model" required placeholder="填写服务端实际模型名"></label><label>巡检接入方式<select name="route"><option value="api">HTTPS 接口 / New API</option><option value="local">本机 Ollama 直连</option></select></label><small data-direct hidden>直连 127.0.0.1:11434 · 请填写已安装的模型 ID，失败时不转发。</small><label>接口根地址<input type="url" name="base" required placeholder="https://vision.example.com/v1"></label><label>巡检思考模式<select name="thinking"><option value="default">跟随模型默认</option><option value="off">关闭</option><option value="on">开启</option></select></label><label>思考参数<select name="thinking_api"><option value="auto">自动识别</option><option value="qwen">千问 · enable_thinking</option><option value="openai">OpenAI / Ollama · reasoning_effort</option><option value="thinking">thinking.type</option></select></label><output></output><footer><button type="submit" class="primary">保存模型</button><button type="button" class="secondary">删除</button></footer></form>';
   document.body.append(dialog);
   dialog.onclose=()=>dialog.remove();dialog.querySelector("header button").onclick=()=>dialog.close();
   const f=dialog.querySelector("form"),del=f.querySelector(".secondary");
   for(const input of f.querySelectorAll("input")) input.value=d[input.name]||"";
   const {model,base,thinking,thinking_api:protocol}=f.elements;
+  const route=f.elements.route, localBase="http://127.0.0.1:11434";
+  route.value=d.direct?"local":"api";
+  route.disabled=d.base===localBase;
   protocol.value=d.thinking_api||"auto";
-  const showProtocol=()=>{protocol.parentElement.style.display=thinking.value==="default"?"none":"grid";};
+  const showProtocol=()=>{protocol.parentElement.style.display=route.value==="local"||thinking.value==="default"?"none":"grid";};
   function syncMode(){
     thinking.disabled=model.value.trim().toLowerCase()==="glm-4.1v-thinking-flash";
     thinking.value=thinking.disabled?"default":d.thinking||defaultThinking(model.value,base.value);
     showProtocol();
   }
+  function routeChanged(){
+    const local=route.value==="local";
+    base.disabled=local;
+    base.parentElement.style.display=local?"none":"grid";
+    f.querySelector("[data-direct]").hidden=!local;
+    showProtocol();
+  }
+  route.onchange=routeChanged;
+  routeChanged();
   model.onchange=base.onchange=syncMode;
   thinking.onchange=showProtocol;
   syncMode();
@@ -647,7 +659,9 @@ function definitionDialog(d={}){
   async function persist(remove){
     const output=f.querySelector("output");
     try{
-      definitions=await api("/catalog",postJSON({...d,...Object.fromEntries(new FormData(f)),thinking:thinking.value,remove}));
+      const direct=route.value==="local";
+      definitions=await api("/catalog",postJSON({...d,...Object.fromEntries(new FormData(f)),direct,
+        base:direct?(d.id?d.base:localBase):base.value,thinking:thinking.value,remove}));
       dialog.close();await refresh();
     }catch(err){(dialog.open?output:$("message")).textContent=err.message;}
   }
@@ -659,7 +673,7 @@ function addPicker(row){
   box.innerHTML='<label>从模型库选择<select id="model-choice"></select></label><small>切换地址需重新输入 Key。点击测试将从后台发送一张纯色测试图，调用一次所选模型，可能计费。</small>';
   const select=box.querySelector("select"), el=name=>configForm.elements.namedItem(name);
   select.add(new Option("独立配置",""));
-  for(const d of definitions)select.add(new Option(d.name+" · "+d.model,d.id));
+  for(const d of definitions)select.add(new Option(d.name+" · "+d.model+(d.direct?" · 本机直连":""),d.id));
   select.value=row?.model_id||"";
   const keys=["厂商","模型版本","接口地址"];
   function apply(reset){
@@ -668,6 +682,11 @@ function addPicker(row){
       const input=el(k);input.readOnly=!!d;
       if(reset)input.value=d?[d.provider,d.model,d.base][i]:input.dataset.original;
     });
+    const direct=!!d?.direct;
+    el("API KEY").disabled=direct;
+    el("API KEY").closest("label").style.display=direct?"none":"";
+    el("接口地址").closest("label").style.display=direct?"none":"";
+    box.querySelector("small").textContent=direct?"本机 Ollama 直连 · 无需 API Key，测试使用中台服务器。":"切换地址需重新输入 Key。测试会调用一次模型，可能计费。";
     if(reset){select.dataset.changed="yes";el("API KEY").value="";result.textContent="";}
     el("API KEY").placeholder=el("接口地址").value!==el("接口地址").dataset.original?"新地址需填写新 Key":currentKey?"留空保留原值":"请输入";
   }

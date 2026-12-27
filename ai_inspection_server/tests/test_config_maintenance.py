@@ -142,6 +142,18 @@ def test_maintenance_forms_and_terminal_package(conn, ctx, monkeypatch):
     assert before != after and pkg["model"]["inspection_options"] == {"enable_thinking": False}
     assert client.post(library,headers=headers,json=dict(entry,thinking="default")).status_code == 200
     assert configpkg.get(conn,ctx,"A","B")[1]["model"]["inspection_options"] == {}
+    [current] = client.get(library).json()
+    [direct] = client.post(library, headers=headers,json=dict(current,direct=True,thinking="off")).json()
+    pkg = configpkg.get(conn,ctx,"A","B")[1]["model"]
+    assert pkg["direct_ollama"] and pkg["inspection_options"] == {"think":False}
+    assert "API KEY" not in pkg["fields"] and pkg["fields"]["接口地址"]=="http://127.0.0.1:11434"
+    assert client.get(models).json()[0]["model_status"] == "本机直连"
+    monkeypatch.setattr(config.library,"local_request",lambda *args: ("蓝色",32))
+    probe = dict(model_id=direct["id"], model=direct["model"],base=direct["base"])
+    assert client.post(library+"/probe",headers=headers,json=probe).json()["found"]
+    assert client.post(library+"/probe",headers=headers,json=dict(probe,model="other")).status_code==409
+    [current] = client.post(library,headers=headers,json=dict(direct,direct=False)).json()
+    assert configpkg.get(conn,ctx,"A","B")[1]["model"]["fields"]["API KEY"]=="new-private-key"
     local = dict(name="本地4B", provider="本地qwen", model="qwen3.5:4b",
                  base="https://chat.wy-jf.com:3000/v1", thinking_api="auto")
     from ai_inspection_server.app.model_thinking import options

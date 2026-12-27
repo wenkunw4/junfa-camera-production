@@ -73,9 +73,9 @@ export async function openEvaluation({api,postJSON,definitions}){
       select.onchange=()=>{
         const m=models[select.value];
         secret.value="";
-        key.hidden=secret.hidden=!m;
+        key.hidden=secret.hidden=!m||!!m.direct;
         key.innerHTML=option("","手动输入 Key")+sites.filter(s=>s.item_key&&s.model_status==="已配置"&&s.model_name===m?.model&&s.provider===m?.provider).map(s=>option(s.item_key,"复用 "+s.plot+" / "+s.sub_plot)).join("");
-        line.querySelector("small").textContent=m?.base||"";
+        line.querySelector("small").textContent=m?.direct?"本机 Ollama 直连":m?.base||"";
       };
       key.onchange=()=>{secret.hidden=!!key.value;secret.value="";};
       select.onchange();
@@ -150,10 +150,10 @@ export async function openEvaluation({api,postJSON,definitions}){
       const chosen=targets.map(f=>f()).filter(Boolean), selected=data.filter(d=>d.check.checked);
       const tags=checks.filter(x=>x.c.checked).map(({r})=>({code:r.rule_code,name:name(r)}));
       if(!tags.length||tags.length>12||!selected.length){status.textContent="请选择 1–12 个标签和至少一张样本";return;}
-      if(chosen.some(m=>!m.key&&!m.secret)){status.textContent="请指定每个模型的 Key";return;}
+      if(chosen.some(m=>!m.model.direct&&!m.key&&!m.secret)){status.textContent="请指定每个模型的 Key";return;}
       if(new Set(chosen.map(x=>x.model.id)).size!==chosen.length){status.textContent="请选择不同模型";return;}
       const total=selected.length*chosen.length;
-      if(!confirm("将把 "+selected.length+" 张真实巡检图及规则发送到以下接口，共 "+total+" 次调用，可能计费。确认已获授权并开始？\n"+chosen.map(x=>x.model.base).join("\n")))return;
+      if(!confirm("将把 "+selected.length+" 张真实巡检图及规则发送到以下接口，共 "+total+" 次调用，可能计费。确认已获授权并开始？\n"+chosen.map(x=>x.model.direct?"本机 Ollama":x.model.base).join("\n")))return;
       stopped=false;
       $("start").disabled=$("filters").disabled=$("config").disabled=$("download").disabled=true;
       $("stop").disabled=false;

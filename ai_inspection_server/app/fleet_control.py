@@ -80,6 +80,47 @@ class Stages(ExitStack):
         return done
 
 
+class LocalRecovery:
+    """One dispatcher-owned recovery window for all sites on the local 4B."""
+    def __init__(self):
+        self.active = 0
+        self.retry_at = 0
+        self.delay = 0
+        self.capacity = None
+        self.successes = 0
+
+    def available(self, now):
+        if self.delay:
+            return not self.active and now >= self.retry_at
+        return self.capacity is None or self.active < self.capacity
+
+    def start(self, report):
+        report.local_probe = bool(self.delay)
+        self.active += 1
+
+    def finish(self, report, now):
+        self.active -= 1
+        if getattr(report, "model_timeout", False):
+            # Concurrent failures in the same batch must not multiply the delay.
+            if not self.delay or report.local_probe:
+                self.delay = min(120, self.delay * 2 or 10)
+                self.retry_at = now + self.delay
+        elif report.local_probe and report.requests:
+            if getattr(report, "model_replied", False):
+                self.delay = self.retry_at = 0
+                self.capacity = 2
+                self.successes = 0
+            else:
+                self.retry_at = now + self.delay
+        elif self.capacity and not self.delay and getattr(report, "model_replied", False):
+            # Increase only after a full batch succeeds at the current ceiling.
+            if self.active + 1 >= self.capacity:
+                self.successes += 1
+                if self.successes >= self.capacity:
+                    self.capacity += 1
+                    self.successes = 0
+
+
 class SiteLimit:
     """Count provider rejections without suspending unrelated camera work."""
     def __init__(self, semaphore, maximum, limit_error, clock=time.time, expired_error=TimeoutError):
@@ -91,14 +132,32 @@ class SiteLimit:
         self.lock = Lock()
         self.hits = deque()
         self.samples = deque()
+        self.recovery = None
+
+    def budget(self, seconds):
+        report = getattr(observation, "report", None)
+        if self.recovery and report is not None:
+            report.model_until = time.monotonic() + seconds
+
+    def remaining(self, seconds):
+        report = getattr(observation, "report", None)
+        if not self.recovery or report is None:
+            return seconds
+        return max(0, min(seconds, report.deadline - self.clock(),
+                          getattr(report, "model_until", float("inf")) - time.monotonic()))
 
     def __enter__(self):
         report = getattr(observation, "report", None)
         if report is not None:
-            remaining = report.deadline - self.clock()
+            remaining = self.remaining(report.deadline - self.clock())
             if remaining <= 0 or not self.semaphore.acquire(timeout=remaining):
                 report.expired = True
                 raise self.expired_error("巡检画面已过期，跳过模型请求")
+            if self.recovery and (self.remaining(1) <= 0 or
+                                  (self.recovery.delay and not getattr(report, "local_probe", False))):
+                self.semaphore.release()
+                report.expired = True
+                raise self.expired_error("本地模型冷却或本轮已过期，未发起请求")
             now = time.monotonic()
             report.wait_ms += round((now-report.model_ready)*1000) if not report.requests else 0
             report.sent = now
@@ -111,6 +170,10 @@ class SiteLimit:
         self.semaphore.release()
         report = getattr(observation, "report", None)
         if report is not None:
+            if self.recovery:
+                if isinstance(error, self.expired_error):
+                    report.model_timeout = True
+                report.model_replied = error is None
             report.response_ms += round((time.monotonic()-report.sent)*1000)
         if isinstance(error, self.limit_error):
             with self.lock:

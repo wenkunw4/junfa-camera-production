@@ -118,8 +118,7 @@ def _parse(answer, codes):
 def run(body: Trial, request: Request):
     from ai_inspection_server.app import model_thinking as mt
     library.writable(request)
-    address = library.endpoint(body.base)
-    library.require_allowed(address)
+    address = body.base.rstrip("/")
     if not _slot.acquire(blocking=False):
         raise HTTPException(429, "已有评测进行中，请稍后再试")
     try:
@@ -128,16 +127,23 @@ def run(body: Trial, request: Request):
             if not item or mt.identity(item) != (body.provider.strip().lower(), body.model, address):
                 raise HTTPException(409, "请先存入模型库或刷新配置")
             prompt = _prompt(conn, body.codes)
-        secret = library.test_secret(body, request, address)
+        if not item.get("direct"):
+            address = library.endpoint(address)
+            library.require_allowed(address)
+            secret = library.test_secret(body, request, address)
         raw = image(request, body.event_id).body
         signature = hashlib.sha256(raw + prompt.encode()).hexdigest()
         if body.signature and body.signature != signature:
             raise HTTPException(409, "样本或提示词已变化，请重新评测")
-        uri = "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
-        payload = {**mt.options(item), "model": body.model, "messages": [{"role": "user", "content": [
-            {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": uri}}
-        ]}], "response_format": {"type": "json_object"}}
-        answer, ms = library.vision_request(address, secret, payload)
+        encoded = base64.b64encode(raw).decode("ascii")
+        if item.get("direct"):
+            answer, ms = library.local_request(item, encoded, prompt)
+        else:
+            uri = "data:image/jpeg;base64," + encoded
+            payload = {**mt.options(item), "model": body.model, "messages": [{"role": "user", "content": [
+                {"type": "text", "text": prompt}, {"type": "image_url", "image_url": {"url": uri}}
+            ]}], "response_format": {"type": "json_object"}}
+            answer, ms = library.vision_request(address, secret, payload)
         try:
             return dict(signature=signature, ms=ms, scenes=_parse(answer, body.codes))
         except (ValueError, KeyError, TypeError, AttributeError):

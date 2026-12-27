@@ -114,3 +114,61 @@ def test_stages_release_upstream_threads():
         finally:
             release.set()
         first.result(2)
+
+
+def test_shared_local_timeout_drains_and_probes_one_camera():
+    from types import SimpleNamespace
+    from app.fleet_control import LocalRecovery
+    group = LocalRecovery()
+    first, second = SimpleNamespace(requests=1, model_timeout=True), SimpleNamespace(requests=1)
+    group.start(first)
+    group.start(second)
+    group.finish(first, 10)
+    assert not group.available(21)  # still draining
+    group.finish(second, 22)
+    assert group.available(22)
+    failed_capture = SimpleNamespace(requests=0)
+    group.start(failed_capture)
+    assert not group.available(23)
+    group.finish(failed_capture, 24)
+    assert group.available(24)
+    group.start(first)
+    group.finish(first, 25)
+    assert not group.available(44)
+    assert group.available(45)
+    second.model_replied = True
+    group.start(second)
+    group.finish(second, 48)
+    group.start(second)
+    assert group.available(49)
+    other = SimpleNamespace(requests=1, model_replied=True)
+    group.start(other)
+    assert not group.available(49)
+    group.finish(second, 50)
+    group.start(second)
+    group.finish(other, 51)
+    group.start(other)
+    assert group.available(52)
+
+
+def test_local_deadline_rechecked_after_slot_and_timeout_reported():
+    from types import SimpleNamespace
+    from app.fleet_control import LocalRecovery, observation
+    now = [10]
+    sem = BoundedSemaphore(1)
+    gate = SiteLimit(sem, 1, RateError, lambda: now[0])
+    gate.recovery = LocalRecovery()
+    report = observation.report = SimpleNamespace(deadline=12, wait_ms=0, requests=0,
+                                                  model_ready=0, response_ms=0)
+    try:
+        gate.budget(30)
+        assert gate.remaining(30) == 2
+        with pytest.raises(TimeoutError), gate:
+            raise TimeoutError()
+        assert report.model_timeout
+        now[0] = 13
+        with pytest.raises(TimeoutError), gate:
+            pytest.fail("expired")
+        assert report.requests == 1 and sem.acquire(False)
+    finally:
+        del observation.report

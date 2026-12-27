@@ -57,6 +57,7 @@ class Definition(BaseModel):
     base: str = Field(min_length=1,max_length=400)
     thinking: Literal["default", "off", "on"] | None = None
     thinking_api: Literal["auto", "openai", "qwen", "thinking"] | None = None
+    direct: bool = False
     remove: bool = False
 
 
@@ -104,7 +105,8 @@ def maintain(body: Definition, request: Request):
     writable(request)
     vault = _vault()
     value = dict(name=body.name.strip(), provider=body.provider.strip(), model=body.model.strip(),
-                 base=endpoint(body.base), version=uuid4().hex)
+                 base=mt.LOCAL_BASE if body.direct and body.base == mt.LOCAL_BASE else endpoint(body.base),
+                 version=uuid4().hex)
     if not all(value.values()):
         raise HTTPException(422, "请填写完整模型信息")
     with db.session(request.app.state.cfg.db) as conn:
@@ -119,6 +121,12 @@ def maintain(body: Definition, request: Request):
         if body.remove:
             items.pop(key,None)
         else:
+            if body.direct:
+                value["direct"] = True
+                if "cloud" in value["model"].lower():
+                    raise HTTPException(422,"请使用本机已安装的模型")
+                if not old:
+                    value["base"] = mt.LOCAL_BASE
             auto = mt.automatic(value["model"], value["base"])
             value["thinking"] = body.thinking or (old or {}).get("thinking") or ("off" if auto else "default")
             value["thinking_api"] = body.thinking_api or (old or {}).get("thinking_api") or "auto"
@@ -134,7 +142,10 @@ def maintain(body: Definition, request: Request):
             linked = old and fields.get(LINK) == key
             if linked and (body.remove or any(value[k] != old[k] for k in ("provider","model","base"))):
                 raise HTTPException(409,"模型已被引用，无法删除或替换。请新增模型后在「模型与远程维护」切换。")
-            changed = mt.resolve(fields, previous) != mt.resolve(fields, items)
+            changed = (mt.direct(fields, previous) != mt.direct(fields, items)
+                       or mt.resolve(fields, previous) != mt.resolve(fields, items))
+            if linked and old.get("direct") and not body.remove and not body.direct and not fields.get("API KEY"):
+                raise HTTPException(409, "关联地块无 API Key，请新增转发模型后切换")
             if (linked or changed) and allowed is not None and row["plot"] not in allowed:
                 raise HTTPException(409,"存在范围外关联地块")
             if changed:
@@ -155,6 +166,10 @@ def bind(fields, changes, items, previous):
         item = items.get(key)
         if not item or any(changes.get(k) != item[v] for k,v in zip(IDENTITY,("provider","model","base"))):
             raise HTTPException(409,"模型已变更，请刷新后重新选择")
+        if item.get("direct"):
+            if item["base"] != previous.rstrip("/"):
+                fields.pop("API KEY", None)
+            return
         if not text(fields.get("API KEY")):
             raise HTTPException(422,"请填写地块 API Key")
     elif LINK in changes or any(k in changes for k in IDENTITY):
@@ -178,6 +193,13 @@ class Probe(BaseModel):
 @router.post("/probe")
 def probe(body: Probe, request: Request):
     writable(request)
+    if body.model_id:
+        with db.session(request.app.state.cfg.db, autocommit=True) as conn:
+            item = catalog(conn).get(body.model_id)
+        if not item or (body.model, body.base) != (item["model"], item["base"]):
+            raise HTTPException(409,"模型已变更，请刷新")
+        if item.get("direct"):
+            return run_probe(body, request, None, item)
     address = endpoint(body.base)
     require_allowed(address)
     return run_probe(body, request, address)
@@ -190,11 +212,29 @@ def require_allowed(address):
 
 
 
-def run_probe(body, request, address):
-    secret = test_secret(body, request, address)
+def local_request(item, encoded, prompt, structured=True):
+    from ai_inspection_server.app import model_thinking
+    try:
+        from ai_inspection_server.ai_inspection.src.ollama_chat import analyze
+    except ModuleNotFoundError:
+        from ai_inspection.src.ollama_chat import analyze
+    start = time.monotonic()
+    try:
+        answer = analyze(item["model"], encoded, prompt, 45, model_thinking.options(item), structured=structured)
+    except (TimeoutError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from None
+    return answer, round((time.monotonic()-start)*1000)
+
+
+def run_probe(body, request, address, local=None):
     image = io.BytesIO()
     Image.new("RGB",(256,256),(0,0,255)).save(image,"PNG")
-    uri = "data:image/png;base64,"+base64.b64encode(image.getvalue()).decode("ascii")
+    encoded = base64.b64encode(image.getvalue()).decode("ascii")
+    if local:
+        answer, ms = local_request(local, encoded, "图中主要颜色是什么？仅回答中文颜色名称。", False)
+        return probe_result(answer, ms)
+    secret = test_secret(body, request, address)
+    uri = "data:image/png;base64,"+encoded
     from ai_inspection_server.app import model_thinking
     with db.session(request.app.state.cfg.db, autocommit=True) as conn:
         opts = model_thinking.resolve_item(dict(provider=body.provider, model=body.model, base=address),
@@ -203,6 +243,10 @@ def run_probe(body, request, address):
         {"type":"image_url","image_url":{"url":uri}},
         {"type":"text","text":"图中主要颜色是什么？仅回答中文颜色名称。"}]}],"max_tokens":256}
     answer, ms = vision_request(address, secret, payload)
+    return probe_result(answer, ms)
+
+
+def probe_result(answer, ms):
     return {"found":answer.strip().strip("。.!！").lower() in ("蓝","蓝色","blue","纯蓝色"),
             "ms":ms}
 

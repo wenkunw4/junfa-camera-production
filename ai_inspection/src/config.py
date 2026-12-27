@@ -167,7 +167,7 @@ class AIProviderConfig:
         "aip.baidubce.com",          # 文心
     )
 
-    def with_overrides(self, remote: dict[str, Any]) -> "AIProviderConfig":
+    def with_overrides(self, remote: dict[str, Any], *, local_ollama=False) -> "AIProviderConfig":
         """用远端（飞书多维表）配置生成**新实例**
 
         :param remote: 归一化后的远端配置，键为英文（由 feishu_business 产出）
@@ -194,7 +194,7 @@ class AIProviderConfig:
             raise ConfigError(f"远端大模型配置身份字段缺失 {missing}（全有或全无）")
 
         base_url = str(remote["base_url"]).strip()
-        if not base_url.startswith("https://"):
+        if not base_url.startswith("https://") and not (local_ollama and base_url == "http://127.0.0.1:11434"):
             raise ConfigError(f"远端 base_url 必须是 https：{base_url!r}")
 
         merged = replace(

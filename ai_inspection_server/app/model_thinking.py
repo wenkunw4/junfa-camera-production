@@ -5,6 +5,18 @@ KEY = "vision-model-library-v1"
 LINK = "巡检模型ID"
 
 
+LOCAL_BASE = "http://127.0.0.1:11434"
+
+
+def direct(fields, items):
+    item = items.get(fields.get(LINK))
+    if not item or not item.get("direct"):
+        return False
+    current = dict(provider=field(fields, "厂商"), model=field(fields, "模型版本"),
+                   base=field(fields, "接口地址"))
+    return identity(current) == identity(item)
+
+
 def identity(item):
     return (item["provider"].strip().lower(), item["model"].strip(), item["base"].strip().rstrip("/"))
 
@@ -19,6 +31,9 @@ def automatic(model, base):
 
 def options(item):
     _, model, base = identity(item)
+    if item.get("direct"):
+        mode = item.get("thinking")
+        return {"think": mode == "on"} if mode in ("on", "off") else {}
     if model.lower() == "glm-4.1v-thinking-flash":
         return {}
     auto = automatic(model, base)
@@ -52,5 +67,5 @@ def resolve_item(current, items, key=None):
     # Standalone legacy configurations can share settings only on an unambiguous match.
     if key in items and identity(items[key]) == identity(current):
         return options(items[key])
-    matches = [v for v in items.values() if identity(v) == identity(current)]
+    matches = [v for v in items.values() if not v.get("direct") and identity(v) == identity(current)]
     return options(matches[0] if len(matches) == 1 else current)

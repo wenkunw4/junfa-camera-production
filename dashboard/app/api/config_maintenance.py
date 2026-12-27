@@ -102,6 +102,8 @@ def records(kind: str, request: Request):
     cols = {"sites":"plot,sub_plot","rules":"scene,rule_code,tag,fs_status","templates":"path_prefix,stream_suffix"}.get(kind,"plot,sub_plot")
     with db.session(request.app.state.cfg.db,autocommit=True) as conn:
         if kind == "models":
+            from ai_inspection_server.app import model_thinking
+            model_items = library.catalog(conn)
             rows = db.query(conn, "SELECT m.record_id AS item_key,m.plot,m.sub_plot,m.fields_enc,s.id AS site_id,s.push_group_json "
                                   "FROM ai_inspection_config_row m LEFT JOIN ai_inspection_site s "
                                   "ON s.plot=m.plot AND s.sub_plot=m.sub_plot "
@@ -117,6 +119,7 @@ def records(kind: str, request: Request):
                 row["model_id"] = fields.get(library.LINK,"")
                 address = field(fields,"接口地址")
                 row["model_status"] = ("已停用" if status and status != "有效" else
+                                       "本机直连" if model_thinking.direct(fields, model_items) else
                                        "已配置" if provider and model and key and address.startswith("https://") else
                                        "配置不完整" if provider or model or key else "未配置")
                 count = len(push_group_ids(row.pop("push_group_json")))
