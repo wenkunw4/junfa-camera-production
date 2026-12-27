@@ -28,10 +28,12 @@
   const prompt=$("prompt_template");
   function describe(){
     const ref=$("model-ref").value, m=models[ref];
-    $("auth-field").hidden=$("probe-box").hidden=!m;
-    $("endpoint").textContent=m?m.provider+" · "+m.base:"沿用服务启动配置，支持原有 Ollama 服务";
+    $("probe-box").hidden=!m;
+    $("auth-field").hidden=!m || !!m.direct;
+    $("auth-field").style.display=$("auth-field").hidden?"none":"";
+    $("endpoint").textContent=m?.direct?"本机 Ollama 直连 · 无需密钥 · 审核关闭思考":m?m.provider+" · "+m.base:"沿用服务启动配置，支持原有 Ollama 服务";
     $("secret").value="";
-    $("secret").required=!!m && ref!==selected;
+    $("secret").required=!!m && !m.direct && ref!==selected;
     $("secret").placeholder=selected===ref?"留空保留已保存的审核密钥":"请输入审核密钥";
     $("probe-result").textContent="仅发送一张蓝色测试图，可能计费。不会保存配置或派单。";
   }
@@ -90,7 +92,7 @@
     const data = await api("/api/manage/hub/audit/settings");
     models=data.models||{};
     selected=data.selected||"";
-    $("model-ref").replaceChildren(new Option("服务默认模型",""),...Object.entries(models).map(([key,m])=>new Option(m.name+" · "+m.model,key)));
+    $("model-ref").replaceChildren(new Option("服务默认模型",""),...Object.entries(models).map(([key,m])=>new Option(m.name+" · "+m.model+(m.direct?" · 本机直连":""),key)));
     $("model-ref").value=selected;
     describe();
     for(const [key,b] of Object.entries(data.bounds)){

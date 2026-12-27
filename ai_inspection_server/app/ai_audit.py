@@ -260,7 +260,13 @@ def effective_config(conn, base: AuditConfig, *, use_cache: bool = False) -> Aud
         target = ov["_target"]
         eff.provider, eff.model, eff.base_url = "openai", target["model"], target["base"]
         eff.api_key = ""
-        eff.audit_token = target["token"]
+        if target.get("direct") is True:
+            from .model_thinking import LOCAL_BASE
+            eff.provider, eff.base_url = "ollama", LOCAL_BASE
+            eff.audit_token, eff.think = "", False
+            eff.direct_ollama = True
+        else:
+            eff.audit_token = target["token"]
     if "recovery_template" in ov:
         eff.recovery_template = ov["recovery_template"]
     if "prompt_template" in ov:
@@ -322,6 +328,10 @@ def _current_client(ctx, cfg):
         if (auth["base"], auth["model"]) != (cfg.base_url, cfg.model):
             raise ValueError("审核模型凭据与接口不匹配")
         cfg.api_key = auth["secret"]
+    if getattr(cfg, "direct_ollama", False):
+        local = requests.Session()
+        local.trust_env = False
+        return AuditClient(cfg, on_call=ctx.log_call, session=local)
     return AuditClient(cfg, on_call=ctx.log_call, session=client._sess if client else None)
 
 

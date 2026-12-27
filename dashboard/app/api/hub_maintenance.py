@@ -355,8 +355,14 @@ def _audit_models(conn):
         if not row["base"]:
             continue
         identity = [row[k] for k in ("provider", "model", "base")]
+        direct = row.get("direct") is True
+        if direct:
+            identity.append("ollama-local")
         ref = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         options[ref] = {k: row[k] for k in ("name", "provider", "model", "base")}
+        if direct:
+            from ai_inspection_server.app.model_thinking import LOCAL_BASE
+            options[ref].update(direct=True, base=LOCAL_BASE)
     return options
 
 
@@ -377,10 +383,14 @@ def _audit_target(conn, choice, old):
     item = _audit_models(conn).get(choice.ref)
     if not item:
         raise HTTPException(409, "模型已变更，请刷新并重新选择")
-    address = lib.endpoint(item["base"])
-    lib.require_allowed(address)
     if len(item["model"]) > 64:
         raise HTTPException(422, "审核记录支持的模型 ID 最长为 64 字符")
+    if item.get("direct"):
+        if choice.secret:
+            raise HTTPException(422, "本机直连无需审核密钥")
+        return dict(**item, ref=choice.ref, revision=uuid4().hex)
+    address = lib.endpoint(item["base"])
+    lib.require_allowed(address)
     secret = choice.secret.strip()
     if not secret and old and old["ref"] == choice.ref:
         return old
@@ -402,6 +412,9 @@ def probe_audit_model(body: AuditModelChoice, request: Request,
         target = _audit_target(conn, body, old)
     if not target:
         raise HTTPException(422, "请选择模型库中的视觉模型")
+    if target.get("direct"):
+        return lib.run_probe(lib.Probe(model=target["model"], base=target["base"]), request,
+                             target["base"], local=dict(target, thinking="off"))
     auth = _vault().open(target["token"])
     if auth["base"] != target["base"] or auth["model"] != target["model"]:
         raise HTTPException(409, "凭据与模型不匹配，请重新配置")
@@ -430,7 +443,7 @@ def get_audit_settings(request: Request):
         target = raw_values.get("_target")
         if target and target["ref"] not in options:
             options[target["ref"]] = dict(name="已保存快照（模型库已变更）", model=target["model"],
-                                          provider=target["provider"], base=target["base"])
+                                          provider=target["provider"], base=target["base"], direct=bool(target.get("direct")))
     return {
         "values": _visible_settings(raw_values),
         "models": options, "selected": target["ref"] if target else "",

@@ -440,6 +440,21 @@ def test_dashboard_audit_settings_records_rescue_and_rule_editor(conn, ctx, stor
                     values=settings["values"], choice=dict(ref=""))).status_code == 200
     assert ai_audit.effective_config(conn, ctx.cfg.audit).model == ctx.cfg.audit.model
 
+    monkeypatch.setattr(model_library, "catalog", lambda c: {"local": dict(
+        name="本机", provider="custom", model="qwen3.5:9b", direct=True, base="http://127.0.0.1:11434")})
+    current = dash.get(url).json()
+    local_ref = next(iter(current["models"]))
+    assert current["models"][local_ref]["direct"]
+    monkeypatch.setattr(model_library, "local_request", lambda *args: ("蓝色", 10))
+    assert dash.post(url.replace("settings", "probe"), headers=headers, json=dict(ref=local_ref)).status_code == 200
+    assert dash.put(url, headers=headers, json=dict(previous=current["values"], values=settings["values"],
+                    choice=dict(ref=local_ref))).status_code == 200
+    local = ai_audit._current_client(ctx, ai_audit.effective_config(conn, ctx.cfg.audit))
+    assert local.cfg.provider == "ollama" and local.cfg.base_url == "http://127.0.0.1:11434"
+    assert not local.cfg.api_key and not local.cfg.think and not local._sess.trust_env
+    assert dash.put(url, headers=headers, json=dict(previous=dash.get(url).json()["values"],
+                    values=settings["values"], choice=dict(ref=""))).status_code == 200
+
     # 3. 拦截一条事件 + 验证列表与人工捞回
     ctx.auditor = FakeAuditClient([
         ai_audit.AuditResponse('{"verdict":"误判","what_seen":"反光","reason":"地面反光"}', 1300, 40, 4100),
