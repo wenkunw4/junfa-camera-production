@@ -116,74 +116,93 @@ def test_stages_release_upstream_threads():
         first.result(2)
 
 
-def test_shared_local_timeout_drains_and_probes_one_camera():
-    from types import SimpleNamespace
-    from app.fleet_control import LocalRecovery
-    group = LocalRecovery()
-    first, second = SimpleNamespace(requests=1, model_timeout=True), SimpleNamespace(requests=1)
-    group.start(first)
-    group.start(second)
-    group.finish(first, 10)
-    assert not group.available(21)  # still draining
-    group.finish(second, 22)
-    assert group.available(22)
-    failed_capture = SimpleNamespace(requests=0)
-    group.start(failed_capture)
-    assert not group.available(23)
-    group.finish(failed_capture, 24)
-    assert group.available(24)
-    group.start(first)
-    group.finish(first, 25)
-    assert not group.available(44)
-    assert group.available(45)
-    second.model_replied = True
-    group.start(second)
-    group.finish(second, 48)
-    group.start(second)
-    assert group.available(49)
-    other = SimpleNamespace(requests=1, model_replied=True)
-    group.start(other)
-    assert not group.available(49)
-    group.finish(second, 50)
-    group.start(second)
-    group.finish(other, 51)
-    group.start(other)
-    assert group.available(52)
+def test_rate_limit_isolation_and_reopening():
+    from app.fleet_control import ModelPipeline
+    now = [0]
+    group = ModelPipeline(8, 4, clock=lambda: now[0])
+    other = ModelPipeline(8, 4)
+    old = group.acquire(lambda: 1)
+    for _ in range(3):
+        group.release(group.acquire(lambda: 1), limited=True)
+    assert not group.available(0) and other.available(0)
+    assert group.capacity == 4 and other.capacity == 8
+    group.release(old, timeout=True)
+    assert not group.samples
+    now[0] += 10
+    assert group.available(10)
 
 
-def test_local_deadline_rechecked_after_slot_and_timeout_reported():
+def test_request_and_review_get_fresh_budgets_bounded_by_deadline():
     from types import SimpleNamespace
-    from app.fleet_control import LocalRecovery, observation
+    from app.fleet_control import ModelPipeline, observation
+    import time
     now = [10]
     sem = BoundedSemaphore(1)
     gate = SiteLimit(sem, 1, RateError, lambda: now[0])
-    gate.recovery = LocalRecovery()
-    report = observation.report = SimpleNamespace(deadline=12, wait_ms=0, requests=0,
-                                                  model_ready=0, response_ms=0)
+    gate.pipeline = ModelPipeline(2, 1)
+    report = observation.report = SimpleNamespace(deadline=50, wait_ms=0, requests=0,
+                                                  model_ready=time.monotonic()-25, response_ms=0)
     try:
         gate.budget(30)
-        assert gate.remaining(30) == 2
+        assert 0 < gate.remaining(30) <= 5
+        with gate:
+            assert gate.remaining(30) > 29
+        now[0] = 48
+        report.model_until = 0
+        gate.budget(30, review=True)
         with pytest.raises(TimeoutError), gate:
+            assert gate.remaining(30) == 2
             raise TimeoutError()
-        assert report.model_timeout
-        now[0] = 13
-        with pytest.raises(TimeoutError), gate:
+        assert gate.pipeline.review_timeouts == 1
+        now[0] = 51
+        with pytest.raises(TimeoutError) as err, gate:
             pytest.fail("expired")
-        assert report.requests == 1 and sem.acquire(False)
+        assert err.value.queue_expired and gate.pipeline.review_expired == 1
+        assert report.requests == 2 and sem.acquire(False)
     finally:
         del observation.report
 
 
-def test_shared_vllm_ceiling():
-    from app.fleet_control import LocalRecovery
+def test_global_slot_expiry_releases_pipeline():
+    import time
     from types import SimpleNamespace
-    group = LocalRecovery(4)
-    for i in range(20):
-        batch = [SimpleNamespace(model_replied=True) for _ in range(4)]
-        for r in batch:
-            assert group.available(i)
-            group.start(r)
-        assert not group.available(i)
-        for r in batch:
-            group.finish(r, i)
-    assert group.capacity == 4
+    from app.fleet_control import ModelPipeline, observation
+    sem = BoundedSemaphore(1)
+    sem.acquire()
+    gate = SiteLimit(sem, 1, RateError)
+    gate.pipeline = ModelPipeline(2, 1)
+    observation.report = SimpleNamespace(deadline=time.time()+10)
+    try:
+        gate.budget(.02)
+        with pytest.raises(TimeoutError), gate:
+            pytest.fail()
+        assert gate.pipeline.running == gate.pipeline.sent == gate.pipeline.timeouts == 0
+        assert gate.pipeline.queue_expired == 1
+    finally:
+        del observation.report
+
+
+def test_report_separates_routes_and_excludes_moved_sites(monkeypatch, capsys):
+    from pathlib import Path
+    import sys
+    import subprocess
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "deploy"))
+    import vllm_report as report
+    from app.fleet_control import VllmPipeline
+    stats = VllmPipeline(12, 12).snapshot()
+    before = {i: dict(route=r, points=[], model_stats=stats)
+              for i, r in enumerate(("vllm", "vllm", "cloud", "ollama", "cloud"))}
+    after = dict(before)
+    after[4] = dict(before[4], route="vllm")
+    snapshots = iter([(1, before), (1, after)])
+    groups = []
+    monkeypatch.setattr(sys, "argv", ["report", "--all"])
+    monkeypatch.setattr(report, "snapshot", lambda all_routes: next(snapshots) if all_routes else None)
+    monkeypatch.setattr(report, "business", lambda a, b, *_: groups.append((set(a), set(b))))
+    monkeypatch.setattr(report.time, "sleep", lambda _: None)
+    monkeypatch.setattr(report, "gpu", lambda: (99, 1000, 10, 30))
+    monkeypatch.setattr(report.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess([], 0, ""))
+    monkeypatch.setattr(report.subprocess, "check_output", lambda *a, **k: "")
+    report.main()
+    assert groups == [({0, 1}, {0, 1}), ({3}, {3}), ({2}, {2})]
+    assert capsys.readouterr().out.count("vLLM 快照间增量") == 1

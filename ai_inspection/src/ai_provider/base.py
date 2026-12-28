@@ -295,18 +295,25 @@ class BaseAIProvider(AIProvider):
         key = self._current_key()
         bucket = self._rate_limiters[key]
         semaphore = self._concurrency_semaphores[key]
-        gate = getattr(self, "fleet_limit", None) if single_attempt else None
-        if gate and gate.recovery:
-            gate.budget(timeout)
+        gate = getattr(self, "fleet_limit", None)
+        managed = callable(getattr(gate, "budget", None))
+        if managed:
+            gate.budget(timeout, review=not single_attempt)
             timeout = gate.remaining(timeout)
+            if timeout <= 0:
+                gate.expire()
         if not bucket.acquire(blocking=True, timeout=timeout):
             raise LocalModelLimitError("ai_local_qpm", "客户端每分钟请求配额等待超时")
-        if gate and gate.recovery:
+        if managed:
             timeout = gate.remaining(timeout)
+            if timeout <= 0:
+                gate.expire()
         if not semaphore.acquire(blocking=True, timeout=timeout):
             raise LocalModelLimitError("ai_local_concurrency", "客户端并发槽位等待超时")
         try:
-            if single_attempt:
+            if single_attempt or managed:
+                if managed:
+                    timeout = self._cfg.request_timeout_sec
                 started = time.monotonic()
                 try:
                     content = self._openai_compatible_analyze(base64.b64encode(image_bytes).decode("ascii"), prompt, timeout)
@@ -504,7 +511,7 @@ class BaseAIProvider(AIProvider):
         """
         from contextlib import nullcontext
         with getattr(self, "fleet_limit", nullcontext()) as gate:
-            if gate and gate.recovery:
+            if callable(getattr(gate, "remaining", None)):
                 timeout = gate.remaining(timeout)
                 if timeout <= 0:
                     raise ZhipuTimeoutError("本轮请求已过期")

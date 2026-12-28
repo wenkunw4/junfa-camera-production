@@ -16,8 +16,8 @@ def test_twelve_actual_requests_shared_across_sites():
     sem = BoundedSemaphore(48)
     gates = [SiteLimit(sem, 6, ValueError) for _ in range(4)]
     for gate in gates:
-        gate.pipeline = gate.recovery = group
-    group.pending = 23
+        gate.pipeline = group
+    group.pending = 17
     assert group.available(time.time())
     group.pending += 1
     assert not group.available(time.time()) and group.running == 0
@@ -55,19 +55,41 @@ def test_twelve_actual_requests_shared_across_sites():
 
 
 def test_adaptive_batch_and_recovery():
-    group = VllmPipeline(12, 12)
-    tickets = [group.acquire(lambda: 1) for _ in range(12)]
-    group.release(tickets.pop(), timeout=True)
-    assert group.capacity == 12 and group.available(time.time())
-    for ticket in tickets:
-        group.release(ticket, timeout=True)
-    assert group.capacity == 6 and group.running == 0
-    for _ in range(12):
-        group.release(group.acquire(lambda: 1), success=True)
-    assert group.capacity == 7
-    for _ in range(500):
-        group.release(group.acquire(lambda: 1), success=True)
-    assert group.capacity == 12
+    from app.fleet_control import ModelPipeline
+    now = [0]
+    group = ModelPipeline(12, 12, clock=lambda: now[0])
+    for i in range(12):
+        assert group.capacity == 12
+        group.release(group.acquire(lambda: 1), timeout=i < 3, success=i >= 3)
+    assert group.capacity == 9 and group.extra == 5
+    for target in (10, 11, 12, 12):
+        now[0] += 30
+        for _ in range(12):
+            group.release(group.acquire(lambda: 1), success=True)
+        assert group.capacity == target
+
+
+def test_review_priority_without_starvation():
+    group = VllmPipeline(1, 1)
+    holder = group.acquire(lambda: 5)
+    order = []
+
+    def worker(i):
+        token = group.acquire(lambda: 5, review=i > 0)
+        order.append(i)
+        group.release(token)
+
+    with ThreadPoolExecutor(4) as pool:
+        try:
+            for i in range(4):
+                pool.submit(worker, i)
+                end = time.monotonic()+2
+                while group.waiting < i+1 and time.monotonic() < end:
+                    time.sleep(.005)
+                assert group.waiting == i+1
+        finally:
+            group.release(holder)
+    assert order == [1, 2, 0, 3]
 
 
 def image(change=False):

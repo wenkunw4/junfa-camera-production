@@ -177,3 +177,40 @@ def test_vllm_static_and_high_risk(tmp_path, monkeypatch):
     monkeypatch.setenv("JUNFA_SPILL_BASE", "http://example.org")
     with pytest.raises(ValueError):
         fleet.make_spillover()
+
+
+def test_cloud_review_deadline_and_route_isolation(monkeypatch):
+    import pytest
+    root = Path(__file__).resolve().parents[2] / "ai_inspection_server"
+    monkeypatch.syspath_prepend(str(root))
+    monkeypatch.syspath_prepend(str(root / "deploy"))
+    import fleet
+    cfg = fleet.AIProviderConfig(type="openai", api_key="dummy", base_url="https://example.org/v1",
+                                 model="test", request_timeout_sec=30, max_concurrency=4)
+    provider = fleet.get_ai_provider(cfg)
+    gate = provider.fleet_limit = fleet.SiteLimit(fleet.MODEL, 4, fleet.ZhipuRateLimitError,
+                                                  expired_error=fleet.ZhipuTimeoutError)
+    group = gate.pipeline = fleet.pipeline_for(cfg)
+    assert group is fleet.pipeline_for(cfg) and group is not fleet.VLLM
+    cfg.api_key = "other"
+    other = fleet.pipeline_for(cfg)
+    assert other is not group
+    calls = []
+
+    def send(image, prompt, timeout):
+        calls.append(timeout)
+        raise fleet.ZhipuRateLimitError("429")
+
+    monkeypatch.setattr(provider, "_send_vision", send)
+    report = SimpleNamespace(deadline=time.time()+60, model_ready=time.monotonic()-40,
+                             requests=0, wait_ms=0, response_ms=0)
+    monkeypatch.setattr(fleet.observation, "report", report, raising=False)
+    with pytest.raises(fleet.ZhipuTimeoutError) as exc:
+        provider.analyze(b"test", "first")
+    assert exc.value.queue_expired and not calls
+    for _ in range(3):
+        with pytest.raises(fleet.ZhipuRateLimitError):
+            provider.ask(b"test", "review")
+    assert group.reviews == len(calls) == 3 and min(calls) > 29
+    assert not group.available(0) and other.available(0)
+    assert "dummy" not in str(gate.snapshot(time.time()))

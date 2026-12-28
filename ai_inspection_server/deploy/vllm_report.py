@@ -2,6 +2,7 @@
 from collections import Counter
 from contextlib import closing
 from datetime import datetime
+import argparse
 import gzip
 import json
 from pathlib import Path
@@ -14,12 +15,12 @@ import time
 ROOT = Path("/var/lib/junfa-a15")
 
 
-def snapshot():
+def snapshot(all_routes=False):
     with gzip.open(ROOT / "fleet/execution.jsonl.gz") as fh:
         started, stamp, _ = json.loads(next(fh))
-        sites = {a["owner"]: a for a in map(json.loads, fh) if a.get("local_vllm") and a["valid"]}
+        sites = {a["owner"]: a for a in map(json.loads, fh) if a["valid"] and (all_routes or a.get("local_vllm"))}
     if time.time() - stamp > 125 or not sites:
-        raise SystemExit("未发现新鲜的 vLLM 调度快照，请检查版本和服务，等刷新后重试")
+        raise SystemExit("未发现新鲜的巡检 调度快照，请检查版本和服务，等刷新后重试")
     points = {p["id"]: p for a in sites.values() for p in a["points"]}
     print("快照", datetime.fromtimestamp(stamp), "有效地块", len(sites), "调度点位", len(points),
           "延迟>30/600/1200秒", [sum(p["delay"] > n for p in points.values()) for n in (30, 600, 1200)],
@@ -80,7 +81,10 @@ def engine(logs, seconds):
 
 
 def main():
-    proc, before = snapshot()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--all", action="store_true", help="按推理服务分别统计全部巡检")
+    args = parser.parse_args()
+    proc, before = snapshot(args.all)
     start = int(time.time())
     t = time.monotonic()
     samples = []
@@ -103,10 +107,30 @@ def main():
         util, mem, power, temp = zip(*samples)
         print("GPU 样本 %d 平均 %.2f%% 峰值 %.0f%% 显存峰值 %.0f MiB 平均功耗 %.1f W 最高 %.0f℃" %
               (len(samples), statistics.mean(util), max(util), max(mem), statistics.mean(power), max(temp)))
-    proc2, after = snapshot()
+    proc2, after = snapshot(args.all)
     if proc != proc2 or before.keys() != after.keys():
         print("注意：期间进程或地块集合变化，结果仅供参考")
-    business(before, after, start, end)
+    stable = {k for k in before.keys() & after.keys()
+              if before[k].get("route") == after[k].get("route")}
+    if len(stable) != len(before.keys() | after.keys()):
+        print("排除新增、移除或切换推理服务的地块", len(before.keys() | after.keys())-len(stable))
+    for route in ("vllm", "ollama", "cloud"):
+        ids = sorted(k for k in stable if after[k].get("route") == route)
+        if not ids:
+            continue
+        print("==========", route, "地块数", len(ids), "==========")
+        for label, items in (("起始", before), ("结束", after)):
+            points = {p["id"]: p for k in ids for p in items[k]["points"]}
+            print(label, "调度点位", len(points), "延迟>30/600/1200秒",
+                  [sum(p["delay"] > n for p in points.values()) for n in (30, 600, 1200)])
+        if route == "vllm" and proc == proc2:
+            # The shared pipeline appears on every local site. Read it only once.
+            a, b = (items[ids[0]]["model_stats"] for items in (before, after))
+            print("vLLM 快照间增量", {key: b[key]-a[key] for key in (
+                "sent", "reviews", "timeouts", "review_timeouts", "queue_expired",
+                "review_expired", "rate_limits")})
+            print("vLLM 结束快照", b)
+        business({k: before[k] for k in ids}, {k: after[k] for k in ids}, start, end)
     result = subprocess.run(["docker", "logs", "--since", str(start), "--until", str(end), "patrol9b-prod"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     result.check_returncode()

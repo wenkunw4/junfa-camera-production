@@ -493,6 +493,7 @@ class Inspector:
                     self._ai_fail_streak += 1
                     code = (e.code if isinstance(e, LocalModelLimitError) else
                             'ai_provider_rate_limit' if isinstance(e, ZhipuRateLimitError) else
+                            'ai_queue_expired' if getattr(e, 'queue_expired', False) else
                             'ai_timeout' if isinstance(e, ZhipuTimeoutError) else 'ai_error')
                     _report_runtime(point_id, 'online', code)
                     record_round(point_id, "分析失败", code, cap.duration_ms, int((time.monotonic()-t_ai)*1000),

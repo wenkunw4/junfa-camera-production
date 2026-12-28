@@ -1,6 +1,8 @@
 """One bounded scheduler per hub. All sites share the same scheduling policy."""
 import concurrent.futures as futures
 import hashlib
+import json
+import weakref
 import logging
 import os
 import signal
@@ -24,7 +26,7 @@ from src.inspector import Inspector, InspectionReport, UnchangedFrame, AI_NORMAL
 from app.vision_policy import FramePolicy, Spillover, routine
 from src.feishu_constants import FIELDS
 from app.execution import Window, publish
-from app.fleet_control import DueQueue, VllmPipeline, LocalRecovery, SiteLimit, site_capacity, Stages, observation
+from app.fleet_control import DueQueue, VllmPipeline, ModelPipeline, SiteLimit, site_capacity, Stages, observation
 from src.utils import ZhipuRateLimitError, parse_work_start, parse_work_duration_hours, is_in_work_hours
 from src.utils import ConfigError, ZhipuTimeoutError
 from functools import partial, lru_cache
@@ -44,7 +46,7 @@ SITE_CAP = limit("SITE_INFLIGHT", 6, 16)
 DECODERS = threading.BoundedSemaphore(limit("DECODERS", 4, 32))
 MODEL_SLOTS = limit("MODEL_INFLIGHT", 48, 256)
 MODEL = threading.BoundedSemaphore(MODEL_SLOTS)
-LOCAL_MODELS = {}
+MODEL_GROUPS = weakref.WeakValueDictionary()
 VLLM_SLOTS = min(MODEL_SLOTS, limit("VLLM_INFLIGHT", 12, 12))
 VLLM = VllmPipeline(VLLM_SLOTS, limit("VLLM_PREFETCH", 12, 32))
 
@@ -80,6 +82,18 @@ class FleetCapture(CentralCapture):
         return result
 
 
+def pipeline_for(model):
+    # Dispatcher-owned registry. No plaintext credentials in group keys or metrics.
+    keys = sorted(model.get_all_keys())
+    digest = hashlib.sha256(json.dumps(keys).encode()).digest()
+    ceiling = min(MODEL_SLOTS, max(1, model.max_concurrency * len(set(keys))))
+    key = (model.base_url.rstrip("/"), model.model, digest, ceiling)
+    group = MODEL_GROUPS.get(key)
+    if group is None:
+        group = MODEL_GROUPS[key] = ModelPipeline(ceiling, 8)
+    return group
+
+
 def make_spillover():
     owners = os.getenv("JUNFA_SPILL_OWNERS", "").strip()
     if not owners:
@@ -97,6 +111,7 @@ def make_spillover():
                            qpm_limit=qpm, max_retries=0, request_timeout_sec=20)
     provider = get_ai_provider(cfg)
     provider.fleet_limit = SiteLimit(MODEL, 2, ZhipuRateLimitError, expired_error=ZhipuTimeoutError)
+    provider.fleet_limit.pipeline = ModelPipeline(2, 1)
     return Spillover(provider, {int(i) for i in owners.split(",")}, qpm)
 
 
@@ -108,29 +123,30 @@ class FleetInspector(Inspector):
     def _analyze_scenes(self, point_id, image_path, codes, rules, tagged):
         provider = self._ai
         policy = self.frame_policy
-        if not getattr(provider.fleet_limit, "pipeline", None):
+        pipeline = getattr(provider.fleet_limit, "pipeline", None)
+        if not pipeline:
             return super()._analyze_scenes(point_id, image_path, codes, rules, tagged, provider=provider)
         data, sample, match = policy.prepare(point_id, self._read_image_bytes(image_path), codes)
         if match:
-            with VLLM.condition:
-                VLLM.would_skip += 1
+            with pipeline.condition:
+                pipeline.would_skip += 1
                 if policy.mode == "skip":
-                    VLLM.unchanged += 1
+                    pipeline.unchanged += 1
                     raise UnchangedFrame()
-        if SPILL and routine(codes) and observation.report.deadline > time.time() + 20:
+        if pipeline.vllm and SPILL and routine(codes) and observation.report.deadline > time.time() + 20:
             remote = SPILL.select(self.owner, VLLM)
             if remote:
                 provider = remote
-                with VLLM.condition:
-                    VLLM.cloud += 1
+                with pipeline.condition:
+                    pipeline.cloud += 1
                 log.info("巡检云端分流 owner=%s point=%s", self.owner, point_id)
         result = super()._analyze_scenes(point_id, image_path, codes, rules, tagged,
                                          provider=provider, image=data, compact=COMPACT)
         if result.status == AI_NORMAL:
             policy.normal(point_id, sample)
         elif match:
-            with VLLM.condition:
-                VLLM.shadow_hits += 1
+            with pipeline.condition:
+                pipeline.shadow_hits += 1
         return result
 
     def inspect(self, point, rules, report):
@@ -206,10 +222,11 @@ class Site:
                 self.inspector.owner = self.owner
             # Never compare across a configuration change.
             try:
-                edge = int(os.getenv("JUNFA_VLLM_EDGE", "0"))
+                edge = int(os.getenv("JUNFA_FLEET_EDGE", os.getenv("JUNFA_VLLM_EDGE", "1280")))
             except ValueError:
                 edge = 0
-            self.inspector.frame_policy = FramePolicy(os.getenv("JUNFA_VLLM_CHANGE", "off"),
+            change = os.getenv("JUNFA_VLLM_CHANGE", "off") if options.get("vllm") else "off"
+            self.inspector.frame_policy = FramePolicy(change,
                                                       edge if 960 <= edge <= 4096 else 0)
             if provider:
                 self.limit = SiteLimit(MODEL, SITE_CAP, ZhipuRateLimitError, expired_error=ZhipuTimeoutError)
@@ -217,12 +234,8 @@ class Site:
                 provider.direct_ollama = vllm or model.base_url == "http://127.0.0.1:11434"
                 if provider.direct_ollama:
                     log.info("地块 %s 巡检本机直连 %s %s", self.name, "vLLM" if vllm else "Ollama", model.model)
-                if provider.direct_ollama or (model.model.lower() == "qwen3.5:4b" and
-                        model.base_url.rstrip("/") == "https://chat.wy-jf.com:3000/v1"):
-                    if vllm:
-                        self.limit.pipeline = self.limit.recovery = VLLM
-                    else:
-                        self.limit.recovery = LOCAL_MODELS.setdefault(model.model.lower(), LocalRecovery())
+                self.limit.route = "vllm" if vllm else "ollama" if provider.direct_ollama else "cloud"
+                self.limit.pipeline = VLLM if vllm else pipeline_for(model)
                 provider.fleet_limit = self.limit
                 self.inspector._ai = provider
                 self.cfg.ai_provider = self.model = model
@@ -335,8 +348,6 @@ def main():
                         site,key,window,stats=running.pop(task)
                         if hasattr(stats, "pipeline"):
                             stats.pipeline.pending -= 1
-                        elif hasattr(stats, "local_probe"):
-                            stats.local_group.finish(stats, now)
                         window.finish(now, stats, task.exception() is not None)
                         site.limit.record(stats)
                         site.busy.discard(key)
@@ -368,7 +379,7 @@ def main():
                     for site in active:
                         if len(running)>=CAPACITY:
                             break
-                        if site.limit and site.limit.recovery and not site.limit.recovery.available(now):
+                        if site.limit and site.limit.pipeline and not site.limit.pipeline.available(now):
                             continue
                         point=site.take(now)
                         if point:
@@ -376,9 +387,6 @@ def main():
                             if site.limit.pipeline:
                                 stats.pipeline = site.limit.pipeline
                                 stats.pipeline.pending += 1
-                            elif site.limit.recovery:
-                                stats.local_group = site.limit.recovery
-                                stats.local_group.start(stats)
                             stats.deadline = site.schedule[point["record_id"]][0]
                             stats.planned = stats.deadline - site.schedule[point["record_id"]][1]
                             stats.dispatch_ms = max(0, round((time.time()-stats.planned)*1000))
