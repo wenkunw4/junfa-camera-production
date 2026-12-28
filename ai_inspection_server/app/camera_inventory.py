@@ -127,14 +127,15 @@ def runtime_labels(state, sample, hosts):
             return state, label, "待上报", code
         return state, "", label, code
     if phase == "online" or code.startswith("ai_"):
-        analysis = ("等待分析结果" if code == "ai_pending" else
+        analysis = ("画面未变" if code == "ai_unchanged" else
+                    "等待分析结果" if code == "ai_pending" else
                     "分析失败" if code else "分析成功" if sample["last_ai_at"] else "等待分析结果")
         return "healthy", "", analysis, code
     return "unknown", "", "等待截图结果" if phase == "checking" else "待上报", code
 
 
 RUNTIME_DETAILS = {
-    "healthy": ("分析成功", "分析失败", "等待分析结果", CAPTURE, "取流路径不存在"),
+    "healthy": ("分析成功", "分析失败", "画面未变", "等待分析结果", CAPTURE, "取流路径不存在"),
     "offline": (NETWORK, AUTH, "资料不全", "客户端离线", "客户端未上线"),
     "unknown": ("取帧失败，连接待确认", "中台未收到视频帧", "取流超时，连接待确认", "等待截图结果", "待上报"),
 }

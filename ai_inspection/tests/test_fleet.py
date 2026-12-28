@@ -74,6 +74,20 @@ def test_fleet_pipeline(tmp_path,monkeypatch):
             assert site.limit.available(time.time(),1)
     assert attempts == ["limited","next"]
     assert site.limit.snapshot(time.time())["limits"] == 1
+    # Skip is a distinct history entry, never a synthetic success or a write stage.
+    def unchanged(*args, **kwargs):
+        raise fleet.UnchangedFrame()
+    monkeypatch.setattr(site.inspector, "_analyze_scenes", unchanged)
+    path.write_bytes(b"frame")
+    stats = fleet.InspectionReport()
+    stats.deadline = now + 600
+    with fleet.Stages(4, 2) as stages:
+        stages.submit(site.inspector, point, site.rules, stats).result(5)
+    assert stats.normal_skipped == 1 and not stats.ai_success and not stats.ai_total
+    assert not path.exists()
+    with sqlite3.connect("rounds.db") as conn:
+        assert conn.execute("select outcome from rounds order by rowid desc limit 1").fetchone() == ("画面未变",)
+    conn.close()
     site.close()
     bins=[0]*300
     for i in range(10000):
@@ -111,3 +125,55 @@ def test_fleet_off_hours_and_reopening(monkeypatch):
     assert site.take(at(9,7)) == {"record_id":"a"}
     assert site.take(at(9,7)) is None and site.busy == {"a"}
     assert site.schedule["b"][0] == at(9,17)
+
+def test_vllm_static_and_high_risk(tmp_path, monkeypatch):
+    import sys
+    from PIL import Image, ImageDraw
+    from src.ai_provider import AIResult
+    from src.feishu_constants import FIELDS
+    import pytest
+
+    root = Path(__file__).resolve().parents[2] / "ai_inspection_server"
+    monkeypatch.syspath_prepend(str(root))
+    monkeypatch.syspath_prepend(str(root / "deploy"))
+    import fleet
+    monkeypatch.setattr(fleet, "VLLM", fleet.VllmPipeline(12, 12))
+    monkeypatch.setattr(fleet, "SPILL", None)
+    monkeypatch.setattr(fleet, "COMPACT", True)
+    photo = tmp_path / "cam.jpg"
+    im = Image.new("RGB", (1280, 720), "gray")
+    ImageDraw.Draw(im).rectangle((100, 100, 600, 600), fill="black")
+    im.save(photo)
+    inspector = object.__new__(fleet.FleetInspector)
+    inspector.frame_policy = fleet.FramePolicy("skip", 960)
+    inspector._hub = None
+    calls = []
+
+    def analyze(data, prompt, **kw):
+        calls.append((data, prompt))
+        return AIResult("正常", "ok", "{}")
+
+    inspector._ai = SimpleNamespace(fleet_limit=SimpleNamespace(pipeline=fleet.VLLM),
+                                    analyze=analyze)
+    codes = ["20260624003"]
+    rules = {k: {"fields": {FIELDS.F_RULES_PROMPT: "inspect"}} for k in codes + ["20260624002-FIRE"]}
+    run = lambda: inspector._analyze_scenes("cam", str(photo), codes, rules, True)
+    run()
+    with pytest.raises(fleet.UnchangedFrame):
+        run()
+    run()
+    assert len(calls) == 2 and "紧凑JSON" in calls[0][1]
+    assert calls[0][0] != photo.read_bytes()
+    inspector.frame_policy.mode = "shadow"
+    run()
+    assert len(calls) == 3 and fleet.VLLM.unchanged == 1 and fleet.VLLM.would_skip == 2
+    codes[:] = ["20260624002-FIRE"]
+    run()
+    run()
+    assert len(calls) == 5 and calls[-1][0] == photo.read_bytes()
+    monkeypatch.delenv("JUNFA_SPILL_OWNERS", raising=False)
+    assert fleet.make_spillover() is None
+    monkeypatch.setenv("JUNFA_SPILL_OWNERS", "1")
+    monkeypatch.setenv("JUNFA_SPILL_BASE", "http://example.org")
+    with pytest.raises(ValueError):
+        fleet.make_spillover()

@@ -1,7 +1,7 @@
 """Fleet-only scheduling. Queue ownership stays on the dispatcher thread."""
 from collections import deque
 from heapq import heapify, heappop, heappush
-from threading import Lock, local
+from threading import Condition, Lock, local
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 import time
@@ -46,11 +46,12 @@ observation = local()
 
 class Stages(ExitStack):
     """A single admission token follows each camera until its last stage finishes."""
-    def __init__(self, capacity, model_slots):
+    def __init__(self, capacity, model_slots, local_slots=12):
         super().__init__()
         # ExitStack drains upstream workers before closing downstream pools.
         self.writer = self.enter_context(ThreadPoolExecutor(min(8, capacity)))
         self.analysis = self.enter_context(ThreadPoolExecutor(min(capacity, model_slots + 8)))
+        self.local_analysis = self.enter_context(ThreadPoolExecutor(min(capacity, local_slots + 4)))
         self.capture = self.enter_context(ThreadPoolExecutor(min(capacity, 64)))
 
     def submit(self, inspector, point, rules, stats):
@@ -66,6 +67,8 @@ class Stages(ExitStack):
                 if callable(following):
                     pool, name = ((self.analysis, "analysis_queue") if stage == "capture_queue"
                                   else (self.writer, "write_queue"))
+                    if stage == "capture_queue" and hasattr(stats, "pipeline"):
+                        pool = self.local_analysis
                     pool.submit(run, following, time.monotonic(), name)
                 else:
                     stats.finished = time.time()
@@ -122,6 +125,75 @@ class LocalRecovery:
                     self.successes = 0
 
 
+class VllmPipeline:
+    """Bound prefetched frames separately from HTTP requests across all sites."""
+    def __init__(self, ceiling, prefetch):
+        self.ceiling = self.capacity = ceiling
+        self.prefetch = prefetch
+        self.pending = self.running = self.waiting = self.peak = self.queue_expired = 0
+        self.condition = Condition()
+        self.failures = self.successes = self.timeouts = 0
+        self.retry_at = 0
+        self.generation = 0
+        self.cloud = self.unchanged = self.would_skip = self.shadow_hits = 0
+
+    def available(self, now):
+        with self.condition:
+            return now >= self.retry_at and self.pending < self.capacity + self.prefetch
+
+    def saturated(self):
+        with self.condition:
+            return self.running >= self.capacity
+
+    def acquire(self, budget):
+        with self.condition:
+            self.waiting += 1
+            try:
+                while True:
+                    left = budget()
+                    if left <= 0 or time.time() < self.retry_at:
+                        self.queue_expired += 1
+                        return None
+                    if self.running < self.capacity:
+                        self.running += 1
+                        self.peak = max(self.peak, self.running)
+                        return self.generation
+                    self.condition.wait(left)
+            finally:
+                self.waiting -= 1
+
+    def release(self, generation, timeout=False, success=False):
+        with self.condition:
+            self.running -= 1
+            self.timeouts += int(timeout)
+            if generation == self.generation:
+                if timeout:
+                    self.failures += 1
+                    self.successes = 0
+                    if self.failures >= 3:
+                        # Outstanding requests of this batch cannot cut capacity again.
+                        self.generation += 1
+                        self.failures = 0
+                        if self.capacity == 1:
+                            self.retry_at = time.time() + 10
+                        self.capacity = max(1, self.capacity // 2)
+                elif success:
+                    self.failures = 0
+                    self.successes += 1
+                    if self.successes >= 2 * self.capacity:
+                        self.capacity = min(self.ceiling, self.capacity + 1)
+                        self.successes = 0
+            self.condition.notify_all()
+
+    def snapshot(self):
+        with self.condition:
+            return dict(pending=self.pending, running=self.running, waiting=self.waiting,
+                        peak=self.peak, queue_expired=self.queue_expired,
+                        capacity=self.capacity, ceiling=self.ceiling, timeouts=self.timeouts,
+                        cloud=self.cloud, unchanged=self.unchanged, would_skip=self.would_skip,
+                        shadow_hits=self.shadow_hits)
+
+
 class SiteLimit:
     """Count provider rejections without suspending unrelated camera work."""
     def __init__(self, semaphore, maximum, limit_error, clock=time.time, expired_error=TimeoutError):
@@ -134,6 +206,7 @@ class SiteLimit:
         self.hits = deque()
         self.samples = deque()
         self.recovery = None
+        self.pipeline = None
 
     def budget(self, seconds):
         report = getattr(observation, "report", None)
@@ -150,13 +223,24 @@ class SiteLimit:
     def __enter__(self):
         report = getattr(observation, "report", None)
         if report is not None:
+            if self.pipeline:
+                ticket = self.pipeline.acquire(lambda: self.remaining(report.deadline - self.clock()))
+                if ticket is None:
+                    report.expired = True
+                    raise self.expired_error("本地推理排队已过期")
+                report.ticket = ticket
             remaining = self.remaining(report.deadline - self.clock())
             if remaining <= 0 or not self.semaphore.acquire(timeout=remaining):
+                if self.pipeline:
+                    self.pipeline.release(ticket)
                 report.expired = True
                 raise self.expired_error("巡检画面已过期，跳过模型请求")
-            if self.recovery and (self.remaining(1) <= 0 or
-                                  (self.recovery.delay and not getattr(report, "local_probe", False))):
+            cooling = (self.recovery and not self.pipeline and self.recovery.delay
+                       and not getattr(report, "local_probe", False))
+            if self.recovery and (self.remaining(1) <= 0 or cooling):
                 self.semaphore.release()
+                if self.pipeline:
+                    self.pipeline.release(ticket)
                 report.expired = True
                 raise self.expired_error("本地模型冷却或本轮已过期，未发起请求")
             now = time.monotonic()
@@ -171,7 +255,9 @@ class SiteLimit:
         self.semaphore.release()
         report = getattr(observation, "report", None)
         if report is not None:
-            if self.recovery:
+            if self.pipeline:
+                self.pipeline.release(report.ticket, isinstance(error, self.expired_error), error is None)
+            elif self.recovery:
                 if isinstance(error, self.expired_error):
                     report.model_timeout = True
                 report.model_replied = error is None
@@ -209,4 +295,5 @@ class SiteLimit:
             if values:
                 timing[key] = values[ceil(.95*len(values))-1]
         return dict(limits=limits, capacity=self.maximum, maximum=self.maximum,
+                    local_vllm=self.pipeline is not None,
                     expired=sum(row[-1] for row in self.samples), timing=timing)

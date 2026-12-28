@@ -3,7 +3,7 @@ import datetime as dt
 import re
 from . import db, clock
 
-ERRORS = {'', 'stream_unreachable', 'capture_error', 'ai_error', 'ai_parse_error', 'ai_rate_limit', 'ai_provider_rate_limit', 'ai_local_qpm', 'ai_local_concurrency', 'ai_pending', 'ai_timeout',
+ERRORS = {'', 'stream_unreachable', 'capture_error', 'ai_error', 'ai_parse_error', 'ai_rate_limit', 'ai_provider_rate_limit', 'ai_local_qpm', 'ai_local_concurrency', 'ai_pending', 'ai_unchanged', 'ai_timeout',
           'stream_auth', 'stream_timeout', 'stream_path'}
 
 

@@ -172,6 +172,10 @@ def _format_cycle_summary(report: InspectionReport) -> str:
 
 
 
+class UnchangedFrame(Exception):
+    """Explicit non-analysis outcome. Never feed synthetic normal events to the writer."""
+
+
 class Inspector:
     """巡检编排器：拉点位 / 规则，跑三段流水线"""
 
@@ -468,6 +472,12 @@ class Inspector:
                         rule_auto = ai_result.matched_rule_codes[0]
                         rule = rules[rule_auto]
                     _report_runtime(point_id, 'online', ai_at=int(time.time()*1000))
+                except UnchangedFrame:
+                    _report_runtime(point_id, "online", "ai_unchanged")
+                    _count(normal_skipped=1)
+                    record_round(point_id, "画面未变", "未调用模型", cap.duration_ms, 0, image_path=cap.file_path)
+                    self._delete_screenshot(cap.file_path, point_id)
+                    continue
                 except AIJSONError as e:
                     _report_runtime(point_id, 'online', 'ai_parse_error')
                     record_round(point_id, "分析失败", "ai_parse_error", cap.duration_ms, int((time.monotonic()-t_ai)*1000),
@@ -605,10 +615,12 @@ class Inspector:
         return totals["triggered"]
 
     def _analyze_scenes(self, point_id: str, image_path: str, codes: list[str],
-                        rules: dict, tagged: bool) -> AIResult:
+                        rules: dict, tagged: bool, *, provider=None, image=None, compact=False) -> AIResult:
+        ai = provider if provider is not None else self._ai
+
         def verify(result, rejected=None):
             try:
-                return check_violation(self._ai, image_path, result, point_id=point_id,
+                return check_violation(ai, image_path, result, point_id=point_id,
                                        rejected_boxes=rejected)
             except Exception as exc:  # 复核不可用时保留原结论
                 if rejected is not None:
@@ -625,7 +637,13 @@ class Inspector:
                 prompt = f"当前巡检标签【{tag_name(codes[0], rule)}】\n" + prompt
             if self._hub is not None:
                 prompt += CATEGORY_HINT
-        result = self._ai.analyze(self._read_image_bytes(image_path), prompt, point_id=point_id)
+        if compact:
+            prompt += ("\n输出紧凑JSON，不要解释推理过程。正常项只保留code和status，"
+                       "无法判断项加简短reason。违规项保留全部字段及定位框，依据简洁。"
+                       if len(codes) > 1 else
+                       "\n输出紧凑JSON，正常只需status和简短reason。违规保留原因、分类和全部定位框。")
+        result = ai.analyze(image if image is not None else self._read_image_bytes(image_path),
+                            prompt, point_id=point_id)
         if len(codes) > 1:
             return merge_scenes(result, codes, rules, verify)
         if result.status == AI_VIOLATION and result.bboxes:

@@ -16,14 +16,15 @@ from src.rtsp_capture import CaptureResult
 from main import _resolve_point_frequency
 from src.ai_provider import get_ai_provider
 from src.central_capture import CentralCapture
-from src.config import AppConfig
+from src.config import AppConfig, AIProviderConfig
 from src.feishu_api import FeishuAPI
 from src.hub_client import HubClient
 from src.hub_runtime import HubRuntime
-from src.inspector import Inspector, InspectionReport
+from src.inspector import Inspector, InspectionReport, UnchangedFrame, AI_NORMAL
+from app.vision_policy import FramePolicy, Spillover, routine
 from src.feishu_constants import FIELDS
 from app.execution import Window, publish
-from app.fleet_control import DueQueue, LocalRecovery, SiteLimit, site_capacity, Stages, observation
+from app.fleet_control import DueQueue, VllmPipeline, LocalRecovery, SiteLimit, site_capacity, Stages, observation
 from src.utils import ZhipuRateLimitError, parse_work_start, parse_work_duration_hours, is_in_work_hours
 from src.utils import ConfigError, ZhipuTimeoutError
 from functools import partial, lru_cache
@@ -44,6 +45,8 @@ DECODERS = threading.BoundedSemaphore(limit("DECODERS", 4, 32))
 MODEL_SLOTS = limit("MODEL_INFLIGHT", 48, 256)
 MODEL = threading.BoundedSemaphore(MODEL_SLOTS)
 LOCAL_MODELS = {}
+VLLM_SLOTS = min(MODEL_SLOTS, limit("VLLM_INFLIGHT", 12, 12))
+VLLM = VllmPipeline(VLLM_SLOTS, limit("VLLM_PREFETCH", 12, 32))
 
 
 def next_slot(owner, point, interval, now):
@@ -77,7 +80,59 @@ class FleetCapture(CentralCapture):
         return result
 
 
+def make_spillover():
+    owners = os.getenv("JUNFA_SPILL_OWNERS", "").strip()
+    if not owners:
+        return None
+    from urllib.parse import urlsplit
+    url = os.environ["JUNFA_SPILL_BASE"]
+    parsed = urlsplit(url)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or not os.environ["JUNFA_SPILL_KEY"].strip()
+            or not os.environ["JUNFA_SPILL_MODEL"].strip()):
+        raise ValueError("云端分流需要独立的 HTTPS 接口")
+    qpm = limit("SPILL_QPM", 4, 60)
+    cfg = AIProviderConfig(type="openai", api_key=os.environ["JUNFA_SPILL_KEY"], base_url=url,
+                           model=os.environ["JUNFA_SPILL_MODEL"], max_concurrency=2,
+                           qpm_limit=qpm, max_retries=0, request_timeout_sec=20)
+    provider = get_ai_provider(cfg)
+    provider.fleet_limit = SiteLimit(MODEL, 2, ZhipuRateLimitError, expired_error=ZhipuTimeoutError)
+    return Spillover(provider, {int(i) for i in owners.split(",")}, qpm)
+
+
+SPILL = None
+COMPACT = os.getenv("JUNFA_VLLM_COMPACT", "1") == "1"
+
+
 class FleetInspector(Inspector):
+    def _analyze_scenes(self, point_id, image_path, codes, rules, tagged):
+        provider = self._ai
+        policy = self.frame_policy
+        if not getattr(provider.fleet_limit, "pipeline", None):
+            return super()._analyze_scenes(point_id, image_path, codes, rules, tagged, provider=provider)
+        data, sample, match = policy.prepare(point_id, self._read_image_bytes(image_path), codes)
+        if match:
+            with VLLM.condition:
+                VLLM.would_skip += 1
+                if policy.mode == "skip":
+                    VLLM.unchanged += 1
+                    raise UnchangedFrame()
+        if SPILL and routine(codes) and observation.report.deadline > time.time() + 20:
+            remote = SPILL.select(self.owner, VLLM)
+            if remote:
+                provider = remote
+                with VLLM.condition:
+                    VLLM.cloud += 1
+                log.info("巡检云端分流 owner=%s point=%s", self.owner, point_id)
+        result = super()._analyze_scenes(point_id, image_path, codes, rules, tagged,
+                                         provider=provider, image=data, compact=COMPACT)
+        if result.status == AI_NORMAL:
+            policy.normal(point_id, sample)
+        elif match:
+            with VLLM.condition:
+                VLLM.shadow_hits += 1
+        return result
+
     def inspect(self, point, rules, report):
         return self._inspect_point_phased([point], rules, report=report, staged=True)
 
@@ -148,6 +203,14 @@ class Site:
             if self.inspector is None:
                 self.inspector = FleetInspector(self.cfg,self.api,provider,self.camera)
                 self.inspector.fleet_single = True
+                self.inspector.owner = self.owner
+            # Never compare across a configuration change.
+            try:
+                edge = int(os.getenv("JUNFA_VLLM_EDGE", "0"))
+            except ValueError:
+                edge = 0
+            self.inspector.frame_policy = FramePolicy(os.getenv("JUNFA_VLLM_CHANGE", "off"),
+                                                      edge if 960 <= edge <= 4096 else 0)
             if provider:
                 self.limit = SiteLimit(MODEL, SITE_CAP, ZhipuRateLimitError, expired_error=ZhipuTimeoutError)
                 vllm = model.base_url == "http://127.0.0.1:18139/v1"
@@ -156,7 +219,10 @@ class Site:
                     log.info("地块 %s 巡检本机直连 %s %s", self.name, "vLLM" if vllm else "Ollama", model.model)
                 if provider.direct_ollama or (model.model.lower() == "qwen3.5:4b" and
                         model.base_url.rstrip("/") == "https://chat.wy-jf.com:3000/v1"):
-                    self.limit.recovery = LOCAL_MODELS.setdefault("vllm-local" if vllm else model.model.lower(), LocalRecovery(4 if vllm else None))
+                    if vllm:
+                        self.limit.pipeline = self.limit.recovery = VLLM
+                    else:
+                        self.limit.recovery = LOCAL_MODELS.setdefault(model.model.lower(), LocalRecovery())
                 provider.fleet_limit = self.limit
                 self.inspector._ai = provider
                 self.cfg.ai_provider = self.model = model
@@ -228,8 +294,13 @@ class Site:
 
 
 def main():
-    import fcntl
+    global SPILL
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    try:
+        SPILL = make_spillover()
+    except Exception as exc:
+        log.error("云端分流配置无效，继续本地巡检 %s", type(exc).__name__)
+    import fcntl
     ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
     lock = (ROOT/"lock").open("a")
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -246,7 +317,7 @@ def main():
     check = last = report = turn = 0
     ready = ROOT/"ready"
     try:
-        with futures.ThreadPoolExecutor(8) as control, Stages(CAPACITY, MODEL_SLOTS) as pool:
+        with futures.ThreadPoolExecutor(8) as control, Stages(CAPACITY, MODEL_SLOTS, VLLM_SLOTS) as pool:
             while not STOP.is_set():
                 now=time.time()
                 if now>=check:
@@ -262,7 +333,9 @@ def main():
                 for task in list(running):
                     if task.done():
                         site,key,window,stats=running.pop(task)
-                        if hasattr(stats, "local_probe"):
+                        if hasattr(stats, "pipeline"):
+                            stats.pipeline.pending -= 1
+                        elif hasattr(stats, "local_probe"):
                             stats.local_group.finish(stats, now)
                         window.finish(now, stats, task.exception() is not None)
                         site.limit.record(stats)
@@ -300,7 +373,10 @@ def main():
                         point=site.take(now)
                         if point:
                             stats = InspectionReport()
-                            if site.limit.recovery:
+                            if site.limit.pipeline:
+                                stats.pipeline = site.limit.pipeline
+                                stats.pipeline.pending += 1
+                            elif site.limit.recovery:
                                 stats.local_group = site.limit.recovery
                                 stats.local_group.start(stats)
                             stats.deadline = site.schedule[point["record_id"]][0]
@@ -317,6 +393,7 @@ def main():
                              sum(x[0]<now-30 for s in active for x in s.schedule.values()))
                     report=now+30
                 if now >= snapshot:
+                    log.info("vLLM 巡检调度 %s", VLLM.snapshot())
                     previous_snapshot = publish(ROOT, sites, enabled, started, now, FIELDS, previous_snapshot)
                     snapshot = now + 60
                 STOP.wait(.2)
