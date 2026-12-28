@@ -476,7 +476,9 @@ class Inspector:
                 except UnchangedFrame:
                     _report_runtime(point_id, "online", "ai_unchanged")
                     _count(normal_skipped=1)
-                    record_round(point_id, "画面未变", "未调用模型", cap.duration_ms, 0, image_path=cap.file_path)
+                    sample = getattr(report, "frame_sample", None)
+                    record_round(point_id, "画面未变", "未调用模型", cap.duration_ms, 0,
+                                 image_path=cap.file_path, reference=getattr(sample, "reference", None))
                     self._delete_screenshot(cap.file_path, point_id)
                     continue
                 except AIJSONError as e:
@@ -514,8 +516,10 @@ class Inspector:
                     report.clear_at = time.time()
                 outcomes = ({codes[0]: ai_result.status} if len(codes) == 1
                             else getattr(ai_result, "scene_outcomes", None))
-                record_round(point_id, ai_result.status, ai_result.reason, cap.duration_ms, ai_ms, outcomes,
-                             image_path=cap.file_path, boxes=getattr(ai_result, "bboxes", None))
+                source = record_round(point_id, ai_result.status, ai_result.reason, cap.duration_ms, ai_ms,
+                                      outcomes, image_path=cap.file_path, boxes=getattr(ai_result, "bboxes", None))
+                if staged and ai_result.status == AI_NORMAL and getattr(report, "frame_sample", None):
+                    report.frame_sample.source = source
                 _count(ai_total=1, ai_success=1)
                 q_write_in.put((
                     point, cap, ai_result, rule, point_name, record_mode, point_auto, rule_auto,

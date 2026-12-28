@@ -436,3 +436,15 @@
 .round-view img{width:100%;object-fit:contain;max-height:62vh;margin-top:12px}
 .round-view p{overflow-wrap:anywhere}
 .round-view button:disabled{opacity:.4;cursor:default}
+
+.round-view.compare{width:min(1620px,94vw)}
+.round-frames{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.round-view.compare .round-frames{grid-template-columns:repeat(2,minmax(0,1fr))}
+.round-frames figure{margin:12px 0 0;min-width:0;background:#06191e;border-radius:8px;overflow:hidden}
+.round-frames figcaption{padding:10px 12px;font-size:13px;color:#bbe7dd}
+.round-view .round-frames img{display:block;margin:0;min-height:44px}
+.round-view.compare figure+figure figcaption{color:#66dafc}
+@media(max-width:800px){
+  .round-view.compare .round-frames{grid-template-columns:minmax(0,1fr)}
+  .round-view.compare img{max-height:30vh}
+}

@@ -13,7 +13,7 @@ if (typeof document !== 'undefined') (() => {
   let statsKey=null, statsPromise=null, overviewOnly=false;
   let view = 'overview', page = 1, data, sequence = 0, detailId = null, secretTimer, secretEpoch = 0, searchTimer;
   const time = v => v ? new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '暂无上报';
-  const runtimeErrors = {stream_auth:'账号或密码校验失败',stream_path:'取流路径不存在',stream_timeout:'取流超时',stream_unreachable:'摄像头 IP 或端口不通',capture_error:'截图处理失败',ai_error:'模型调用失败',ai_rate_limit:'模型限流或并发已满',ai_provider_rate_limit:'模型服务限流',ai_local_qpm:'客户端分钟配额等待超时',ai_local_concurrency:'客户端并发等待超时',ai_timeout:'模型请求超时',ai_parse_error:'模型结果解析失败',ai_pending:'等待分析结果'};
+  const runtimeErrors = {ai_unchanged:'画面未变，跳过 AI 分析',stream_auth:'账号或密码校验失败',stream_path:'取流路径不存在',stream_timeout:'取流超时',stream_unreachable:'摄像头 IP 或端口不通',capture_error:'截图处理失败',ai_error:'模型调用失败',ai_rate_limit:'模型限流或并发已满',ai_provider_rate_limit:'模型服务限流',ai_local_qpm:'客户端分钟配额等待超时',ai_local_concurrency:'客户端并发等待超时',ai_timeout:'模型请求超时',ai_parse_error:'模型结果解析失败',ai_pending:'等待分析结果'};
   function latestInspection(r) {
     if (r.offline_reason === '客户端离线') return '终端心跳超时，点位当前状态待确认';
     if (!r.runtime_at) return '暂无点位巡检上报';
@@ -544,9 +544,9 @@ if (typeof document !== 'undefined') (() => {
       const mean = completed.length ? (completed.reduce((s,r)=>s+r.capture_ms+r.analysis_ms,0)/completed.length/1000).toFixed(1)+' 秒' : '—';
       const samples=rows.slice().reverse();
       const peak=Math.max(1,...rows.map(x=>x.capture_ms+x.analysis_ms));
-      const tint=x=>({'正常':'#61dfbd','违规':'#ff8576','截图失败':'#f5b554','分析失败':'#f5b554'}[x]||'#9cb4d4');
+      const tint=x=>({'画面未变':'#52cfff','正常':'#61dfbd','违规':'#ff8576','截图失败':'#f5b554','分析失败':'#f5b554'}[x]||'#9cb4d4');
       rounds.innerHTML=`<div class="lens-head"><h3>最近 ${rows.length} 轮 · 取图与分析</h3><span>模型返回 ${completed.length}/${rows.length}　返回轮次平均 ${mean}</span></div>
-        <div class="lens-key">正常 ${count('正常')}　违规 ${count('违规')}　未判定 ${count('无法判断','无相关图像')}　离线 ${count('离线')}　连接待确认 ${count('连接待确认')}　路径错误 ${count('取流路径不存在')}　在线截图失败 ${count('截图失败')}　分析失败 ${count('分析失败')}</div>
+        <div class="lens-key">正常 ${count('正常')}　未变跳过 ${count('画面未变')}　违规 ${count('违规')}　未判定 ${count('无法判断','无相关图像')}　离线 ${count('离线')}　连接待确认 ${count('连接待确认')}　路径错误 ${count('取流路径不存在')}　在线截图失败 ${count('截图失败')}　分析失败 ${count('分析失败')}</div>
         <div class="lens-bars">${samples.map(r=>{
           const ms=r.capture_ms+r.analysis_ms;
           return `<button type="button" aria-label="${e(time(r.at)+' '+r.outcome)}" title="${e(time(r.at)+' '+r.outcome)}" style="--tone:${tint(r.outcome)};--rise:${Math.max(4,ms*82/peak)}px">
@@ -556,14 +556,14 @@ if (typeof document !== 'undefined') (() => {
         <details><summary>全部 ${rows.length} 轮日志</summary></details>`;
       const log=r=>`<article><b>${e(r.outcome)}</b><time>${e(time(r.at))}</time><p>${e(runtimeErrors[r.reason] || r.reason || '无补充说明')}</p>
         ${r.cause?`<p><b>${e(r.cause)}</b> · ${e(r.suggestion)}</p>`:''}
-        <small>取图 ${e(r.capture_ms)} ms　·　${['截图失败','离线','连接待确认','取流路径不存在'].includes(r.outcome)?'未进入分析':'分析 '+e(r.analysis_ms)+' ms'}</small>
-        ${r.has_image?`<button class="round-open" data-round="${rows.indexOf(r)}">查看本轮图片${r.marked?' · 含标注':''}</button>`:'<small> · 本轮无留图</small>'}</article>`;
+        <small>取图 ${e(r.capture_ms)} ms　·　${r.outcome==='画面未变'?'跳过 AI 分析':['截图失败','离线','连接待确认','取流路径不存在'].includes(r.outcome)?'未进入分析':'分析 '+e(r.analysis_ms)+' ms'}</small>
+        ${r.has_image?`<button class="round-open" data-round="${rows.indexOf(r)}">${r.baseline?'查看对比截图':'查看本轮图片'}${r.marked?' · 含标注':''}</button>`:'<small> · 本轮无留图</small>'}</article>`;
       rounds.addEventListener('click',ev=>{
         const trigger=ev.target.closest('[data-round]');
         if(!trigger)return;
         const dialog=document.createElement('dialog');
         dialog.className='round-view';
-        dialog.innerHTML='<header><strong></strong><button data-close>关闭</button></header><img alt="本轮巡检图片"><p></p><footer><button data-prev>上一轮</button><button data-mark></button><button data-next>下一轮</button></footer>';
+        dialog.innerHTML='<header><strong></strong><button data-close>关闭</button></header><div class="round-frames"></div><p></p><footer><button data-prev>上一轮</button><button data-mark></button><button data-next>下一轮</button></footer>';
         section.append(dialog);
         const find=s=>dialog.querySelector(s);
         let index=Number(trigger.dataset.round);
@@ -576,10 +576,23 @@ if (typeof document !== 'undefined') (() => {
           find('[data-mark]').hidden=!r.marked;
           find('[data-mark]').textContent=mark?'隐藏标注':'显示标注';
           find('[data-mark]').onclick=()=>show(i,!mark);
-          const img=new Image();img.alt='正在读取本轮图片…';
-          find('img').replaceWith(img);img.hidden=!r.has_image;
-          img.onerror=()=>{img.alt='图片已轮转或读取失败，请刷新画像';};
-          if(r.has_image)img.src='/api/manage/cameras/'+encodeURIComponent(row.id)+'/rounds/'+r.seq+'/image?at='+r.at+'&marked='+Number(mark);
+          const frames=find('.round-frames'), base=r.baseline;
+          frames.replaceChildren();
+          dialog.classList.toggle('compare',!!base);
+          const frame=(item,label,marked)=>{
+            const fig=document.createElement('figure'),cap=document.createElement('figcaption');
+            const img=new Image();
+            cap.textContent=label+' · '+time(item.at);
+            img.alt=label;
+            img.onerror=()=>{img.alt='图片已轮转或读取失败，请刷新画像';};
+            fig.append(cap,img);frames.append(fig);
+            img.src='/api/manage/cameras/'+encodeURIComponent(row.id)+'/rounds/'+item.seq+'/image?at='+item.at+'&marked='+Number(marked);
+          };
+          if(base)frame(base,base.exact?'比对基准 · AI 正常':'上一轮正常截图 · 仅供参考',false);
+          if(r.has_image)frame(r,r.outcome==='画面未变'?'本轮截图 · 已跳过':'本轮截图',mark);
+          if(r.outcome==='画面未变'){
+            find('p').textContent+=base?(base.exact?' · 两图为实际比对轮次的预览图':' · 缺少基准编号，无法确认实际比对图'):' · 基准图未留存或已超出最近 10 轮';
+          }
         };
         find('[data-prev]').onclick=()=>show(index+1);
         find('[data-next]').onclick=()=>show(index-1);

@@ -127,8 +127,11 @@ class FleetInspector(Inspector):
         if not pipeline:
             return super()._analyze_scenes(point_id, image_path, codes, rules, tagged, provider=provider)
         data, sample, match = policy.prepare(point_id, self._read_image_bytes(image_path), codes)
+        report = getattr(observation, "report", None)
+        if report is not None:
+            report.frame_sample = sample
         if match and self._hub is not None:
-            key = getattr(getattr(observation, "report", None), "event_key", None)
+            key = getattr(report, "event_key", None)
             try:
                 match = bool(key) and not self._hub.list_open(key)
             except Exception:

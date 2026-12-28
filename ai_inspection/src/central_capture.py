@@ -185,7 +185,7 @@ def _round_preview(path):
             rgb.thumbnail((640, 480) if quality == 76 else (400, 300))
 
 
-def _save_preview(point, at, seq, path, boxes):
+def _save_preview(point, at, seq, path, boxes, reference=None):
     # Separate file so preview storage failure cannot roll back a patrol result.
     import sqlite3
     import json
@@ -207,14 +207,22 @@ def _save_preview(point, at, seq, path, boxes):
     with closing(sqlite3.connect(target, timeout=1)) as db, db:
         db.execute("CREATE TABLE IF NOT EXISTS previews(point TEXT, at INTEGER, seq INTEGER, "
                    "boxes TEXT, jpeg BLOB, PRIMARY KEY(point,at,seq))")
+        db.execute("CREATE TABLE IF NOT EXISTS frame_pairs(point TEXT, at INTEGER, seq INTEGER, "
+                   "base_seq INTEGER, base_at INTEGER, PRIMARY KEY(point,at,seq))")
+        if reference and jpeg:
+            db.execute("INSERT OR REPLACE INTO frame_pairs VALUES(?,?,?,?,?)",
+                       (point, at, seq, *reference))
         db.execute("INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?)",
                    (point, at, seq, json.dumps(marks, ensure_ascii=False), jpeg))
         db.execute("DELETE FROM previews WHERE rowid IN (SELECT rowid FROM previews WHERE point=? "
                    "ORDER BY at DESC,seq DESC LIMIT -1 OFFSET 10)", (point,))
+        db.execute("DELETE FROM frame_pairs WHERE point=? AND NOT EXISTS "
+                   "(SELECT 1 FROM previews p WHERE p.point=frame_pairs.point "
+                   "AND p.at=frame_pairs.at AND p.seq=frame_pairs.seq)", (point,))
 
 
 def record_round(point, outcome, reason, capture_ms, analysis_ms, scene_outcomes=None,
-                 image_path=None, boxes=None):
+                 image_path=None, boxes=None, reference=None):
     if not is_worker():
         return
     import sqlite3
@@ -234,6 +242,7 @@ def record_round(point, outcome, reason, capture_ms, analysis_ms, scene_outcomes
         log.exception("无法记录 A15 巡检结果")
         return
     try:
-        _save_preview(point, at, cursor.lastrowid, image_path, boxes)
+        _save_preview(point, at, cursor.lastrowid, image_path, boxes, reference)
     except Exception:
         log.warning("巡检预览图保存失败，点位 %s", point, exc_info=True)
+    return cursor.lastrowid, at

@@ -54,6 +54,21 @@ def test_fleet_pipeline(tmp_path,monkeypatch):
     with sqlite3.connect("rounds.db") as conn:
         assert conn.execute("select point,outcome from rounds").fetchall()==[("abc","正常")]
     conn.close()
+    from PIL import Image, ImageDraw
+    from app.round_images import recent
+    import shutil
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=2**31))
+    image = Image.new("RGB", (640, 360), "white")
+    ImageDraw.Draw(image).rectangle((0, 0, 240, 300), fill="black")
+    with fleet.Stages(4, 2) as stages:
+        for i in range(2):
+            image.save(path)
+            report = fleet.InspectionReport()
+            report.deadline = now + 600
+            stages.submit(site.inspector, point, site.rules, report).result(5)
+    latest, base, *_ = recent(tmp_path/"rounds.db", "abc")
+    assert latest["outcome"] == "画面未变" and latest["has_image"]
+    assert latest["baseline"] == dict(seq=base["seq"], at=base["at"], exact=True)
     attempts = []
     def fake_analyze(*args, **kwargs):
         with site.limit:

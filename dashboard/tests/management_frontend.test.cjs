@@ -291,3 +291,22 @@ test('scene analysis uses per-tag counts and links the exact rule code to the ca
   await element('twin-body').onclick({target:{closest:()=>({dataset:{tag:"tag:R1"}})}});
   assert.equal(clicked,'tag:R1');
 });
+
+test('frame savings show weighted totals and sort plot details by the selected KPI', () => {
+  const {element,win}=openTwinDisplay();
+  const kpi=element('twin-kpi');
+  kpi.children=Array.from({length:8},()=>({}));
+  const body=element('twin-body'), table={}, search={value:''};
+  body.querySelector=()=>({querySelector:key=>key==='input'?search:table,querySelectorAll:()=>[]});
+  const snapshot={summary:{total:2,healthy:2,daily_analysis:{total:90,success:85,unchanged:10}},
+    sites:[{plot:'甲',total:1,healthy:1,daily_analysis:{total:89,success:84,unchanged:6}},
+           {plot:'乙',total:1,healthy:1,daily_analysis:{total:1,success:1,unchanged:4}}]};
+  win.TwinDisplay.update(snapshot,{},()=>{},()=>{});
+  assert.match(kpi.innerHTML,/今日画面跳过率.*10.00.*今日节省 AI 调用.*>10</);
+  kpi.children[4].onclick();
+  assert.match(table.innerHTML,/乙.*80.00%.*甲.*6.32%/);
+  kpi.children[5].onclick();
+  assert.match(table.innerHTML,/甲.*乙/);
+  search.value='乙';search.oninput();
+  assert.doesNotMatch(table.innerHTML,/甲/);
+});

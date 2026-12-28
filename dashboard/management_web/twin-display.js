@@ -24,20 +24,23 @@ window.TwinDisplay=(()=>{
       try { localStorage.setItem('inspection.board.theme',light?'light':'dark'); } catch {}
     };
   }
+  function savings(stats){
+    if(!stats) return [null,null,null,null];
+    const skipped=stats.unchanged||0, attempts=stats.total+(stats.no_image||0), rounds=attempts+skipped;
+    return [rounds,attempts,skipped,rounds?100*skipped/rounds:null];
+  }
   function plotDetail(data,kind,display) {
+    const saving=kind==='skip'||kind==='saved';
     const online=kind==='online';
     const s=data.summary, analysis=kind==='analysis', cameras=online||kind==='cameras', closure=kind==='closure';
-    const title={online:'设备在线率',analysis:'今日分析成功率',cameras:'接入摄像头',events:'今日识别事件',closure:'事件闭环率'}[kind];
-    const columns=analysis?['分析轮次','明确结论','未获明确结论','成功率']:
+    const title={skip:'今日画面跳过率',saved:'今日节省 AI 调用',online:'设备在线率',analysis:'今日分析成功率',cameras:'接入摄像头',events:'今日识别事件',closure:'事件闭环率'}[kind];
+    const columns=saving?['可分析轮次','进入分析','节省调用（次）','跳过率']:analysis?['分析轮次','明确结论','未获明确结论','成功率']:
       online?['接入总数','在线','离线','待确认','在线率']:cameras?['在线','离线','待确认','接入总数']:
       closure?['今日识别','待确认','处理中','已闭环','闭环率']:['待确认','处理中','已闭环','今日识别'];
-    const note=analysis?'今日明确结论 ÷ 已结束分析轮次，含无法判断和分析失败，不含截图失败和画面未变。':
+    const note=saving?'画面未变每跳过一轮，按节省一次 AI 初检估算。跳过率 = 跳过轮次 ÷（进入分析轮次 + 跳过轮次），不含截图失败。':analysis?'今日明确结论 ÷ 已结束分析轮次，含无法判断和分析失败，不含截图失败和画面未变。':
       cameras?'离线包含资料不全及客户端未上线。':'按今日首次报警统计，排除误判。闭环率为已闭环数 ÷ 今日识别数。';
-    const daily=s.daily_analysis;
-    const skipped=daily?.unchanged||0;
-    const evaluated=(daily?.total||0)+skipped;
-    const changeNote=analysis&&daily?'<p>今日筛选范围合计 · 画面未变跳过 <b>'+number(skipped)+'</b> 轮 · 跳过率 <b>'+(evaluated?(100*skipped/evaluated).toFixed(2)+'%':'—')+'</b>（跳过轮次 ÷ 分析及跳过轮次）</p>':'';
     const values=r=>{
+      if(saving) return savings(r.daily_analysis);
       if(online) return [r.total,r.healthy,r.offline_total,r.unknown,r.total?100*r.healthy/r.total:null];
       if(cameras) return [r.healthy,r.offline_total,r.unknown,r.total];
       const stats=analysis?r.daily_analysis:r.inspection_day;
@@ -48,16 +51,16 @@ window.TwinDisplay=(()=>{
         [awaiting,processing,closed,detected];
     };
     const cells=items=>items.map((v,i)=>{
-      const rate=(analysis||online||closure)&&i===items.length-1;
+      const rate=(saving||analysis||online||closure)&&i===items.length-1;
       return '<td>'+(rate&&v!=null?v.toFixed(closure?1:2)+'%':number(v))+'</td>';
     }).join('');
     const rows=data.sites.map(r=>({name:r.plot||'未填写标准地块',items:values(r)}));
-    let sort=columns.length-1, asc=analysis||online||closure;
+    let sort=kind==='saved'?2:columns.length-1, asc=analysis||online||closure;
     const rowHtml=list=>list.map(r=>'<tr><th scope="row">'+e(r.name)+'</th>'+cells(r.items)+'</tr>').join('');
     const scope=['project','plot','sub-plot'].map(id=>document.getElementById(id)?.value)
       .filter(Boolean).map(v=>v==='__none__'?'空子地块':v).join(' / ')||'全部标准地块';
     display(title+' · 地块明细',`<section class="plot-breakdown">
-      <p>${e(scope)} · ${rows.length} 个地块　${note}</p>${changeNote}
+      <p>${e(scope)} · ${rows.length} 个地块　${note}</p>
       <input type="search" placeholder="搜索标准地块" aria-label="搜索标准地块">
       <div><table><thead><tr><th>标准地块</th>${columns.map(c=>'<th><button type="button">'+c+'</button></th>').join('')}</tr></thead>
       <tbody></tbody><tfoot><tr><th>看板合计</th>${cells(values(s))}</tr></tfoot></table></div></section>`);
@@ -89,13 +92,16 @@ window.TwinDisplay=(()=>{
     const score=info.n?100*info.values[0]/info.n:null;
     const closed=day.detected?(100*day.closed/day.detected).toFixed(1):null;
     const a=s.daily_analysis;
+    const [eligible,,saved,skipRate]=savings(a);
     const panels=[['在管小区',number(sites.length),'个','覆盖 '+count+' 个行政区'],
       ['接入摄像头',number(info.n),'路','在线 '+number(s.healthy)+' 路'],
       ['设备在线率',score?.toFixed(2)??'—',score==null?'':'%','离线 '+number(s.offline_total)+' · 待确认 '+number(s.unknown)],
-      ['今日分析成功率',a?.total?(100*a.success/a.total).toFixed(2):'—',a?.total?'%':'',a?.unchanged?'未变跳过 '+number(a.unchanged)+' 轮':a?'明确 '+number(a.success)+' / '+number(a.total)+' 轮':'分析记录暂不可用'],
+      ['今日分析成功率',a?.total?(100*a.success/a.total).toFixed(2):'—',a?.total?'%':'',a?'明确 '+number(a.success)+' / '+number(a.total)+' 轮':'分析记录暂不可用'],
+      ['今日画面跳过率',skipRate?.toFixed(2)??'—',skipRate==null?'':'%',a?'可分析 '+number(eligible)+' 轮':'分析记录暂不可用'],
+      ['今日节省 AI 调用',number(saved),a?'次':'','按未变跳过轮次估算'],
       ['今日识别事件',number(day.detected),'件','首次报警 · 已排除误判'],
       ['事件闭环率',closed??'—',closed?'%':'','按今日识别事件统计']];
-    $('kpi').innerHTML=panels.map(([title,value,unit,note],i)=>'<button class="twin-panel" style="--accent:'+['#4ca9ff','#22d1d1','#43d4aa','#b79aff','#ffbe45','#43d4aa'][i]+'"><span>'+title+'</span><div><b>'+value+'</b> '+unit+(note?'<small>'+note+'</small>':'')+'</div></button>').join('');
+    $('kpi').innerHTML=panels.map(([title,value,unit,note],i)=>'<button class="twin-panel" style="--accent:'+['#4ca9ff','#22d1d1','#43d4aa','#b79aff','#41d7f1','#57dbac','#ffbe45','#43d4aa'][i]+'"><span>'+title+'</span><div><b>'+value+'</b> '+unit+(note?'<small>'+note+'</small>':'')+'</div></button>').join('');
     $('health').hidden=hideHealthMetrics;
     $('health').innerHTML='<h3>项目群运行健康度</h3><div class="twin-score"><div title="在线设备数 ÷ 全部设备数 × 100" style="--score:'+(score||0)+'%"><b>'+(score?.toFixed(1)??'—')+'</b><small>设备健康分</small></div><section><small>共 '+sites.length+' 个小区</small>'+
       health.map((v,i)=>'<p style="--accent:'+['#20d2ab','#ffbc42','#fe627a'][i]+'">'+['健康','关注','异常'][i]+'小区<b>'+v+'</b></p>').join('')+'</section></div>';
@@ -181,7 +187,7 @@ window.TwinDisplay=(()=>{
       const rail=document.getElementById('ov3d-rail');
       if(rail.classList.contains('collapsed'))document.getElementById('ov3d-rail-toggle').click();
       document.getElementById('ov3d-search').focus();
-    },...['cameras','online','analysis','events','closure'].map(kind=>()=>plotDetail(data,kind,display))];
+    },...['cameras','online','analysis','skip','saved','events','closure'].map(kind=>()=>plotDetail(data,kind,display))];
 
     Array.from($('kpi').children).forEach((b,i)=>b.onclick=actions[i]);
     for(const id of ['bottom','health']){

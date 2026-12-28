@@ -182,7 +182,10 @@
 #overview-3d-panel .twin-grid{--rail:max(228px,16.5cqw);display:grid;grid-template-columns:var(--rail) minmax(0,1fr) minmax(0,1fr) var(--rail);grid-template-rows:86px 1fr 1fr 1fr 134px;gap:10px;padding:10px var(--pad);height:calc(100dvh - 117px);min-height:820px;position:relative}
 #overview-3d-panel:fullscreen .twin-grid{height:calc(100dvh - 58px);min-height:0}
 #overview-3d-panel:fullscreen.filters-open .twin-grid{height:calc(100dvh - 117px)}
-#twin-kpi{grid-area:1/1/2/-1;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px}
+#twin-kpi{grid-area:1/1/2/-1;grid-template-columns:repeat(8,minmax(0,1fr));gap:clamp(5px,.55cqw,10px)}
+#twin-kpi button:is(:nth-child(5),:nth-child(6)) b{color:var(--accent)}
+#overview-3d-panel.twin-light #twin-kpi button:is(:nth-child(5),:nth-child(6)) b{color:#087770}
+#twin-kpi .twin-panel small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #twin-kpi .twin-panel{padding:0 8px 0 1.5cqw}
 #twin-kpi .twin-panel:before{left:.65cqw;width:3px}
 #twin-kpi b{font-size:clamp(21px,1.65cqw,32px);letter-spacing:0}
@@ -250,7 +253,7 @@
  #overview-3d-panel .twin-top{height:auto;flex-wrap:wrap;padding:10px}
  .twin-nav{order:3;width:100%;height:32px;justify-content:space-around}
  #overview-3d-panel .twin-grid,#overview-3d-panel:fullscreen .twin-grid{display:flex;flex-direction:column;height:auto;min-height:0}
- #twin-kpi{order:-2;grid-template-columns:repeat(3,minmax(0,1fr))}
+ #twin-kpi{order:-2;grid-template-columns:repeat(4,minmax(0,1fr))}
  #twin-kpi button{min-height:85px}
  #overview-3d-panel .ov3d-stage-wrap{order:-1;height:66vh;min-height:480px}
  #twin-reasons{align-self:start}
@@ -260,7 +263,7 @@
  #twin-low{min-height:190px}
  #twin-bottom{order:2;min-height:100px}
 }
-@container(max-width:540px){#twin-kpi{grid-template-columns:repeat(2,1fr)}}
+@container(max-width:620px){#twin-kpi{grid-template-columns:repeat(2,1fr)}}
 
 #overview-3d-panel.twin-light #twin-tools #twin-theme{color:#fff;background:#153849}
 #twin-tools #twin-theme{background:#edf7fa;color:#15405a}

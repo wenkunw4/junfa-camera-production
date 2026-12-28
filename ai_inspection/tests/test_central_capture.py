@@ -82,3 +82,21 @@ def test_preview_rotation_including_missing_frames(tmp_path, monkeypatch):
         assert 0 < size <= 65536 and "box_2d" in boxes
     with sqlite3.connect(tmp_path/"rounds.db") as db:
         assert db.execute("SELECT count(*) FROM rounds").fetchone()[0] == 13
+
+
+def test_frame_links_rotate_without_copying_photos(tmp_path, monkeypatch):
+    import shutil
+    from types import SimpleNamespace
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=2**31))
+    monkeypatch.setenv("JUNFA_A15_MODE", "worker")
+    monkeypatch.setenv("JUNFA_A15_HISTORY", str(tmp_path/"rounds.db"))
+    path = tmp_path/"frame.jpg"
+    Image.new("RGB", (320, 192)).save(path)
+    for i in range(7):
+        ref = central.record_round("a", "正常", "", 1, 1, image_path=path)
+        central.record_round("a", "画面未变", "", 1, 0, image_path=path, reference=ref)
+    with sqlite3.connect(tmp_path/"rounds.previews.db") as db:
+        assert db.execute("SELECT count(jpeg) FROM previews").fetchone()[0] == 10
+        assert db.execute("SELECT seq,base_seq FROM frame_pairs ORDER BY seq").fetchall() == [
+            (i,i-1) for i in range(6,15,2)]
+    db.close()

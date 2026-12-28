@@ -1,4 +1,5 @@
 """Optional, bounded, per-site image comparison. Never manufacture an AI result."""
+from dataclasses import dataclass
 from io import BytesIO
 from time import monotonic
 from threading import Lock
@@ -23,6 +24,16 @@ def similar(previous, current):
     mask = delta.point(lambda x: 255 if x > 14 else 0)
     tiles = mask.resize((40, 24), Image.Resampling.BOX)
     return tiles.point(lambda x: x if x > 8 else 0).getbbox() is None
+
+
+@dataclass
+class FrameSample:
+    when: float
+    codes: tuple
+    size: tuple
+    planes: tuple
+    source: tuple | None = None
+    reference: tuple | None = None
 
 
 class FramePolicy:
@@ -58,9 +69,12 @@ class FramePolicy:
                         planes = (light, blue.resize((80, 48), Image.Resampling.BOX),
                                   red.resize((80, 48), Image.Resampling.BOX))
                         now = self.clock()
-                        sample = (now, tuple(codes), image.size, planes)
-                        match = bool(old and now-old[0] < 1200 and old[1:3] == sample[1:3]
-                                     and all(similar(a, b) for a, b in zip(old[3], planes)))
+                        sample = FrameSample(now, tuple(codes), image.size, planes)
+                        match = bool(old and now-old.when < 1200 and old.codes == sample.codes
+                                     and old.size == sample.size
+                                     and all(similar(a, b) for a, b in zip(old.planes, planes)))
+                        if match:
+                            sample.reference = old.source
                 if resize and max(image.size) > self.edge:
                     image.thumbnail((self.edge, self.edge), Image.Resampling.LANCZOS)
                     buf = BytesIO()

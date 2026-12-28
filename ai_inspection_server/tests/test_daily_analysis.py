@@ -51,19 +51,19 @@ def test_per_rule_scope_and_deduplication(tmp_path, monkeypatch):
     assert daily_analysis.summary([dict(id="b")], now)["by_rule"]["fire"]["violation"] == 5
 
 
-def test_unchanged_is_aggregate_only(tmp_path, monkeypatch):
+def test_unchanged_is_counted_once_per_plot(tmp_path, monkeypatch):
     path = tmp_path / "rounds.db"
     monkeypatch.setenv("JUNFA_A15_HISTORY", str(path))
     now = dt.datetime(2026, 12, 21)
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE rounds(point,at,outcome)")
         db.executemany("INSERT INTO rounds VALUES ('a',?,?)", [(clock.to_ms(now), s)
-                       for s in ("画面未变", "正常", "分析失败", "截图失败")])
+                       for s in ("画面未变", "正常", "分析失败", "截图失败", "无相关图像")])
     db.close()
     groups = {"甲": {}}
     data = daily_analysis.summary([dict(id="a",plot="甲")]*2, now, groups)
     assert data["unchanged"] == data["success"] == 1 and data["total"] == 2
-    assert groups["甲"]["daily_analysis"] == dict(success=1, total=2)
+    assert groups["甲"]["daily_analysis"] == dict(success=1, total=2, unchanged=1, no_image=1)
 
 
 def test_compare_adjacent_windows(tmp_path, monkeypatch, capsys):
