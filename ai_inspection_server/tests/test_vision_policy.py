@@ -127,7 +127,11 @@ def test_normal_baseline_expires_and_cannot_skip_twice():
 def test_non_routine_keeps_original_even_in_mixed_task(extra):
     raw = image()
     policy = FramePolicy("skip", 960)
-    assert policy.prepare("a", raw, ["20260624003", extra]) == (raw, None, False)
+    codes = ["20260624003", extra]
+    original, sample, match = policy.prepare("a", raw, codes)
+    assert original == raw and sample and not match
+    policy.normal("a", sample)
+    assert policy.prepare("a", raw, codes)[2]
     assert FramePolicy().prepare("a", raw, ["20260624003"]) == (raw, None, False)
 
 
@@ -140,3 +144,39 @@ def test_spill_requires_allowlist_capacity_and_rate():
     assert spill.select(1, group) == "remote"
     assert spill.select(1, group) is None
     group.release(ticket)
+
+
+def test_all_codes_and_switch_off():
+    policy = FramePolicy("skip")
+    raw = image()
+    codes = ["fire"]
+    _, sample, match = policy.prepare("a", raw, codes)
+    assert not match and sample
+    policy.normal("a", sample)
+    assert not policy.prepare("a", raw, ["water"])[2]
+    policy.normal("a", sample)
+    assert policy.prepare("a", raw, codes)[2]
+    policy.normal("a", sample)
+    policy.mode = "off"
+    assert policy.prepare("a", raw, codes) == (raw, None, False)
+
+
+def test_blank_invalid_and_changed_colour_must_go_to_ai():
+    policy = FramePolicy("skip")
+    buf = BytesIO()
+    Image.new("RGB", (320,192), "gray").save(buf, "JPEG")
+    for raw in (buf.getvalue(), b"bad"):
+        _, sample, _ = policy.prepare("id", raw, ["custom"])
+        policy.normal("id", sample)
+        assert not policy.prepare("id", raw, ["custom"])[2]
+
+    for colour in ((255, 0, 0), (0, 130, 0)):
+        im = Image.open(BytesIO(image()))
+        ImageDraw.Draw(im).rectangle((300, 300, 600, 600), fill=colour)
+        buf = BytesIO()
+        im.save(buf, "PNG")
+        _, sample, matched = policy.prepare("id", buf.getvalue(), ["custom"])
+        assert sample and not matched
+        policy.normal("id", sample)
+    policy.discard("id")
+    assert not policy.prepare("id", buf.getvalue(), ["custom"])[2]

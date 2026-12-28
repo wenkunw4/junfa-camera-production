@@ -19,6 +19,7 @@ def test_fleet_pipeline(tmp_path,monkeypatch):
     monkeypatch.setenv("JUNFA_A15_HISTORY",str(tmp_path/"rounds.db"))
     monkeypatch.setenv("JUNFA_FLEET_ROOT",str(tmp_path))
     monkeypatch.setattr(fleet,"ROOT",tmp_path)
+    monkeypatch.delenv("JUNFA_FLEET_CHANGE", raising=False)
     site=fleet.Site(dict(id=7,plot="标准",sub_plot="子"),"test")
     model={"厂商":"custom","模型版本":"vision","接口地址":"https://example.org/v1","API KEY":"dummy"}
     pkg=dict(plot="标准",sub_plot="子",enabled=True,model=dict(fields=model),
@@ -29,6 +30,7 @@ def test_fleet_pipeline(tmp_path,monkeypatch):
     monkeypatch.setattr(fleet,"get_ai_provider",lambda _:SimpleNamespace(analyze=lambda *a,**k:AIResult("正常","ok","{}")))
     now=time.time()
     site.apply(site.refresh(),now)
+    assert site.inspector.frame_policy.mode == "skip"
     assert site.cfg.plot_key()==("标准","子")
     due, interval, _ = site.schedule["abc"]
     assert interval == 600 and now <= due < now + interval
@@ -168,9 +170,22 @@ def test_vllm_static_and_high_risk(tmp_path, monkeypatch):
     run()
     assert len(calls) == 3 and fleet.VLLM.unchanged == 1 and fleet.VLLM.would_skip == 2
     codes[:] = ["20260624002-FIRE"]
+    inspector.frame_policy.mode = "skip"
+    inspector._ai.fleet_limit.pipeline = fleet.ModelPipeline(2, 1)
+    events = ["open"]
+    inspector._hub = SimpleNamespace(list_open=lambda key: events)
+    monkeypatch.setattr(fleet.observation, "report", SimpleNamespace(event_key="a"), raising=False)
     run()
     run()
     assert len(calls) == 5 and calls[-1][0] == photo.read_bytes()
+    events.clear()
+    with pytest.raises(fleet.UnchangedFrame):
+        run()
+    run()
+    assert len(calls) == 6
+    inspector._hub.list_open = lambda key: 1/0
+    run()
+    assert len(calls) == 7
     monkeypatch.delenv("JUNFA_SPILL_OWNERS", raising=False)
     assert fleet.make_spillover() is None
     monkeypatch.setenv("JUNFA_SPILL_OWNERS", "1")

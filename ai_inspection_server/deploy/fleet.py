@@ -127,6 +127,13 @@ class FleetInspector(Inspector):
         if not pipeline:
             return super()._analyze_scenes(point_id, image_path, codes, rules, tagged, provider=provider)
         data, sample, match = policy.prepare(point_id, self._read_image_bytes(image_path), codes)
+        if match and self._hub is not None:
+            key = getattr(getattr(observation, "report", None), "event_key", None)
+            try:
+                match = bool(key) and not self._hub.list_open(key)
+            except Exception:
+                log.warning("未能核实点位未闭环事件，继续分析 %s", point_id)
+                match = False
         if match:
             with pipeline.condition:
                 pipeline.would_skip += 1
@@ -225,7 +232,7 @@ class Site:
                 edge = int(os.getenv("JUNFA_FLEET_EDGE", os.getenv("JUNFA_VLLM_EDGE", "1280")))
             except ValueError:
                 edge = 0
-            change = os.getenv("JUNFA_VLLM_CHANGE", "off") if options.get("vllm") else "off"
+            change = "skip" if os.getenv("JUNFA_FLEET_CHANGE", "skip") == "skip" else "off"
             self.inspector.frame_policy = FramePolicy(change,
                                                       edge if 960 <= edge <= 4096 else 0)
             if provider:
@@ -325,6 +332,7 @@ def main():
     signal.signal(signal.SIGTERM,lambda *_:STOP.set())
     running,sites,enabled = {},{},{}
     started = time.time()
+    log.info("全盘画面变化检测 %s", os.getenv("JUNFA_FLEET_CHANGE", "skip"))
     snapshot = 0
     previous_snapshot = None
     check = last = report = turn = 0
@@ -348,6 +356,8 @@ def main():
                         site,key,window,stats=running.pop(task)
                         if hasattr(stats, "pipeline"):
                             stats.pipeline.pending -= 1
+                        if task.exception() or not stats.screenshot_success:
+                            site.inspector.frame_policy.discard(key)
                         window.finish(now, stats, task.exception() is not None)
                         site.limit.record(stats)
                         site.busy.discard(key)

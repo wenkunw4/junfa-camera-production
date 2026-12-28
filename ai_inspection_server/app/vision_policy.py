@@ -5,7 +5,7 @@ from threading import Lock
 
 from PIL import Image, ImageChops, ImageStat
 
-# Positive allowlist: unknown, legacy composite, fire and flood always use full input.
+# Only controls resizing and optional spillover, never comparison.
 ROUTINE = frozenset(("20260624002-PARK", "20260624003"))
 
 
@@ -33,10 +33,16 @@ class FramePolicy:
         self.history = {}
         self.lock = Lock()
 
+    def discard(self, point):
+        with self.lock:
+            self.history.pop(point, None)
+
     def prepare(self, point, data, codes):
         with self.lock:
             old = self.history.pop(point, None)
-        if not routine(codes) or (not self.edge and self.mode == "off"):
+        resize = self.edge and routine(codes)
+        compare = self.mode in ("shadow", "skip")
+        if not resize and not compare:
             return data, None, False
         try:
             with Image.open(BytesIO(data)) as image:
@@ -44,13 +50,18 @@ class FramePolicy:
                     return data, None, False
                 sample = None
                 match = False
-                if self.mode in ("shadow", "skip"):
-                    thumb = image.convert("L").resize((320, 192), Image.Resampling.BOX)
-                    now = self.clock()
-                    sample = (now, tuple(codes), image.size, thumb)
-                    match = bool(old and now-old[0] < 1200 and old[1:3] == sample[1:3]
-                                 and ImageStat.Stat(thumb).stddev[0] >= 12 and similar(old[3], thumb))
-                if self.edge and max(image.size) > self.edge:
+                if compare:
+                    # Retain full thumbnail luminance and smaller colour planes.
+                    thumb = image.resize((320, 192), Image.Resampling.BOX)
+                    light, blue, red = thumb.convert("YCbCr").split()
+                    if ImageStat.Stat(light).stddev[0] >= 12:
+                        planes = (light, blue.resize((80, 48), Image.Resampling.BOX),
+                                  red.resize((80, 48), Image.Resampling.BOX))
+                        now = self.clock()
+                        sample = (now, tuple(codes), image.size, planes)
+                        match = bool(old and now-old[0] < 1200 and old[1:3] == sample[1:3]
+                                     and all(similar(a, b) for a, b in zip(old[3], planes)))
+                if resize and max(image.size) > self.edge:
                     image.thumbnail((self.edge, self.edge), Image.Resampling.LANCZOS)
                     buf = BytesIO()
                     image.convert("RGB").save(buf, "JPEG", quality=88)

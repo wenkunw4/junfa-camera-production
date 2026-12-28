@@ -31,8 +31,12 @@ window.TwinDisplay=(()=>{
     const columns=analysis?['分析轮次','明确结论','未获明确结论','成功率']:
       online?['接入总数','在线','离线','待确认','在线率']:cameras?['在线','离线','待确认','接入总数']:
       closure?['今日识别','待确认','处理中','已闭环','闭环率']:['待确认','处理中','已闭环','今日识别'];
-    const note=analysis?'今日明确结论 ÷ 已结束分析轮次，含无法判断和分析失败，不含截图失败。':
+    const note=analysis?'今日明确结论 ÷ 已结束分析轮次，含无法判断和分析失败，不含截图失败和画面未变。':
       cameras?'离线包含资料不全及客户端未上线。':'按今日首次报警统计，排除误判。闭环率为已闭环数 ÷ 今日识别数。';
+    const daily=s.daily_analysis;
+    const skipped=daily?.unchanged||0;
+    const evaluated=(daily?.total||0)+skipped;
+    const changeNote=analysis&&daily?'<p>今日筛选范围合计 · 画面未变跳过 <b>'+number(skipped)+'</b> 轮 · 跳过率 <b>'+(evaluated?(100*skipped/evaluated).toFixed(2)+'%':'—')+'</b>（跳过轮次 ÷ 分析及跳过轮次）</p>':'';
     const values=r=>{
       if(online) return [r.total,r.healthy,r.offline_total,r.unknown,r.total?100*r.healthy/r.total:null];
       if(cameras) return [r.healthy,r.offline_total,r.unknown,r.total];
@@ -53,7 +57,7 @@ window.TwinDisplay=(()=>{
     const scope=['project','plot','sub-plot'].map(id=>document.getElementById(id)?.value)
       .filter(Boolean).map(v=>v==='__none__'?'空子地块':v).join(' / ')||'全部标准地块';
     display(title+' · 地块明细',`<section class="plot-breakdown">
-      <p>${e(scope)} · ${rows.length} 个地块　${note}</p>
+      <p>${e(scope)} · ${rows.length} 个地块　${note}</p>${changeNote}
       <input type="search" placeholder="搜索标准地块" aria-label="搜索标准地块">
       <div><table><thead><tr><th>标准地块</th>${columns.map(c=>'<th><button type="button">'+c+'</button></th>').join('')}</tr></thead>
       <tbody></tbody><tfoot><tr><th>看板合计</th>${cells(values(s))}</tr></tfoot></table></div></section>`);
@@ -88,7 +92,7 @@ window.TwinDisplay=(()=>{
     const panels=[['在管小区',number(sites.length),'个','覆盖 '+count+' 个行政区'],
       ['接入摄像头',number(info.n),'路','在线 '+number(s.healthy)+' 路'],
       ['设备在线率',score?.toFixed(2)??'—',score==null?'':'%','离线 '+number(s.offline_total)+' · 待确认 '+number(s.unknown)],
-      ['今日分析成功率',a?.total?(100*a.success/a.total).toFixed(2):'—',a?.total?'%':'',a?'明确 '+number(a.success)+' / '+number(a.total)+' 轮':'分析记录暂不可用'],
+      ['今日分析成功率',a?.total?(100*a.success/a.total).toFixed(2):'—',a?.total?'%':'',a?.unchanged?'未变跳过 '+number(a.unchanged)+' 轮':a?'明确 '+number(a.success)+' / '+number(a.total)+' 轮':'分析记录暂不可用'],
       ['今日识别事件',number(day.detected),'件','首次报警 · 已排除误判'],
       ['事件闭环率',closed??'—',closed?'%':'','按今日识别事件统计']];
     $('kpi').innerHTML=panels.map(([title,value,unit,note],i)=>'<button class="twin-panel" style="--accent:'+['#4ca9ff','#22d1d1','#43d4aa','#b79aff','#ffbe45','#43d4aa'][i]+'"><span>'+title+'</span><div><b>'+value+'</b> '+unit+(note?'<small>'+note+'</small>':'')+'</div></button>').join('');

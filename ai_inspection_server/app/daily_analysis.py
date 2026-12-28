@@ -40,18 +40,19 @@ def summary(rows, now, groups=None):
                         batch = missing[i:i+400]
                         marks = ",".join("?" for _ in batch)
                         result = conn.execute(
-                            "SELECT point, SUM(outcome IN ('正常','违规')), COUNT(*) FROM rounds "
+                            "SELECT point, SUM(outcome IN ('正常','违规')), COUNT(*) - SUM(outcome='画面未变'), "
+                            "SUM(outcome='画面未变') FROM rounds "
                             f"WHERE point IN ({marks}) AND at>=? AND at<? "
-                            "AND outcome IN ('正常','违规','无法判断','分析失败') GROUP BY point",
+                            "AND outcome IN ('正常','违规','无法判断','分析失败','画面未变') GROUP BY point",
                             (*batch, start, start+86400000))
-                        found = {point:(ok, total) for point, ok, total in result}
+                        found = {point:(ok, total, skipped) for point, ok, total, skipped in result}
                         if with_scenes:
                             counters = conn.execute(
                                 "SELECT point,code,normal,violation,uncertain,failed FROM scene_day "
                                 f"WHERE point IN ({marks}) AND day=?", (*batch, (start+28800000)//86400000))
                             for point, code, *counts in counters:
                                 _by_scene.setdefault(point, {})[code] = counts
-                        _cache.update((point, found.get(point, (0, 0))) for point in batch)
+                        _cache.update((point, found.get(point, (0, 0, 0))) for point in batch)
             result = dict(day=day.isoformat(), success=0, total=0)
             for row in rows:
                 point = row["id"]
@@ -62,7 +63,9 @@ def summary(rows, now, groups=None):
                     stats = result.setdefault("by_rule", {}).setdefault(code, dict(normal=0, violation=0, uncertain=0, failed=0))
                     for key, count in zip(("normal","violation","uncertain","failed"), values):
                         stats[key] += count
-                ok, total = _cache[point]
+                ok, total, skipped = _cache[point]
+                if skipped:
+                    result["unchanged"] = result.get("unchanged", 0) + skipped
                 result["success"] += ok
                 result["total"] += total
                 if groups is not None:

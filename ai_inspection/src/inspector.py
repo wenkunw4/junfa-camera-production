@@ -458,6 +458,7 @@ class Inspector:
                 _report_runtime(point_id, "online", "ai_pending")
                 if staged:
                     report.frame_path = cap.file_path
+                    report.event_key = point_auto or point_name
                 q_ai_in.put((point, cap, codes, rule, point_name,
                              record_mode, point_auto, rule_auto))
 

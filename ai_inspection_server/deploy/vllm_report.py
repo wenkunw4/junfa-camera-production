@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime
 import argparse
 import gzip
+import os
 import json
 from pathlib import Path
 import re
@@ -80,10 +81,47 @@ def engine(logs, seconds):
     print("OOM相关日志", len(re.findall("out of memory|OutOfMemoryError", logs, re.I)))
 
 
+def compare_report(start, end):
+    """Compare two equal fleet-wide windows, even across midnight."""
+    root = Path(os.getenv("JUNFA_FLEET_ROOT", ROOT / "fleet"))
+    duration = end - start
+    if duration <= 0 or end > time.time():
+        raise SystemExit("请选择已经结束的有效时间段")
+    buckets = [Counter(), Counter()]
+    path = root.parent / "rounds.db"
+    with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro", uri=True, timeout=5)) as db:
+        first, last = db.execute("SELECT (SELECT MIN(rowid) FROM rounds), MAX(rowid) FROM rounds").fetchone()
+        if first is None:
+            raise SystemExit("暂无巡检记录")
+        # Keep read transactions short to avoid blocking patrol writers.
+        lo = first - 1
+        while lo < last:
+            hi = min(lo+10000, last)
+            for window, outcome, count in db.execute(
+                    "SELECT at>=?,outcome,COUNT(*) FROM rounds WHERE rowid>? AND rowid<=? "
+                    "AND at>=? AND at<? GROUP BY 1,2",
+                    (start*1000, lo, hi, (start-duration)*1000, end*1000)):
+                buckets[window][outcome] += count
+            lo = hi
+    for begin, counts in zip((start-duration, start), buckets):
+        skipped = counts["画面未变"]
+        ok = counts["正常"] + counts["违规"]
+        attempted = sum(counts.values()) - skipped - counts["截图失败"]
+        print("全盘", datetime.fromtimestamp(begin), "至", datetime.fromtimestamp(begin+duration))
+        print("巡检轮次", dict(counts))
+        print("画面未变跳过", skipped, "跳过率", "%.2f%%" % (100*skipped/(attempted+skipped)) if attempted+skipped else "—")
+        print("明确结论率", "%.2f%%" % (100*ok/attempted) if attempted else "—",
+              "有效分析 %.2f 张/分钟" % (60*ok/duration))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--all", action="store_true", help="按推理服务分别统计全部巡检")
+    parser.add_argument("--compare", nargs=2, type=datetime.fromisoformat, metavar=("START", "END"),
+                        help="汇总指定时间段和此前等长时间段，使用服务器本地时间")
     args = parser.parse_args()
+    if args.compare:
+        return compare_report(*(int(t.timestamp()) for t in args.compare))
     proc, before = snapshot(args.all)
     start = int(time.time())
     t = time.monotonic()
