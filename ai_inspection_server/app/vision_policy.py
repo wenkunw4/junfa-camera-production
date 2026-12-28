@@ -1,5 +1,9 @@
 """Optional, bounded, per-site image comparison. Never manufacture an AI result."""
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
+import logging
+
+from . import frame_change
 from io import BytesIO
 from time import monotonic
 from threading import Lock
@@ -36,6 +40,9 @@ class FrameSample:
     reference: tuple | None = None
     anchor: tuple | None = None
     decision: str = "无基准"
+    fine: tuple = ()
+    past: tuple = ()
+    glyphs: Counter = field(default_factory=Counter)
 
 
 class FramePolicy:
@@ -72,19 +79,28 @@ class FramePolicy:
                                   red.resize((80, 48), Image.Resampling.BOX))
                         now = self.clock()
                         sample = FrameSample(now, tuple(codes), image.size, planes)
+                        sample.fine = (frame_change.pack(blue), frame_change.pack(red))
                         if old:
                             if old.codes != sample.codes or old.size != sample.size:
                                 sample.decision = "配置或尺寸变化"
-                            elif not all(similar(a, b) for a, b in zip(old.planes, planes)):
-                                sample.decision = "相邻帧变化"
-                            elif old.anchor and not all(similar(a, b) for a, b in zip(old.anchor, planes)):
-                                sample.decision = "累积变化"
                             else:
-                                match = True
-                                sample.decision = "未变"
-                                sample.reference = old.source
-                                # Keep only the last normal planes, never a chain of samples.
-                                sample.anchor = old.anchor or old.planes
+                                try:
+                                    current = planes + sample.fine
+                                    prior = old.planes + old.fine
+                                    sample.glyphs = old.glyphs.copy()
+                                    sample.past = (*old.past[-1:], frame_change.pack(old.planes[0]))
+                                    sample.decision = frame_change.compare(
+                                        prior, current, old.past, sample.glyphs)
+                                    if sample.decision == "未变" and old.anchor:
+                                        if frame_change.compare(old.anchor, current, history=old.glyphs.copy()) != "未变":
+                                            sample.decision = "累积变化"
+                                    if sample.decision == "未变":
+                                        match = True
+                                        sample.reference = old.source
+                                        sample.anchor = old.anchor or prior
+                                except Exception:
+                                    logging.getLogger(__name__).exception("画面比对异常，继续分析")
+                                    sample.decision = "比对异常"
                 if resize and max(image.size) > self.edge:
                     image.thumbnail((self.edge, self.edge), Image.Resampling.LANCZOS)
                     buf = BytesIO()

@@ -193,8 +193,42 @@ def test_consecutive_skips_compare_previous_and_detect_cumulative_drift():
     first, match = sample(0)
     assert not match
     policy.normal("p", first)
-    prev, match = sample(1)
+    prev, match = sample(10)
     assert match
     policy.remember("p", prev)
-    current, match = sample(2)
+    current, match = sample(20)
     assert not match and current.decision == "累积变化"
+
+
+@pytest.mark.parametrize("color", [(255, 60, 60), (25, 25, 25)])
+def test_small_object_after_unlimited_skips(color):
+    now = [0]
+    policy = FramePolicy("skip", clock=lambda: now[0])
+    def frame(obj):
+        im = Image.new("RGB", (1280,720), (120,)*3)
+        draw = ImageDraw.Draw(im)
+        draw.rectangle((0,0,400,600), fill="white")
+        if obj:
+            draw.rectangle((653,513,662,522), fill=color)
+        buf = BytesIO()
+        im.save(buf, "JPEG", quality=90)
+        return policy.prepare("p", buf.getvalue(), ["fire","flood"])[1:]
+    sample, match = frame(False)
+    policy.normal("p",sample)
+    for i in range(5):
+        now[0] += 86400
+        sample, match = frame(False)
+        assert match and len(sample.past) <= 2
+        policy.remember("p",sample)
+    sample, match = frame(True)
+    assert not match and sample.decision.startswith("细小")
+
+
+def test_comparison_exception_analyzes_and_consumes_old_baseline(monkeypatch):
+    policy = FramePolicy("skip")
+    raw = image()
+    policy.normal("p",policy.prepare("p",raw,["x"])[1])
+    monkeypatch.setattr("app.frame_change.compare",lambda *a: 1/0)
+    data, sample, match = policy.prepare("p",raw,["x"])
+    assert data == raw and not match and sample.decision == "比对异常"
+    assert policy.prepare("p",raw,["x"])[1].decision == "无基准"

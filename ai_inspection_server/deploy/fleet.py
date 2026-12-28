@@ -345,7 +345,7 @@ def main():
     signal.signal(signal.SIGTERM,lambda *_:STOP.set())
     running,sites,enabled = {},{},{}
     started = time.time()
-    log.info("全盘画面变化检测 %s", os.getenv("JUNFA_FLEET_CHANGE", "skip"))
+    log.info("全盘画面变化检测 %s V4.1", os.getenv("JUNFA_FLEET_CHANGE", "skip"))
     snapshot = 0
     previous_snapshot = None
     check = last = report = turn = 0
@@ -428,7 +428,7 @@ def main():
                         reasons = dict(COMPARE_COUNTS)
                         COMPARE_COUNTS.clear()
                     if reasons:
-                        log.info("画面比对本周期 %s", reasons)
+                        log.info("画面比对本周期 %s V4.1", reasons)
                     log.info("vLLM 巡检调度 %s", VLLM.snapshot())
                     previous_snapshot = publish(ROOT, sites, enabled, started, now, FIELDS, previous_snapshot)
                     snapshot = now + 60
