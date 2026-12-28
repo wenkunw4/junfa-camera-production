@@ -299,3 +299,19 @@
 #overview-3d-panel.twin-light #twin-frequency button.tf-bar{background:#d3f2ed;color:#0e554f}
 #twin-modal .plot-breakdown [data-tag]{padding:0;color:#42dfcc;text-align:left;cursor:pointer}
 #overview-3d-panel.twin-light #twin-modal .plot-breakdown [data-tag]{color:#076f62}
+
+#twin-modal .skip-link,#twin-modal .skip-detail button{color:#47dfca;border:1px solid #40978988;border-radius:6px;padding:3px 10px;background:#25bba41a}
+#twin-modal:has(.skip-detail){width:min(1440px,94cqw)}
+.skip-detail{padding-top:12px;font-size:14px}
+.skip-back{margin-right:16px}
+.skip-detail [role=status]{margin:12px 0;opacity:.85}
+.skip-selector{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px}
+.skip-selector select{min-width:0;color:inherit;background:transparent;border:1px solid #40978988;border-radius:6px;padding:8px}
+.skip-selector option{background:#102739;color:white}
+.skip-selector button:disabled{opacity:.4}
+.skip-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.skip-pair figure{margin:0;background:#40978914;border-radius:8px;overflow:hidden}
+.skip-pair figcaption{padding:6px 12px}
+.skip-pair img{display:block;width:100%;object-fit:contain;max-height:54vh;min-height:54px}
+#overview-3d-panel.twin-light #twin-modal :is(.skip-link,.skip-detail button){color:#00695e}
+@container(max-width:800px){.skip-pair{grid-template-columns:1fr}.skip-pair img{max-height:30vh}}

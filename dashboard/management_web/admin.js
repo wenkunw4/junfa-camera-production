@@ -588,10 +588,10 @@ if (typeof document !== 'undefined') (() => {
             fig.append(cap,img);frames.append(fig);
             img.src='/api/manage/cameras/'+encodeURIComponent(row.id)+'/rounds/'+item.seq+'/image?at='+item.at+'&marked='+Number(marked);
           };
-          if(base)frame(base,base.exact?'比对基准 · AI 正常':'上一轮正常截图 · 仅供参考',false);
+          if(base)frame(base,base.exact?'上一轮 · 比对基准':'上一轮正常截图 · 仅供参考',false);
           if(r.has_image)frame(r,r.outcome==='画面未变'?'本轮截图 · 已跳过':'本轮截图',mark);
           if(r.outcome==='画面未变'){
-            find('p').textContent+=base?(base.exact?' · 两图为实际比对轮次的预览图':' · 缺少基准编号，无法确认实际比对图'):' · 基准图未留存或已超出最近 10 轮';
+            find('p').textContent+=base?(base.exact?' · 两图为实际比对轮次的预览图':' · 缺少基准编号，无法确认实际比对图'):' · 仅保留最新一组跳过对比图';
           }
         };
         find('[data-prev]').onclick=()=>show(index+1);

@@ -155,3 +155,14 @@ def test_map_geo_and_meta_permissions_and_aggregation(management, monkeypatch):
     app.dependency_overrides[load_user] = lambda: CurrentUser(3, "viewer", "viewer", False, [])
     assert client.get("/api/manage/map-geo").status_code == 403
     assert client.get("/api/manage/map-meta").status_code == 403
+
+
+def test_skip_detail_admin_only_and_fresh(management):
+    app, client, request, _ = management
+    app.state.management_reader = Mock(side_effect=AssertionError("must read live evidence"))
+    result = client.get("/api/manage/camera-skips", params={"plot":"甲", "sub_plot":""})
+    assert result.status_code == 200 and result.headers["cache-control"] == "no-store"
+    assert request.call_args.kwargs["params"] == {"plot":"甲", "sub_plot":""}
+    app.dependency_overrides[load_user] = lambda: CurrentUser(
+        2, "reader", "overview", False, [], source="camera_feishu")
+    assert client.get("/api/manage/camera-skips?plot=x").status_code == 403

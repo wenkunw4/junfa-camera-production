@@ -29,6 +29,54 @@ window.TwinDisplay=(()=>{
     const skipped=stats.unchanged||0, attempts=stats.total+(stats.no_image||0), rounds=attempts+skipped;
     return [rounds,attempts,skipped,rounds?100*skipped/rounds:null];
   }
+  const skipPercent=v=>v>0&&v<.01?'<0.01':v.toFixed(2);
+  async function showSkips(panel,trigger,plot,sub){
+    const page=document.createElement('section');
+    page.className='skip-detail';
+    panel.hidden=true;
+    panel.after(page);
+    page.innerHTML='<button type="button" class="skip-back">‹ 返回地块列表</button><b></b><div role="status">正在读取今日跳过记录…</div><div class="skip-selector"></div><div class="skip-pair"></div>';
+    page.querySelector('b').textContent=plot||'未填写标准地块';
+    const back=page.querySelector('button'), status=page.querySelector('[role=status]');
+    back.onclick=()=>{page.remove();panel.hidden=false;trigger.focus()};
+    back.focus();
+    const params=new URLSearchParams({plot});
+    if(sub)params.set('sub_plot',sub==='__none__'?'':sub);
+    try{
+      const response=await fetch('/api/manage/camera-skips?'+params,{cache:'no-store'});
+      if(!response.ok){
+        status.textContent=response.status===403?'当前账号没有点位截图查看权限。':'读取失败，请返回重试。';
+        return;
+      }
+      const {rows}=await response.json();
+      if(!page.isConnected)return;
+      if(!rows.length){status.textContent='当前范围今日暂无跳过记录，请刷新看板。';return}
+      const stamp=t=>new Date(t).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+      status.textContent=rows.length+' 个点位 · 今日累计跳过 '+number(rows.reduce((n,r)=>n+r.count,0))+' 轮 · 每个点位只显示最新一组';
+      const picker=page.querySelector('.skip-selector'), pair=page.querySelector('.skip-pair');
+      picker.innerHTML='<button type="button">上一点位</button><select aria-label="选择跳过的点位"></select><button type="button">下一点位</button>';
+      const [prev,select,next]=picker.children;
+      rows.forEach((r,i)=>select.add(new Option([r.sub,r.name,r.code||r.id,'跳过 '+r.count+' 次',stamp(r.at)].filter(Boolean).join(' · '),i)));
+      function draw(i){
+        const r=rows[i];
+        select.selectedIndex=i;prev.disabled=i===0;next.disabled=i===rows.length-1;
+        pair.replaceChildren();
+        if(!r.baseline){pair.textContent='本轮缺少完整的对比截图，可能已轮转或未留图。';return}
+        for(const [frame,label] of [[r.baseline,'上一轮 · 比对基准'],[r,'本轮 · 未变跳过']]){
+          const fig=document.createElement('figure'),cap=document.createElement('figcaption'),img=new Image();
+          cap.textContent=label+'　'+stamp(frame.at);
+          img.alt=label;
+          img.onerror=()=>{img.alt='图片已更新或暂不可用，请返回重试'};
+          img.src='/api/manage/cameras/'+encodeURIComponent(r.id)+'/rounds/'+frame.seq+'/image?at='+frame.at+'&marked=0';
+          fig.append(cap,img);pair.append(fig);
+        }
+      }
+      prev.onclick=()=>draw(select.selectedIndex-1);
+      next.onclick=()=>draw(select.selectedIndex+1);
+      select.onchange=()=>draw(select.selectedIndex);
+      draw(0);
+    }catch{status.textContent='读取失败，请返回重试。'}
+  }
   function plotDetail(data,kind,display) {
     const saving=kind==='skip'||kind==='saved';
     const online=kind==='online';
@@ -50,13 +98,16 @@ window.TwinDisplay=(()=>{
       return closure?[detected,awaiting,processing,closed,detected?100*closed/detected:null]:
         [awaiting,processing,closed,detected];
     };
-    const cells=items=>items.map((v,i)=>{
+    const cells=(items,row)=>items.map((v,i)=>{
       const rate=(saving||analysis||online||closure)&&i===items.length-1;
-      return '<td>'+(rate&&v!=null?v.toFixed(closure?1:2)+'%':number(v))+'</td>';
+      const value=rate&&v!=null?(saving?e(skipPercent(v)):v.toFixed(closure?1:2))+'%':number(v);
+      if(saving&&row&&row.items[2]>0&&i===2)
+        return '<td><button type="button" class="skip-link" data-skip-index="'+row.index+'">'+value+' · 查看对比 ›</button></td>';
+      return '<td>'+value+'</td>';
     }).join('');
-    const rows=data.sites.map(r=>({name:r.plot||'未填写标准地块',items:values(r)}));
+    const rows=data.sites.map((r,index)=>({index,name:r.plot||'未填写标准地块',items:values(r)}));
     let sort=kind==='saved'?2:columns.length-1, asc=analysis||online||closure;
-    const rowHtml=list=>list.map(r=>'<tr><th scope="row">'+e(r.name)+'</th>'+cells(r.items)+'</tr>').join('');
+    const rowHtml=list=>list.map(r=>'<tr><th scope="row">'+e(r.name)+'</th>'+cells(r.items,r)+'</tr>').join('');
     const scope=['project','plot','sub-plot'].map(id=>document.getElementById(id)?.value)
       .filter(Boolean).map(v=>v==='__none__'?'空子地块':v).join(' / ')||'全部标准地块';
     display(title+' · 地块明细',`<section class="plot-breakdown">
@@ -81,6 +132,13 @@ window.TwinDisplay=(()=>{
       panel.querySelector('tbody').innerHTML=rowHtml(visible)||'<tr><td colspan="'+(columns.length+1)+'">没有匹配的地块</td></tr>';
     }
     buttons.forEach((btn,i)=>btn.onclick=()=>{asc=sort===i?!asc:false;sort=i;draw()});
+    if(saving){
+      const sub=document.getElementById('sub-plot')?.value;
+      panel.onclick=ev=>{
+        const button=ev.target.closest('[data-skip-index]');
+        if(button)showSkips(panel,button,data.sites[Number(button.dataset.skipIndex)].plot||'',sub);
+      };
+    }
     search.oninput=draw;
     draw();
   }
@@ -97,7 +155,7 @@ window.TwinDisplay=(()=>{
       ['接入摄像头',number(info.n),'路','在线 '+number(s.healthy)+' 路'],
       ['设备在线率',score?.toFixed(2)??'—',score==null?'':'%','离线 '+number(s.offline_total)+' · 待确认 '+number(s.unknown)],
       ['今日分析成功率',a?.total?(100*a.success/a.total).toFixed(2):'—',a?.total?'%':'',a?'明确 '+number(a.success)+' / '+number(a.total)+' 轮':'分析记录暂不可用'],
-      ['今日画面跳过率',skipRate?.toFixed(2)??'—',skipRate==null?'':'%',a?'可分析 '+number(eligible)+' 轮':'分析记录暂不可用'],
+      ['今日画面跳过率',skipRate==null?'—':e(skipPercent(skipRate)),skipRate==null?'':'%',a?'可分析 '+number(eligible)+' 轮':'分析记录暂不可用'],
       ['今日节省 AI 调用',number(saved),a?'次':'','按未变跳过轮次估算'],
       ['今日识别事件',number(day.detected),'件','首次报警 · 已排除误判'],
       ['事件闭环率',closed??'—',closed?'%':'','按今日识别事件统计']];

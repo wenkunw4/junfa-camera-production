@@ -27,25 +27,67 @@ def recent(path, point):
     for row in rows:
         key = row["seq"], row["at"]
         row.update(has_image=key in ready, marked=ready.get(key, False))
-    normals = {(r["seq"], r["at"]): r for r in rows if r["has_image"] and r["outcome"] == "正常"}
-    for i, row in enumerate(rows):
-        if row["outcome"] != "画面未变" or not row["has_image"]:
-            continue
-        key = row["seq"], row["at"]
-        ref = pairs.get(key)
-        # Never represent an inferred older frame as the actual comparison baseline.
-        if ref is None and i+1 < len(rows):
-            previous = rows[i+1]
-            ref = previous["seq"], previous["at"]
-        if ref in normals and ref[0] < row["seq"]:
-            row["baseline"] = dict(seq=ref[0], at=ref[1], exact=key in pairs)
+    latest = next((r for r in rows if r["outcome"] == "画面未变"), None)
+    for row in rows:
+        if row["outcome"] == "画面未变" and row is not latest:
+            row.update(has_image=False, marked=False)
+    if latest and latest["has_image"]:
+        ref = pairs.get((latest["seq"], latest["at"]))
+        if ref in ready and ref[0] < latest["seq"]:
+            latest["baseline"] = dict(seq=ref[0], at=ref[1], exact=True)
+        elif ref is None:
+            i = rows.index(latest)
+            if i+1 < len(rows):
+                previous = rows[i+1]
+                if previous["outcome"] == "正常" and previous["has_image"]:
+                    latest["baseline"] = dict(seq=previous["seq"], at=previous["at"], exact=False)
     return rows
 
 
+def latest_skips(path, points, start, end):
+    """One entry per point, no JPEG reads until the user selects a comparison."""
+    if not path.is_file():
+        return []
+    found = []
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True, timeout=2)) as db:
+        for point in points:
+            key = point["record_id"]
+            skips = db.execute("SELECT rowid,at FROM rounds WHERE point=? AND at>=? AND at<? "
+                               "AND outcome='画面未变' ORDER BY at DESC,rowid DESC", (key, start, end)).fetchall()
+            if skips:
+                seq, at = skips[0]
+                found.append(dict(id=key, name=point["name"], code=point["auto_no"], sub=point["sub_plot"],
+                                  seq=seq, at=at, count=len(skips)))
+    side = path.with_suffix(".previews.db")
+    if found and side.is_file():
+        with closing(sqlite3.connect(side.as_uri()+"?mode=ro", uri=True, timeout=2)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='frame_pairs'").fetchone():
+                for item in found:
+                    pair = db.execute(
+                        "SELECT f.base_seq,f.base_at FROM frame_pairs f "
+                        "JOIN previews a ON a.point=f.point AND a.seq=f.seq AND a.at=f.at "
+                        "JOIN previews b ON b.point=f.point AND b.seq=f.base_seq AND b.at=f.base_at "
+                        "WHERE f.point=? AND f.seq=? AND f.at=? AND f.base_seq<f.seq "
+                        "AND a.jpeg IS NOT NULL AND b.jpeg IS NOT NULL",
+                        (item["id"], item["seq"], item["at"])).fetchone()
+                    if pair:
+                        item["baseline"] = dict(seq=pair[0], at=pair[1])
+    return sorted(found, key=lambda item: (item["at"], item["seq"]), reverse=True)
+
+
 def load(path, point, seq, at, marked):
-    if not any(r["seq"] == seq and r["at"] == at and r["has_image"] for r in recent(path, point)):
+    retained = any(r["seq"] == seq and r["at"] == at and r["has_image"] for r in recent(path, point))
+    side = path.with_suffix(".previews.db")
+    if not side.is_file():
         return None
-    with closing(sqlite3.connect(path.with_suffix(".previews.db").as_uri()+"?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(side.as_uri()+"?mode=ro", uri=True)) as db:
+        if not retained:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='frame_pairs'").fetchone():
+                return None
+            pair = db.execute("SELECT seq,at,base_seq,base_at FROM frame_pairs WHERE point=? "
+                              "ORDER BY at DESC,seq DESC LIMIT 1", (point,)).fetchone()
+            if not pair or (seq, at) not in (pair[:2], pair[2:]):
+                return None
         row = db.execute("SELECT jpeg,boxes FROM previews WHERE point=? AND seq=? AND at=?",
                          (point, seq, at)).fetchone()
     if not row:

@@ -1,5 +1,6 @@
 """One bounded scheduler per hub. All sites share the same scheduling policy."""
 import concurrent.futures as futures
+from collections import Counter
 import hashlib
 import json
 import weakref
@@ -35,6 +36,8 @@ log = logging.getLogger("fleet")
 ROOT = fleet_root()
 CONFIG = Path(__file__).with_name("a15-worker.yaml")
 STOP = threading.Event()
+COMPARE_COUNTS = Counter()
+COMPARE_LOCK = threading.Lock()
 
 
 def limit(name, default, maximum):
@@ -137,10 +140,17 @@ class FleetInspector(Inspector):
             except Exception:
                 log.warning("未能核实点位未闭环事件，继续分析 %s", point_id)
                 match = False
+        if policy.mode == "skip":
+            reason = sample.decision if sample else "画质或解码"
+            if not match and reason == "未变":
+                reason = "事件未闭环或状态未知"
+            with COMPARE_LOCK:
+                COMPARE_COUNTS[reason] += 1
         if match:
             with pipeline.condition:
                 pipeline.would_skip += 1
                 if policy.mode == "skip":
+                    policy.remember(point_id, sample)
                     pipeline.unchanged += 1
                     raise UnchangedFrame()
         if pipeline.vllm and SPILL and routine(codes) and observation.report.deadline > time.time() + 20:
@@ -414,6 +424,11 @@ def main():
                              sum(x[0]<now-30 for s in active for x in s.schedule.values()))
                     report=now+30
                 if now >= snapshot:
+                    with COMPARE_LOCK:
+                        reasons = dict(COMPARE_COUNTS)
+                        COMPARE_COUNTS.clear()
+                    if reasons:
+                        log.info("画面比对本周期 %s", reasons)
                     log.info("vLLM 巡检调度 %s", VLLM.snapshot())
                     previous_snapshot = publish(ROOT, sites, enabled, started, now, FIELDS, previous_snapshot)
                     snapshot = now + 60

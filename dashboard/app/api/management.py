@@ -31,7 +31,7 @@ def require_management_viewer(user: CurrentUser = Depends(load_user)):
 
 def call_hub(request: Request, path: str, method="GET", params=None):
     reader = getattr(request.app.state, "management_reader", None)
-    if reader is not None and path != "inspection-execution" and not path.startswith("preview/") and not path.endswith("/rounds"):
+    if reader is not None and path not in ("inspection-execution", "camera-skips") and not path.startswith("preview/") and not path.endswith("/rounds"):
         return reader(path, method=method, params=params)
     cfg = request.app.state.cfg.api
     if not cfg.hub_base or not cfg.hub_admin_token:
@@ -143,6 +143,15 @@ def inspection_execution(request: Request, owner: str | None = None,
                          user: CurrentUser = Depends(require_management_admin)):
     data = call_hub(request, "inspection-execution", params={"owner": owner} if owner else None)
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/camera-skips")
+def camera_skips(request: Request, plot: str, sub_plot: str | None = None,
+                 user: CurrentUser = Depends(require_management_admin)):
+    params = {"plot": plot}
+    if sub_plot is not None:
+        params["sub_plot"] = sub_plot
+    return JSONResponse(call_hub(request, "camera-skips", params=params), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/cameras/{record_id}/rounds")

@@ -358,3 +358,20 @@ def test_same_event_counts_once_and_matches_two_scenes(client, machine, conn):
     summary = client.get(API, headers=ADMIN).json()["summary"]["inspection_day"]
     assert summary["detected"] == 1
     assert summary["types"] == {"fire": 1, "water": 1}
+
+
+def test_latest_skips_scoped_by_plot_and_day(client, synced, tmp_path, monkeypatch):
+    import sqlite3
+    from app import clock
+    path = tmp_path/"rounds.db"
+    monkeypatch.setenv("JUNFA_A15_HISTORY", str(path))
+    start = clock.to_ms(clock.now().replace(hour=0, minute=0, second=0, microsecond=0))
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE rounds(point,at,outcome)")
+        db.executemany("INSERT INTO rounds VALUES ('recP1',?,'画面未变')", [(start-1,), (start,), (start+1,)])
+    db.close()
+    url = "/ai_inspection/v1/admin/camera-skips"
+    assert client.get(url, params={"plot":PLOT_A}).status_code == 401
+    rows = client.get(url, headers=ADMIN, params={"plot":PLOT_A}).json()["rows"]
+    assert len(rows)==1 and rows[0]["count"]==2 and rows[0]["seq"]==3
+    assert client.get(url, headers=ADMIN, params={"plot":PLOT_A, "sub_plot":"missing"}).json()["rows"]==[]

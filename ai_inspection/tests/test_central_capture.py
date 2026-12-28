@@ -96,7 +96,7 @@ def test_frame_links_rotate_without_copying_photos(tmp_path, monkeypatch):
         ref = central.record_round("a", "正常", "", 1, 1, image_path=path)
         central.record_round("a", "画面未变", "", 1, 0, image_path=path, reference=ref)
     with sqlite3.connect(tmp_path/"rounds.previews.db") as db:
-        assert db.execute("SELECT count(jpeg) FROM previews").fetchone()[0] == 10
+        assert db.execute("SELECT count(jpeg) FROM previews").fetchone()[0] == 6
         assert db.execute("SELECT seq,base_seq FROM frame_pairs ORDER BY seq").fetchall() == [
-            (i,i-1) for i in range(6,15,2)]
+            (14,13)]
     db.close()

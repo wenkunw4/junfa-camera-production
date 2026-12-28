@@ -477,8 +477,10 @@ class Inspector:
                     _report_runtime(point_id, "online", "ai_unchanged")
                     _count(normal_skipped=1)
                     sample = getattr(report, "frame_sample", None)
-                    record_round(point_id, "画面未变", "未调用模型", cap.duration_ms, 0,
-                                 image_path=cap.file_path, reference=getattr(sample, "reference", None))
+                    source = record_round(point_id, "画面未变", "未调用模型", cap.duration_ms, 0,
+                                          image_path=cap.file_path, reference=getattr(sample, "reference", None))
+                    if sample is not None:
+                        sample.source = source
                     self._delete_screenshot(cap.file_path, point_id)
                     continue
                 except AIJSONError as e:

@@ -103,7 +103,7 @@ def image(change=False):
     return buf.getvalue()
 
 
-def test_normal_baseline_expires_and_cannot_skip_twice():
+def test_frame_comparison_consumes_baseline_until_replaced():
     policy = FramePolicy("skip", 960, lambda: now[0])
     now = [0]
     raw = image()
@@ -120,7 +120,7 @@ def test_normal_baseline_expires_and_cannot_skip_twice():
     assert not policy.prepare("a", image(True), codes)[2]
     policy.normal("a", sample)
     now[0] = 1200
-    assert not policy.prepare("a", raw, codes)[2]
+    assert policy.prepare("a", raw, codes)[2]
 
 
 @pytest.mark.parametrize("extra", ["20260624002-FIRE", "20260624002-FLOOD", "custom", "20260624002"])
@@ -180,3 +180,21 @@ def test_blank_invalid_and_changed_colour_must_go_to_ai():
         policy.normal("id", sample)
     policy.discard("id")
     assert not policy.prepare("id", buf.getvalue(), ["custom"])[2]
+
+
+def test_consecutive_skips_compare_previous_and_detect_cumulative_drift():
+    policy = FramePolicy("skip")
+    def sample(offset):
+        im = Image.new("RGB", (320,192), (60+offset,)*3)
+        ImageDraw.Draw(im).rectangle((0,0,159,191), fill=(180+offset,)*3)
+        buf = BytesIO()
+        im.save(buf, "PNG")
+        return policy.prepare("p", buf.getvalue(), ["water"])[1:]
+    first, match = sample(0)
+    assert not match
+    policy.normal("p", first)
+    prev, match = sample(1)
+    assert match
+    policy.remember("p", prev)
+    current, match = sample(2)
+    assert not match and current.decision == "累积变化"

@@ -34,6 +34,8 @@ class FrameSample:
     planes: tuple
     source: tuple | None = None
     reference: tuple | None = None
+    anchor: tuple | None = None
+    decision: str = "无基准"
 
 
 class FramePolicy:
@@ -70,11 +72,19 @@ class FramePolicy:
                                   red.resize((80, 48), Image.Resampling.BOX))
                         now = self.clock()
                         sample = FrameSample(now, tuple(codes), image.size, planes)
-                        match = bool(old and now-old.when < 1200 and old.codes == sample.codes
-                                     and old.size == sample.size
-                                     and all(similar(a, b) for a, b in zip(old.planes, planes)))
-                        if match:
-                            sample.reference = old.source
+                        if old:
+                            if old.codes != sample.codes or old.size != sample.size:
+                                sample.decision = "配置或尺寸变化"
+                            elif not all(similar(a, b) for a, b in zip(old.planes, planes)):
+                                sample.decision = "相邻帧变化"
+                            elif old.anchor and not all(similar(a, b) for a, b in zip(old.anchor, planes)):
+                                sample.decision = "累积变化"
+                            else:
+                                match = True
+                                sample.decision = "未变"
+                                sample.reference = old.source
+                                # Keep only the last normal planes, never a chain of samples.
+                                sample.anchor = old.anchor or old.planes
                 if resize and max(image.size) > self.edge:
                     image.thumbnail((self.edge, self.edge), Image.Resampling.LANCZOS)
                     buf = BytesIO()
@@ -85,6 +95,11 @@ class FramePolicy:
             return data, None, False
 
     def normal(self, point, sample):
+        if sample is not None:
+            sample.anchor = sample.reference = None
+            self.remember(point, sample)
+
+    def remember(self, point, sample):
         if sample is not None:
             with self.lock:
                 if len(self.history) >= 512:

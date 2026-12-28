@@ -561,6 +561,24 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             raise HTTPException(404, "点位不可用")
         return Path(os.getenv("JUNFA_A15_HISTORY", "/var/lib/junfa-a15/rounds.db")).resolve()
 
+    @ops.get("/camera-skips")
+    def camera_skips(plot: str, sub_plot: Optional[str] = None, conn=Depends(get_conn)):
+        from . import digital_scope
+        from .round_images import latest_skips
+        from pathlib import Path
+        allowed = digital_scope.plots(conn)
+        if allowed is not None and plot not in allowed:
+            raise HTTPException(404, "地块不可用")
+        sql = "SELECT record_id,name,auto_no,sub_plot FROM ai_inspection_point WHERE is_deleted=0 AND plot=%s"
+        args = [plot]
+        if sub_plot is not None:
+            sql += " AND sub_plot=%s"
+            args.append(sub_plot)
+        start = clock.to_ms(clock.now().replace(hour=0, minute=0, second=0, microsecond=0))
+        path = Path(os.getenv("JUNFA_A15_HISTORY", "/var/lib/junfa-a15/rounds.db")).resolve()
+        rows = latest_skips(path, db.query(conn, sql, args), start, start+86400000)
+        return JSONResponse({"rows": rows}, headers={"Cache-Control": "no-store"})
+
     @ops.get("/cameras/{record_id}/rounds")
     def camera_rounds(record_id: str, conn=Depends(get_conn)):
         from .round_images import recent

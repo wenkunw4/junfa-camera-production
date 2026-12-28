@@ -61,13 +61,23 @@ def test_fleet_pipeline(tmp_path,monkeypatch):
     image = Image.new("RGB", (640, 360), "white")
     ImageDraw.Draw(image).rectangle((0, 0, 240, 300), fill="black")
     with fleet.Stages(4, 2) as stages:
-        for i in range(2):
+        for i in range(4):
             image.save(path)
             report = fleet.InspectionReport()
             report.deadline = now + 600
             stages.submit(site.inspector, point, site.rules, report).result(5)
     latest, base, *_ = recent(tmp_path/"rounds.db", "abc")
-    assert latest["outcome"] == "画面未变" and latest["has_image"]
+    assert latest["outcome"] == base["outcome"] == "画面未变" and latest["has_image"]
+    assert not base["has_image"]
+    from app.round_images import latest_skips, load
+    found = latest_skips(tmp_path/"rounds.db", [dict(record_id="abc", name="p", auto_no="a", sub_plot="s")],
+                         0, latest["at"]+1)
+    assert len(found)==1 and found[0]["count"]==3 and found[0]["baseline"]["seq"]==base["seq"]
+    assert load(tmp_path/"rounds.db","abc",base["seq"],base["at"],False)
+    with sqlite3.connect("rounds.previews.db") as conn:
+        assert conn.execute("SELECT count(*) FROM frame_pairs").fetchone() == (1,)
+        assert conn.execute("SELECT count(*) FROM previews WHERE seq>2").fetchone() == (2,)
+    conn.close()
     assert latest["baseline"] == dict(seq=base["seq"], at=base["at"], exact=True)
     attempts = []
     def fake_analyze(*args, **kwargs):
@@ -178,12 +188,13 @@ def test_vllm_static_and_high_risk(tmp_path, monkeypatch):
     run()
     with pytest.raises(fleet.UnchangedFrame):
         run()
-    run()
-    assert len(calls) == 2 and "紧凑JSON" in calls[0][1]
+    with pytest.raises(fleet.UnchangedFrame):
+        run()
+    assert len(calls) == 1 and "紧凑JSON" in calls[0][1]
     assert calls[0][0] != photo.read_bytes()
     inspector.frame_policy.mode = "shadow"
     run()
-    assert len(calls) == 3 and fleet.VLLM.unchanged == 1 and fleet.VLLM.would_skip == 2
+    assert len(calls) == 2 and fleet.VLLM.unchanged == 2 and fleet.VLLM.would_skip == 3
     codes[:] = ["20260624002-FIRE"]
     inspector.frame_policy.mode = "skip"
     inspector._ai.fleet_limit.pipeline = fleet.ModelPipeline(2, 1)
@@ -192,15 +203,16 @@ def test_vllm_static_and_high_risk(tmp_path, monkeypatch):
     monkeypatch.setattr(fleet.observation, "report", SimpleNamespace(event_key="a"), raising=False)
     run()
     run()
-    assert len(calls) == 5 and calls[-1][0] == photo.read_bytes()
+    assert len(calls) == 4 and calls[-1][0] == photo.read_bytes()
     events.clear()
     with pytest.raises(fleet.UnchangedFrame):
         run()
-    run()
-    assert len(calls) == 6
+    with pytest.raises(fleet.UnchangedFrame):
+        run()
+    assert len(calls) == 4
     inspector._hub.list_open = lambda key: 1/0
     run()
-    assert len(calls) == 7
+    assert len(calls) == 5
     monkeypatch.delenv("JUNFA_SPILL_OWNERS", raising=False)
     assert fleet.make_spillover() is None
     monkeypatch.setenv("JUNFA_SPILL_OWNERS", "1")

@@ -206,7 +206,7 @@ function openTwinDisplay(search = '') {
   };
   runInNewContext(readFileSync(require.resolve('../management_web/twin-display.js'), 'utf8'), ctx);
   runInNewContext(readFileSync(require.resolve('../management_web/overview-3d.js'), 'utf8'), ctx);
-  return { element, win };
+  return { element, win, ctx };
 }
 
 test('twin display hides online rate and health metrics by default and restores them with ?show_health=1', () => {
@@ -305,8 +305,43 @@ test('frame savings show weighted totals and sort plot details by the selected K
   assert.match(kpi.innerHTML,/今日画面跳过率.*10.00.*今日节省 AI 调用.*>10</);
   kpi.children[4].onclick();
   assert.match(table.innerHTML,/乙.*80.00%.*甲.*6.32%/);
+  assert.match(table.innerHTML,/data-skip-index="1">4 · 查看对比/);
   kpi.children[5].onclick();
   assert.match(table.innerHTML,/甲.*乙/);
   search.value='乙';search.oninput();
   assert.doesNotMatch(table.innerHTML,/甲/);
+});
+
+test('clicking the saved count opens only the selected plot and renders both shots', async () => {
+  const {element,win,ctx}=openTwinDisplay();
+  const kpi=element('twin-kpi');
+  kpi.children=Array.from({length:8},()=>({}));
+  const node=()=>({children:[],append(...els){this.children.push(...els)},focus(){},replaceChildren(){this.children=[]}});
+  const pair=node(), picker=node(), back=node(), status=node(), search={value:''};
+  picker.children=[node(),{add(){}},node()];
+  const page={querySelector:key=>({'button':back,'b':node(),'[role=status]':status,'.skip-pair':pair,'.skip-selector':picker})[key],
+              remove(){this.isConnected=false}};
+  const panel={querySelector:key=>key==='input'?search:node(),querySelectorAll:()=>[],after(el){el.isConnected=true}};
+  element('twin-body').querySelector=()=>panel;
+  ctx.document.createElement=tag=>tag==='section'?page:node();
+  ctx.Option=class {};ctx.Image=class {};
+  let request;
+  ctx.fetch=async url=>{
+    request=url;
+    return {ok:true,json:async()=>({rows:[{id:'cam1',seq:13,at:300,count:1,baseline:{seq:12,at:200}}]})};
+  };
+  const daily_analysis={total:75047,success:70000,unchanged:1};
+  win.TwinDisplay.update({summary:{total:1,healthy:1,daily_analysis},
+    sites:[{plot:'甲',total:1,healthy:1,daily_analysis}]},{},()=>{},()=>{});
+  assert.match(kpi.innerHTML,/&#60;0.01/);
+  kpi.children[5].onclick();
+  const trigger={dataset:{skipIndex:'0'},focus(){}};
+  panel.onclick({target:{closest:()=>trigger}});
+  await turn();
+  assert.equal(request,'/api/manage/camera-skips?plot='+encodeURIComponent('甲'));
+  assert.equal(pair.children.length,2);
+  assert.match(pair.children[0].children[1].src,/cam1\/rounds\/12\/image\?at=200/);
+  assert.match(pair.children[1].children[1].src,/cam1\/rounds\/13\/image\?at=300/);
+  back.onclick();
+  assert.equal(panel.hidden,false);
 });

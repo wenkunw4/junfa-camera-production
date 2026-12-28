@@ -185,7 +185,7 @@ def _round_preview(path):
             rgb.thumbnail((640, 480) if quality == 76 else (400, 300))
 
 
-def _save_preview(point, at, seq, path, boxes, reference=None):
+def _save_preview(point, at, seq, path, boxes, reference=None, normal_history=None):
     # Separate file so preview storage failure cannot roll back a patrol result.
     import sqlite3
     import json
@@ -209,16 +209,26 @@ def _save_preview(point, at, seq, path, boxes, reference=None):
                    "boxes TEXT, jpeg BLOB, PRIMARY KEY(point,at,seq))")
         db.execute("CREATE TABLE IF NOT EXISTS frame_pairs(point TEXT, at INTEGER, seq INTEGER, "
                    "base_seq INTEGER, base_at INTEGER, PRIMARY KEY(point,at,seq))")
-        if reference and jpeg:
-            db.execute("INSERT OR REPLACE INTO frame_pairs VALUES(?,?,?,?,?)",
-                       (point, at, seq, *reference))
+        if normal_history is not None:
+            # Replace this point's evidence, keeping the preceding skip only if it is now the base.
+            db.execute("DELETE FROM frame_pairs WHERE point=?", (point,))
+            keep = list(normal_history)
+            if reference and jpeg:
+                db.execute("INSERT INTO frame_pairs VALUES(?,?,?,?,?)", (point, at, seq, *reference))
+                keep.append(reference[0])
+            marks_sql = ",".join("?" for _ in keep) or "NULL"
+            if keep:
+                db.execute(f"DELETE FROM previews WHERE point=? AND seq NOT IN ({marks_sql})", (point, *keep))
+            else:
+                db.execute("DELETE FROM previews WHERE point=?", (point,))
         db.execute("INSERT OR REPLACE INTO previews VALUES(?,?,?,?,?)",
                    (point, at, seq, json.dumps(marks, ensure_ascii=False), jpeg))
+        # Pin the latest comparison within the same ten-preview budget.
+        pair = db.execute("SELECT seq,base_seq FROM frame_pairs WHERE point=? "
+                          "ORDER BY at DESC,seq DESC LIMIT 1", (point,)).fetchone() or (-1, -1)
         db.execute("DELETE FROM previews WHERE rowid IN (SELECT rowid FROM previews WHERE point=? "
-                   "ORDER BY at DESC,seq DESC LIMIT -1 OFFSET 10)", (point,))
-        db.execute("DELETE FROM frame_pairs WHERE point=? AND NOT EXISTS "
-                   "(SELECT 1 FROM previews p WHERE p.point=frame_pairs.point "
-                   "AND p.at=frame_pairs.at AND p.seq=frame_pairs.seq)", (point,))
+                   "ORDER BY (seq IN (?,?)) DESC,at DESC,seq DESC LIMIT -1 OFFSET 10)", (point, *pair))
+        db.execute("DELETE FROM frame_pairs WHERE point=? AND seq<>?", (point, pair[0]))
 
 
 def record_round(point, outcome, reason, capture_ms, analysis_ms, scene_outcomes=None,
@@ -236,13 +246,18 @@ def record_round(point, outcome, reason, capture_ms, analysis_ms, scene_outcomes
             at = int(time.time()*1000)
             cursor = conn.execute("INSERT INTO rounds VALUES(?,?,?,?,?,?)",
                          (point,at,outcome,str(reason or "")[:500],capture_ms,analysis_ms))
+            normal_history = None
+            if outcome == "画面未变":
+                normal_history = [r[0] for r in conn.execute(
+                    "SELECT seq FROM (SELECT rowid AS seq,outcome FROM rounds WHERE point=? "
+                    "ORDER BY at DESC,rowid DESC LIMIT 10) WHERE outcome<>'画面未变'", (point,))]
             if scene_outcomes:
                 _count_scenes(conn, point, at, scene_outcomes)
     except (OSError, KeyError, sqlite3.Error):
         log.exception("无法记录 A15 巡检结果")
         return
     try:
-        _save_preview(point, at, cursor.lastrowid, image_path, boxes, reference)
+        _save_preview(point, at, cursor.lastrowid, image_path, boxes, reference, normal_history)
     except Exception:
         log.warning("巡检预览图保存失败，点位 %s", point, exc_info=True)
     return cursor.lastrowid, at
