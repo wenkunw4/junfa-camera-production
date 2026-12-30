@@ -83,8 +83,9 @@ def test_runtime_tags_filter_same_points_as_summary(client, machine, now, conn, 
         assert result['summary']['runtime_details'][parent][label] == result['total'] == 1
         assert [row['id'] for row in result['rows']] == ['recP1']
         summary = result['summary']
-        assert summary['healthy'] + summary['offline_total'] + summary['unknown'] == summary['total']
-        assert sum(summary['runtime_details']['offline'].values()) == summary['offline_total']
+        assert summary['healthy'] + summary['offline_total'] + summary['never_online'] == summary['total']
+        assert sum(summary['dropped_reasons'].values()) == summary['offline_total']
+        assert sum(summary['runtime_details']['offline'].values()) == summary['offline'] + summary['incomplete'] + summary['unlaunched']
         assert sum(sum(counts.values()) for counts in summary['runtime_details'].values()) == summary['total']
 
 

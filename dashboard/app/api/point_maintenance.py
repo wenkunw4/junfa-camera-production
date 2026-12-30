@@ -236,7 +236,8 @@ def inventory(request: Request, plot: str = "", project: str = "", member=Depend
             state, reason, analysis, error = camera_inventory.runtime_labels(base, sample, group)
             if reason == "客户端离线":
                 row["offline_hosts"] = [{"id": h["id"], "heartbeat": h["heartbeat"]} for h in group if h["heartbeat"]]
-            row.update(display_status=camera_inventory.LABELS[state], offline_reason=reason, analysis_status=analysis,
+            link = camera_inventory.connection_status(state, row, samples.get(row["record_id"]))
+            row.update(display_status=camera_inventory.CONNECTION_LABELS[link], diagnostic_status=camera_inventory.LABELS[state], offline_reason=reason, analysis_status=analysis,
                        runtime_detail=camera_inventory.runtime_detail(state, reason, analysis), runtime_error=error,
                        runtime_error_detail=camera_inventory.safe_error(sample.get("error_detail"), row) if sample and reason != "客户端离线" else "",
                        runtime_at=sample["checked_at"] if sample else None, last_ai_at=sample["last_ai_at"] if sample else None)

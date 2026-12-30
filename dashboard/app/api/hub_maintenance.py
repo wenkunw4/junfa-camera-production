@@ -183,8 +183,8 @@ def machines(request: Request, audit: bool = False):
             enabled = row["is_enabled"] and not row["revoked_at"]
             row["access_status"] = "已撤销" if row["revoked_at"] else "已启用" if enabled else "已停用"
             row["online_status"] = ("不监测" if not enabled else "未上线" if deadline is None else
-                                    "离线" if now > deadline else "在线")
-            row["offline_since"] = deadline if row["online_status"] == "离线" else None
+                                    "掉线" if now > deadline else "在线")
+            row["offline_since"] = deadline if row["online_status"] == "掉线" else None
             row["offline_reason"] = f"超过 {minutes} 分钟未收到心跳" if row["offline_since"] else None
         if not audit:
             return rows

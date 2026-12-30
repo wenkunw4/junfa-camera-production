@@ -110,6 +110,21 @@ def classify(point, hosts=None, now=None):
     return {'有效':'healthy', '无效':'offline'}.get(point.get('status') or point.get('fs_status'), 'incomplete')
 
 
+def connection_status(state, point, history):
+    """Connectivity is independent of diagnostics and configured validity."""
+    if state == "healthy":
+        return "healthy"
+    if point.get("last_ok_at") or (history and (
+        history.get("last_ai_at") or history.get("run_status") == "online"
+        or (history.get("error_code") or "").startswith("ai_")
+    )):
+        return "offline"
+    return "unlaunched"
+
+
+CONNECTION_LABELS = {"healthy": "在线", "offline": "掉线", "unlaunched": "未上线"}
+
+
 def runtime_labels(state, sample, hosts):
     code = sample["error_code"] if sample else ""
     phase = sample["run_status"] if sample else ""
@@ -246,7 +261,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         except Exception:
             c, unreadable = connection({}), True
         hosts = by_site.get((p["plot"], p["sub_plot"]), [])
-        sample = samples.get(p['record_id'])
+        history = sample = samples.get(p['record_id'])
         if sample and sample['machine_id'] not in {h['id'] for h in hosts}:
             sample = None
         p['runtime'] = sample
@@ -262,6 +277,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
                  else classify(p))
         state, reason, analysis, runtime_error = runtime_labels(state, sample, hosts)
         # 不返回原始字段、完整 RTSP 或错误原文（旧日志可能含明文密码）。
+        link = connection_status(state, p, history)
         codes = effective_codes(p)
         all_rows.append({"rule_codes": codes, "tags": [tags.get(code, code) for code in codes],
             "id": p["record_id"], "name": p["name"], "code": p["auto_no"],
@@ -270,6 +286,7 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             "brand": c["brand"] or "未登记", "ip": c["ip"], "port": c["port"], "channel": c["channel"],
             "has_username": bool(c["username"]), "has_password": bool(c["password"]),
             "has_stream": c["has_stream"], "fields_unreadable": unreadable,
+            "connection_status": link, "connection_label": CONNECTION_LABELS[link],
             "status": state, "status_label": LABELS[state], "configured_status": p["fs_status"] or "未设置",
             "last_ok": stamp(p["last_ok_at"]), "last_fail": stamp(p["last_fail_at"]),
             "heartbeat_at": stamp(max((t for t in (p["last_ok_at"], p["last_fail_at"], sample["heartbeat_at"] if sample else None) if t), default=None)),
@@ -286,7 +303,9 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
     rows = [r for r in all_rows if (not plot or r["plot"] == plot)
             and (sub_plot is None or r["sub_plot"] == sub_plot)
             and (not brand or r["brand"] == brand) and (not scene or (scene[4:] in r["rule_codes"] if scene.startswith("tag:") else r["scene"] == scene))
-            and (not status or r["status"] == status or r["runtime_detail"] == status or (status == "offline_total" and r["status"] in ("offline","incomplete","unlaunched")))
+            and (not status or r["status"] == status or r["runtime_detail"] == status or
+                 (status == "offline_total" and r["connection_status"] == "offline")
+                 or (status == "never_online" and r["connection_status"] == "unlaunched"))
             and (not incomplete or r["status"] == "incomplete")
             and (not needle or needle in " ".join(str(r[k]) for k in ("name", "code", "id", "ip", "plot", "sub_plot", "brand")).casefold())]
     page_rows = rows[(page - 1) * size:page * size]
@@ -299,18 +318,21 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
     unlaunched_plots, order_sites = [], []
     if include_stats:
         counts = Counter(r["status"] for r in scope_rows)
+        links = Counter(r["connection_status"] for r in scope_rows)
         groups = {}
         for r in scope_rows:
             key = r["plot"]
             group = groups.setdefault(key, {"plot": key, "project": projects.get(key, ""), "sub_plot": "", "total": 0,
                 "unknown": 0, "healthy": 0, "offline": 0, "incomplete": 0, "unlaunched": 0,
-                "missing": 0, "machines": [], "sub_plots": []})
+                "offline_total": 0, "never_online": 0, "missing": 0, "machines": [], "sub_plots": []})
             ids = {m["id"] for m in group["machines"]}
             group["machines"].extend(m for m in r["machines"] if m["id"] not in ids)
             if r["sub_plot"] and r["sub_plot"] not in group["sub_plots"]:
                 group["sub_plots"].append(r["sub_plot"])
             group["total"] += 1
             group[r["status"]] += 1
+            group["offline_total"] += r["connection_status"] == "offline"
+            group["never_online"] += r["connection_status"] == "unlaunched"
             group["missing"] += bool(r["missing"])
         # The map counts events once, independently of dispatch attempts and order rows.
         open_events = {}
@@ -355,7 +377,6 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             event = open_events.get(group["plot"], {})
             group["pending_events"] = int(event.get("pending_events") or 0)
             group["peak_alarms"] = int(event.get("peak_alarms") or 0)
-            group["offline_total"] = group["offline"] + group["incomplete"] + group["unlaunched"]
         sites = sorted(groups.values(), key=lambda g: (-g["offline_total"], -g["total"], g["plot"], g["sub_plot"]))
         distinct_hosts = {
             m["id"]: dict(m, plot=site_plot, sub_plot=site_sub_plot)
@@ -382,10 +403,13 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
                                        for parent, labels in RUNTIME_DETAILS.items()}
         selected.update(total=len(scope_rows), sites=len(rollout_sites) if track_rollout else sum(bool(g['plot']) for g in sites),
                         eligible=counts['healthy']+counts['offline']+counts['unknown'],
-                        offline_total=counts['offline']+counts['incomplete']+counts['unlaunched'],
+                        offline_total=links['offline'], never_online=links['unlaunched'],
+                        dropped_reasons=dict(Counter(r['runtime_detail'] for r in scope_rows
+                                                     if r['connection_status']=='offline')),
                         runtime_reported=sum(bool(r['runtime_at']) for r in scope_rows),
                         missing_plot=sum(not r["plot"] for r in scope_rows), machines=len(distinct_hosts), machines_online=sum(m["online"] for m in distinct_hosts.values()),
-                        machines_offline=offline_count, unlaunched_plots=len(unlaunched_plots))
+                        machines_offline=offline_count, machines_unlaunched=sum(not m["heartbeat"] for m in terminals),
+                        unlaunched_plots=len(unlaunched_plots))
         conditions = ["o.state='created'", "o.sent_at IS NOT NULL"]
         args = []
         if digital_plots is not None:

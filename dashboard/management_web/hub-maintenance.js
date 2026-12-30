@@ -23,10 +23,10 @@
       ]
     },
     machines: {
-      title:"终端接入状态", description:"版本取自终端上报，离线时仅供追溯。调度依据最近执行快照，纳入调度不代表本轮已完成。",
-      columns:{project:"项目",machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"最后上报版本",audit:"核查结果",mode:"运行模式",schedule:"中台调度",sync:"配置",access_status:"接入状态",online_status:"在线状态",last_heartbeat_at:"最后心跳",offline_since:"离线起算时间",offline_reason:"离线依据"}
+      title:"终端接入状态", description:"版本取自终端上报，掉线时仅供追溯。调度依据最近执行快照，纳入调度不代表本轮已完成。",
+      columns:{project:"项目",machine_id:"终端标识",plot:"标准地块",sub_plot:"子地块",cur_version:"最后上报版本",audit:"核查结果",mode:"运行模式",schedule:"中台调度",sync:"配置",access_status:"接入状态",online_status:"在线状态",last_heartbeat_at:"最后心跳",offline_since:"掉线起算时间",offline_reason:"掉线依据"}
     },
-    alerts:{title:"终端告警参数", description:"设置离线和巡检停滞阈值。后台任务约每 30 秒读取一次。"},
+    alerts:{title:"终端告警参数", description:"设置掉线和巡检停滞阈值。后台任务约每 30 秒读取一次。"},
     sync:{title:"飞书同步参数", description:"设置中台检查和全量复查间隔，从下一轮同步开始生效。"},
     orders:{title:"天问派单参数", description:"设置工单发送上限、重试和首图等待阈值。后台任务约每 30 秒读取一次。"}
   };
@@ -41,7 +41,7 @@
     "全部登记":r=>!r.missing,
     "有效终端":r=>r.access_status==="已启用",
     "在线":r=>r.online_status==="在线",
-    "离线":r=>r.online_status==="离线",
+    "掉线":r=>r.online_status==="掉线",
     "未上线":r=>r.online_status==="未上线",
     "版本落后":r=>r.behind,
     "在线未确认纯转发":r=>r.mode==="未确认纯转发",
@@ -192,7 +192,7 @@
         if (row.missing) cell.textContent=row[key] || (key==="sub_plot"?"（空）":"—");
         else if (key === "online_status") {
           const tag = document.createElement("span");
-          tag.className = "badge " + ({"在线":"healthy","离线":"terminal-offline"}[row[key]] || "disabled");
+          tag.className = "badge " + ({"在线":"healthy","掉线":"terminal-offline"}[row[key]] || "disabled");
           tag.textContent = row[key];
           cell.append(tag);
         } else cell.textContent = display(key,row[key]);

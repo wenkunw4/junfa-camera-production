@@ -265,6 +265,8 @@ def test_terminal_rollout_separates_never_reported_sites_from_offline_terminals(
     result = client.get(API, headers=ADMIN).json()
     assert result["summary"]["machines_online"] == 1
     assert result["summary"]["machines_offline"] == 1
+    assert result["summary"]["machines_unlaunched"] == 1
+    assert result["summary"]["machines"] == 3
     assert "万宏国际" in result["unlaunched_plots"]
     assert "已撤销地块" not in result["unlaunched_plots"]
     assert "已上线地块" not in result["unlaunched_plots"]
@@ -274,6 +276,7 @@ def test_terminal_rollout_separates_never_reported_sites_from_offline_terminals(
     assert scoped["summary"]["unlaunched_plots"] == 1
     assert scoped["summary"]["machines_online"] == scoped["summary"]["machines_offline"] == 0
     assert scoped["unlaunched_plots"] == ["万宏国际"]
+    assert scoped["summary"]["machines_unlaunched"] == 1
 
     scoped = client.get(API, headers=ADMIN, params={"plot":"已上线地块","sub_plot":"B"}).json()
     assert scoped["unlaunched_plots"] == ["已上线地块"]
@@ -375,3 +378,21 @@ def test_latest_skips_scoped_by_plot_and_day(client, synced, tmp_path, monkeypat
     rows = client.get(url, headers=ADMIN, params={"plot":PLOT_A}).json()["rows"]
     assert len(rows)==1 and rows[0]["count"]==2 and rows[0]["seq"]==3
     assert client.get(url, headers=ADMIN, params={"plot":PLOT_A, "sub_plot":"missing"}).json()["rows"]==[]
+
+def test_connectivity_three_buckets(client, synced, conn):
+    from app import camera_inventory, clock, db
+    classify_link = camera_inventory.connection_status
+    for state in ("incomplete", "offline", "unknown", "unlaunched"):
+        assert classify_link(state, {}, {"heartbeat_at":clock.now()}) == "unlaunched"
+        assert classify_link(state, {}, {"last_ai_at":clock.now()}) == "offline"
+        assert classify_link(state, {"last_ok_at":clock.now()}, None) == "offline"
+    assert classify_link("healthy", {}, None) == "healthy"
+    db.execute(conn, "UPDATE ai_inspection_point SET last_ok_at=%s WHERE record_id='recP1'", (clock.now(),))
+    data = client.get(API, headers=ADMIN).json()
+    for group in [data["summary"], *data["sites"]]:
+        assert group["total"] == group["healthy"] + group["offline_total"] + group["never_online"]
+    assert data["summary"]["offline_total"] and data["summary"]["never_online"]
+    for key, expected in (("offline_total","offline"),("never_online","unlaunched")):
+        filtered = client.get(API, headers=ADMIN, params={"status": key}).json()
+        assert filtered["total"] == data["summary"][key]
+        assert all(r["connection_status"] == expected for r in filtered["rows"])

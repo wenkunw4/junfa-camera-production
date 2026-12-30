@@ -83,14 +83,14 @@ window.TwinDisplay=(()=>{
     const s=data.summary, analysis=kind==='analysis', cameras=online||kind==='cameras', closure=kind==='closure';
     const title={skip:'今日画面跳过率',saved:'今日节省 AI 调用',online:'设备在线率',analysis:'今日分析成功率',cameras:'接入摄像头',events:'今日识别事件',closure:'事件闭环率'}[kind];
     const columns=saving?['可分析轮次','进入分析','节省调用（次）','跳过率']:analysis?['分析轮次','明确结论','未获明确结论','成功率']:
-      online?['接入总数','在线','离线','待确认','在线率']:cameras?['在线','离线','待确认','接入总数']:
+      online?['接入总数','在线','掉线','未上线','在线率']:cameras?['在线','掉线','未上线','接入总数']:
       closure?['今日识别','待确认','处理中','已闭环','闭环率']:['待确认','处理中','已闭环','今日识别'];
     const note=saving?'画面未变每跳过一轮，按节省一次 AI 初检估算。跳过率 = 跳过轮次 ÷（进入分析轮次 + 跳过轮次），不含截图失败。':analysis?'今日明确结论 ÷ 已结束分析轮次，含无法判断和分析失败，不含截图失败和画面未变。':
-      cameras?'离线包含资料不全及客户端未上线。':'按今日首次报警统计，排除误判。闭环率为已闭环数 ÷ 今日识别数。';
+      cameras?'在线率按接入总数计算。曾上线但当前未确认在线计为掉线，无上线记录计为未上线。':'按今日首次报警统计，排除误判。闭环率为已闭环数 ÷ 今日识别数。';
     const values=r=>{
       if(saving) return savings(r.daily_analysis);
-      if(online) return [r.total,r.healthy,r.offline_total,r.unknown,r.total?100*r.healthy/r.total:null];
-      if(cameras) return [r.healthy,r.offline_total,r.unknown,r.total];
+      if(online) return [r.total,r.healthy,r.offline_total,r.never_online,r.total?100*r.healthy/r.total:null];
+      if(cameras) return [r.healthy,r.offline_total,r.never_online,r.total];
       const stats=analysis?r.daily_analysis:r.inspection_day;
       if(!stats) return columns.map(()=>null);
       if(analysis) return [stats.total,stats.success,stats.total-stats.success,stats.total?100*stats.success/stats.total:null];
@@ -143,7 +143,7 @@ window.TwinDisplay=(()=>{
     draw();
   }
   function update(data,coords,open,metric){
-    const sites=data.sites.filter(s=>s.plot),s=data.summary,info={n:s.total,values:[s.healthy,s.offline,s.incomplete,s.unknown],events:sites.reduce((n,p)=>n+(p.pending_events||0),0)};
+    const sites=data.sites.filter(s=>s.plot),s=data.summary,info={n:s.total,values:[s.healthy,s.offline_total,s.never_online],events:sites.reduce((n,p)=>n+(p.pending_events||0),0)};
     const day=s.inspection_day||{}, alerts=day.alerts||[];
     const count=new Set(sites.map(p=>coords[p.plot]?.district).filter(Boolean)).size;
     const health=[0,1,2].map(i=>sites.filter(p=>(p.peak_alarms>=5||p.healthy<p.total*.6?2:p.pending_events||p.healthy<p.total*.9?1:0)===i).length);
@@ -153,7 +153,7 @@ window.TwinDisplay=(()=>{
     const [eligible,,saved,skipRate]=savings(a);
     const panels=[['在管小区',number(sites.length),'个','覆盖 '+count+' 个行政区'],
       ['接入摄像头',number(info.n),'路','在线 '+number(s.healthy)+' 路'],
-      ['设备在线率',score?.toFixed(2)??'—',score==null?'':'%','离线 '+number(s.offline_total)+' · 待确认 '+number(s.unknown)],
+      ['设备在线率',score?.toFixed(2)??'—',score==null?'':'%','掉线 '+number(s.offline_total)+' · 未上线 '+number(s.never_online)],
       ['今日分析成功率',a?.total?(100*a.success/a.total).toFixed(2):'—',a?.total?'%':'',a?'明确 '+number(a.success)+' / '+number(a.total)+' 轮':'分析记录暂不可用'],
       ['今日画面跳过率',skipRate==null?'—':e(skipPercent(skipRate)),skipRate==null?'':'%',a?'可分析 '+number(eligible)+' 轮':'分析记录暂不可用'],
       ['今日节省 AI 调用',number(saved),a?'次':'','按未变跳过轮次估算'],
@@ -225,7 +225,7 @@ window.TwinDisplay=(()=>{
     $('more').onclick=$('events').onclick=()=>display('待处置事件 · 最近 50 条',alerts.map(incident).join('')||empty);
     const reportBody=hideHealthMetrics
       ?'<p>接入摄像头 '+info.n+' 台 · 在管小区 '+sites.length+' 个</p><p>今日识别 '+number(day.detected)+' 件 · 待确认 '+number(day.awaiting)+' · 处理中 '+number(day.processing)+' · 已闭环 '+number(day.closed)+'</p><small>今日按首次报警时间统计，排除误判。未关闭事件按是否已派单划分为处理中与待确认。</small>'
-      :'<p>摄像头 '+info.n+' 台，在线率 '+(score==null?'—':score.toFixed(2)+'%')+'</p><p>在线 '+info.values[0]+' · 离线 '+info.values[1]+' · 缺失 '+info.values[2]+' · 待确认 '+info.values[3]+'</p><p>今日识别 '+number(day.detected)+' 件 · 待确认 '+number(day.awaiting)+' · 处理中 '+number(day.processing)+' · 已闭环 '+number(day.closed)+'</p><small>今日按首次报警时间统计，排除误判。未关闭事件按是否已派单划分为处理中与待确认。离线含客户端未上线。设备健康分为在线设备占全部设备的百分比。'+e($('health').title)+' '+'</small>';
+      :'<p>摄像头 '+info.n+' 台，在线率 '+(score==null?'—':score.toFixed(2)+'%')+'</p><p>在线 '+info.values[0]+' · 掉线 '+info.values[1]+' · 未上线 '+info.values[2]+'</p><p>今日识别 '+number(day.detected)+' 件 · 待确认 '+number(day.awaiting)+' · 处理中 '+number(day.processing)+' · 已闭环 '+number(day.closed)+'</p><small>今日按首次报警时间统计，排除误判。未关闭事件按是否已派单划分为处理中与待确认。无上线记录的设备单列为未上线。在线率按全部接入设备计算。'+e($('health').title)+' '+'</small>';
     $('report').onclick=$('stamp').querySelector('button').onclick=()=>display('今日巡检报告 · '+time,reportBody);
     $('dismiss').onclick=()=>modal.close();
     for(const area of ['ranking','live','body','low','frequency'])$(area).onclick=async ev=>{

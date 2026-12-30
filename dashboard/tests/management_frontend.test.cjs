@@ -236,8 +236,8 @@ test('twin display hides online rate and health metrics by default and restores 
   assert.equal(hiddenMode.element('overview-3d-panel').classList.contains('twin-hide-health'), true);
   assert.equal(hiddenMode.element('twin-health').hidden, true);
   assert.match(hiddenMode.element('twin-kpi').innerHTML, /设备在线率.*今日分析成功率/);
-  assert.doesNotMatch(hiddenMode.element('ov3d-kpis').innerHTML, /在线率|离线告警/);
-  assert.doesNotMatch(hiddenMode.element('ov3d-plot-list').innerHTML, /\(\d+\.\d+%\)|离线/);
+  assert.doesNotMatch(hiddenMode.element('ov3d-kpis').innerHTML, /在线率|掉线告警/);
+  assert.doesNotMatch(hiddenMode.element('ov3d-plot-list').innerHTML, /\(\d+\.\d+%\)|掉线/);
   assert.match(hiddenMode.element('ov3d-plot-list').innerHTML, /300.*路/);
   assert.equal((hiddenMode.element('twin-live').innerHTML.match(/class="twin-incident"/g) || []).length, 3);
   assert.equal((hiddenMode.element('twin-ranking').innerHTML.match(/data-site-name=/g) || []).length, 5);
@@ -250,7 +250,7 @@ test('twin display hides online rate and health metrics by default and restores 
   assert.equal(visibleMode.element('twin-health').hidden, false);
   assert.match(visibleMode.element('twin-kpi').innerHTML, /在线率/);
   assert.match(visibleMode.element('ov3d-kpis').innerHTML, /在线率/);
-  assert.match(visibleMode.element('ov3d-kpis').innerHTML, /离线告警/);
+  assert.match(visibleMode.element('ov3d-kpis').innerHTML, /掉线告警/);
   assert.equal((visibleMode.element('twin-live').innerHTML.match(/class="twin-incident"/g) || []).length, 3);
   assert.equal((visibleMode.element('twin-ranking').innerHTML.match(/data-site-name=/g) || []).length, 5);
 });

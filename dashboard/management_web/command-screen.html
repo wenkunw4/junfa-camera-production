@@ -26,7 +26,7 @@
     <select id="filter-plot" class="cmd-select" aria-label="标准地块"><option value="">全部标准地块</option></select>
     <div class="chip-group" id="status-chips" role="group" aria-label="状态筛选">
       <button type="button" class="chip active" data-filter="all">全部地块</button>
-      <button type="button" class="chip" data-filter="offline">离线告警</button><button type="button" class="chip" data-filter="unknown">待确认</button>
+      <button type="button" class="chip" data-filter="offline">掉线告警</button>
       <button type="button" class="chip" data-filter="incomplete">信息缺失</button>
       <button type="button" class="chip" data-filter="unlaunched">未上线</button>
     </div>
@@ -61,7 +61,7 @@
 
   <section class="card">
     <div class="card-head">
-      <h2>离线原因分布</h2>
+      <h2>掉线原因分布</h2>
       <span class="card-sub" id="offline-total-sub">—</span>
     </div>
     <div class="bar-list" id="offline-reasons"></div>
@@ -75,7 +75,7 @@
     <div class="list-tools">
       <input id="plot-search" class="cmd-input" type="search" placeholder="搜索地块或行政区…" aria-label="搜索地块">
       <select id="plot-sort" class="cmd-select" aria-label="排序方式">
-        <option value="offline">离线最多</option>
+        <option value="offline">掉线最多</option>
         <option value="total">设备最多</option>
         <option value="rate_asc">在线率低</option>
         <option value="incomplete">缺失最多</option>
@@ -122,7 +122,7 @@
 
     <section class="card grow">
       <div class="card-head">
-        <h2>离线终端速览</h2>
+        <h2>掉线终端速览</h2>
         <span class="card-sub" id="offline-term-count">0 台</span>
       </div>
       <div class="scroll-list" id="offline-term-list"></div>
@@ -161,10 +161,10 @@
         <h2>点位实时明细</h2>
         <select id="detail-cam-filter" class="cmd-select" style="height:24px;font-size:11px;padding:0 6px" aria-label="筛选点位状态">
           <option value="">全部状态</option>
-          <option value="offline_total">仅看离线</option><option value="unknown">待确认</option>
+          <option value="offline_total">仅看掉线</option>
           <option value="healthy">仅看在线</option>
           <option value="incomplete">信息缺失</option>
-          <option value="unlaunched">未上线</option>
+          <option value="never_online">未上线</option>
         </select>
       </div>
       <div class="scroll-list" id="detail-cam-list"></div>
@@ -179,10 +179,10 @@
 <div class="bottom-hud" aria-label="图例与视角控制">
   <div class="legend-group">
     <span class="legend-item"><i style="background:#16e0b4"></i>在线</span>
-    <span class="legend-item"><i style="background:#ff566b"></i>离线</span>
+    <span class="legend-item"><i style="background:#ff566b"></i>掉线</span>
     <span class="legend-item"><i style="background:#f7b742"></i>信息缺失</span>
     <span class="legend-item"><i style="background:#6892bc"></i>未上线</span>
-    <span class="legend-item"><i style="background:#9883db"></i>待确认</span>
+
   </div>
   <div class="zoom-group">
     <button type="button" class="zoom-btn" id="btn-zin" title="放大">＋</button>

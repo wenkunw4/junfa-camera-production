@@ -1,9 +1,9 @@
 'use strict';
 window.EstateView = (() => {
-  const colors={all:'#e8fffa',healthy:'#44e1b5',offline:'#ff8876',unknown:'#c4a5ff'};
-  const lightColors={all:'#103a47',healthy:'#05715d',offline:'#b1372c',unknown:'#694ab3'};
-  const label={all:'全部',healthy:'在线',offline:'离线',unknown:'待确认'};
-  const bucket=r=>['healthy','unknown'].includes(r.status)?r.status:'offline';
+  const colors={all:'#e8fffa',healthy:'#44e1b5',offline:'#ff8876',unlaunched:'#c4a5ff'};
+  const lightColors={all:'#103a47',healthy:'#05715d',offline:'#b1372c',unlaunched:'#694ab3'};
+  const label={all:'全部',healthy:'在线',offline:'掉线',unlaunched:'未上线'};
+  const bucket=r=>r.connection_status||(['healthy','offline'].includes(r.status)?r.status:'unlaunched');
   function zone(name){
     const s=String(name||'').normalize('NFKC').replace(/\s/g,'');
     const m=s.match(/([A-Za-z]?\d{1,3}[A-Za-z]?|[一二三四五六七八九十百]+)(?:号楼|号?栋|幢|座|#楼?)/);
@@ -15,7 +15,7 @@ window.EstateView = (() => {
   let panel, canvas, ctx, observer, exit, inspect, ledger, plot, rows=[], groups=[], hits=[], active='', filter='all', search='', generation=0;
   let pinPage=0, request, scopeKey='';
   const names=new Intl.Collator('zh-CN',{numeric:true});
-  const order={offline:0,unknown:1,healthy:2};
+  const order={offline:0,unlaunched:1,healthy:2};
   let yaw=-.55, tilt=.53, zoom=1, dx=0, dy=0, drag, frame;
   const el=id=>panel.querySelector('#ev-'+id);
   const text=(tag,s)=>{const n=document.createElement(tag);n.textContent=s;return n};
@@ -59,7 +59,7 @@ window.EstateView = (() => {
     document.addEventListener('fullscreenchange',()=>el('full').textContent=document.fullscreenElement?'退出全屏':'全屏');
     el('search').oninput=e=>{search=e.target.value.trim().toLowerCase();active='';render()};
     el('clear').onclick=()=>{active='';search='';el('search').value='';render()};
-    el('ledger').onclick=async()=>{if(document.fullscreenElement)await document.exitFullscreen();ledger({plot,status:filter==='all'?'':filter==='offline'?'offline_total':filter})};
+    el('ledger').onclick=async()=>{if(document.fullscreenElement)await document.exitFullscreen();ledger({plot,status:filter==='all'?'':filter==='offline'?'offline_total':filter==='unlaunched'?'never_online':filter})};
     el('reset').onclick=reset;
     el('top').onclick=()=>{tilt=tilt>1.4?.53:1.55;dx=dy=0;schedule()};
     function scale(f){zoom=Math.min(4,Math.max(.55,zoom*f));schedule()}
@@ -191,7 +191,7 @@ window.EstateView = (() => {
     const visible=[];
     for(const g of groups){
       g.visible=g.rows.filter(match);
-      g.alert=g.visible.some(r=>bucket(r)==='offline')?'offline':g.visible.some(r=>bucket(r)==='unknown')?'unknown':'healthy';
+      g.alert=g.visible.some(r=>bucket(r)==='offline')?'offline':g.visible.some(r=>bucket(r)==='unlaunched')?'unlaunched':'healthy';
       if(!active||active===g.key)visible.push(...g.visible);
       if(!g.visible.length)continue;
       const b=text('button',g.key+' · '+g.visible.length);b.classList.toggle('chosen',active===g.key);
@@ -203,7 +203,7 @@ window.EstateView = (() => {
     const items=document.createDocumentFragment();
     for(const r of visible){
       const b=document.createElement('button');b.className='ev-row';
-      const status=text('span',r.status_label);status.style.color=colors[bucket(r)];status.style.setProperty('--light-color',lightColors[bucket(r)]);
+      const status=text('span',r.connection_label||r.status_label);status.style.color=colors[bucket(r)];status.style.setProperty('--light-color',lightColors[bucket(r)]);
       b.append(status,text('b',r.name||r.code||'未命名'),text('small',(r.code||r.id)+' · '+(r.runtime_detail||r.analysis_status||'待上报')));
       b.onclick=()=>showCamera(r);
       if(r.tags?.length) b.append(text('small',r.tags.join(' · ')));

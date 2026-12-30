@@ -535,7 +535,7 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         from . import camera_inventory as inventory
         if (estate and (not plot or include_stats)) or (not estate and size > 100):
             raise HTTPException(422, "沙盘仅支持读取单个地块")
-        if status and status != "offline_total" and status not in inventory.LABELS and not any(status in labels for labels in inventory.RUNTIME_DETAILS.values()):
+        if status and status not in ("offline_total", "never_online") and status not in inventory.LABELS and not any(status in labels for labels in inventory.RUNTIME_DETAILS.values()):
             raise HTTPException(422, "状态筛选无效")
         data = inventory.snapshot(conn, ctx, plot=plot, project=project, sub_plot=sub_plot, brand=brand,
                                   scene=scene, status=status, q=q, page=page, size=size, incomplete=incomplete, include_stats=include_stats, estate=estate)

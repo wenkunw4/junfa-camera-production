@@ -38,7 +38,7 @@
         lng:0, lat:0, mapped:0, success:0, rounds:0, districts:new Map()});
       const group = groups.get(key);
       group.members.push(site.plot);
-      for (const field of ['total','healthy','offline','unknown','incomplete','unlaunched','offline_total','pending_events','missing']) {
+      for (const field of ['total','healthy','offline','unknown','incomplete','unlaunched','never_online','offline_total','pending_events','missing']) {
         group[field] = (group[field] || 0) + Number(site[field] || 0);
       }
       group.success += site.daily_analysis?.success || 0;
@@ -127,9 +127,8 @@
       return all.filter(s => {
         if (state.statusFilter === 'healthy' && !s.healthy) return false;
         if (state.statusFilter === 'offline' && !s.offline_total) return false;
-        if (state.statusFilter === 'unknown' && !s.unknown) return false;
         if (state.statusFilter === 'incomplete' && !(s.incomplete > 0)) return false;
-        if (state.statusFilter === 'unlaunched' && !(s.unlaunched > 0)) return false;
+        if (state.statusFilter === 'unlaunched' && !(s.never_online > 0)) return false;
         return true;
       });
     }
@@ -139,10 +138,8 @@
       const denom = Math.max(1, total);
       const segs = [
         ['#2dd8aa', counts.healthy || 0],
-        ['#f26c5c', counts.offline || 0],
-        ['#f2b64a', counts.incomplete || 0],
-        ['#9883db', counts.unknown || 0],
-        ['#7ea8c6', counts.unlaunched || 0],
+        ['#f26c5c', counts.offline_total || 0],
+        ['#7ea8c6', counts.never_online || 0],
       ];
       el.innerHTML = segs
         .filter(([, c]) => c > 0)
@@ -167,7 +164,7 @@
         const healthy = s.healthy || 0;
         const offline = s.offline_total || 0;
         const onTerm = s.machines_online || 0;
-        const totTerm = onTerm + (s.machines_offline ?? Math.max(0, (s.machines || 0) - onTerm));
+        const totTerm = s.machines || 0;
         kpis.innerHTML = isHideHealth()
           ? `
             <button type="button" class="ov3d-kpi" data-map-metric="total"><span>设备总数</span><b>${fmtCount(total)}</b></button>
@@ -176,7 +173,7 @@
           : `
             <button type="button" class="ov3d-kpi" data-map-metric="total"><span>设备总数</span><b>${fmtCount(total)}</b></button>
             <button type="button" class="ov3d-kpi" data-map-metric="healthy"><span>在线率</span><b class="ov3d-t-healthy">${fmtPct(healthy, total,2)}</b></button>
-            <button type="button" class="ov3d-kpi" data-map-metric="offline_total"><span>离线告警</span><b class="ov3d-t-offline">${fmtCount(offline)}</b></button>
+            <button type="button" class="ov3d-kpi" data-map-metric="offline_total"><span>掉线告警</span><b class="ov3d-t-offline">${fmtCount(offline)}</b></button>
             <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
           `;
       }
@@ -249,12 +246,12 @@
             `;
           }
           const statusTag = s.offline_total
-            ? `<b class="ov3d-t-offline">离线 ${s.offline_total}</b>`
+            ? `<b class="ov3d-t-offline">掉线 ${s.offline_total}</b>`
             : s.incomplete
               ? `<b class="ov3d-t-incomplete">缺失 ${s.incomplete}</b>`
-              : s.unlaunched
+              : s.never_online
                 ? '<span class="ov3d-t-unlaunched">未上线</span>'
-                : s.unknown ? '待确认 ' + s.unknown : '<b class="ov3d-t-healthy">正常</b>';
+                : '<b class="ov3d-t-healthy">正常</b>';
           return `
             <button type="button" class="ov3d-plot-row${active}" data-ov3d-plot="${esc(s.plot)}">
               <div class="ov3d-plot-top">
@@ -267,10 +264,8 @@
               </div>
               <div class="ov3d-mini-bar" aria-hidden="true">
                 ${s.healthy ? `<span style="width:${(s.healthy / total * 100).toFixed(1)}%;background:#2dd8aa"></span>` : ''}
-                ${s.offline ? `<span style="width:${(s.offline / total * 100).toFixed(1)}%;background:#f26c5c"></span>` : ''}
-                ${s.incomplete ? `<span style="width:${(s.incomplete / total * 100).toFixed(1)}%;background:#f2b64a"></span>` : ''}
-                ${s.unknown ? `<span style="width:${(s.unknown / total * 100).toFixed(1)}%;background:#9883db"></span>` : ''}
-                ${s.unlaunched ? `<span style="width:${(s.unlaunched / total * 100).toFixed(1)}%;background:#7ea8c6"></span>` : ''}
+                ${s.offline_total ? `<span style="width:${(s.offline_total / total * 100).toFixed(1)}%;background:#f26c5c"></span>` : ''}
+                ${s.never_online ? `<span style="width:${(s.never_online / total * 100).toFixed(1)}%;background:#7ea8c6"></span>` : ''}
               </div>
             </button>
           `;
@@ -316,7 +311,7 @@
       if (s.members) {
         tip.innerHTML = `<div class="ov3d-tip-title">${esc(s.plot)}</div>
           <div class="ov3d-tip-sub">${esc(meta.district)} · 摄像头 ${fmtCount(s.total)} 路</div>
-          <div class="ov3d-tip-grid"><div>在线 <b>${s.healthy}</b></div><div>离线 <b>${s.offline_total}</b></div><div>待确认 <b>${s.unknown}</b></div></div>
+          <div class="ov3d-tip-grid"><div>在线 <b>${s.healthy}</b></div><div>掉线 <b>${s.offline_total}</b></div><div>未上线 <b>${s.never_online}</b></div></div>
           <div class="ov3d-tip-foot">今日分析成功率 ${s.rounds?fmtPct(s.success,s.rounds,2):'—'} · 待处置 ${s.pending_events} 件</div>
           <div class="ov3d-tip-sub">点击查看${s.project?'所属地块':'地块详情'}</div>`;
       } else tip.innerHTML = isHideHealth()
@@ -330,9 +325,9 @@
           <div class="ov3d-tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')} · 终端 ${onM}/${totM} 在线</div>
           <div class="ov3d-tip-grid">
             <div><span>在线</span><b class="ov3d-t-healthy">${fmtCount(s.healthy)}</b></div>
-            <div><span>离线</span><b class="ov3d-t-offline">${fmtCount(s.offline_total)}</b></div>
-            <div><span>其中缺失</span><b class="ov3d-t-incomplete">${fmtCount(s.incomplete)}</b></div>
-            <div><span>待确认</span><b class="ov3d-t-unlaunched">${fmtCount(s.unknown || 0)}</b></div>
+            <div><span>掉线</span><b class="ov3d-t-offline">${fmtCount(s.offline_total)}</b></div>
+            <div><span>资料缺失</span><b class="ov3d-t-incomplete">${fmtCount(s.incomplete)}</b></div>
+            <div><span>未上线</span><b class="ov3d-t-unlaunched">${fmtCount(s.never_online || 0)}</b></div>
           </div>
           <div class="ov3d-tip-foot">在线率 ${fmtPct(s.healthy, s.total)} · 点击查看点位明细</div>
         `;
@@ -384,7 +379,7 @@
       }
       const items = rows.map(r => {
         const detail = r.status === 'unknown' ? r.runtime_detail : r.status === 'offline'
-          ? (r.offline_reason || runtimeErrors[r.runtime_error] || '离线')
+          ? (r.offline_reason || runtimeErrors[r.runtime_error] || '掉线')
           : r.status === 'healthy'
             ? (r.analysis_status || '在线')
             : (r.status_label || '');
@@ -392,7 +387,7 @@
           <div class="ov3d-cam-item">
             <div class="ov3d-cam-top">
               <span class="ov3d-cam-name" title="${esc(r.name)}">${esc(r.name || '未命名')}</span>
-              <span class="badge ${esc(r.status)}">${esc(r.status_label || r.status)}</span>
+              <span class="badge ${esc(r.connection_status || r.status)}">${esc(r.connection_label || r.status_label || r.status)}</span>
             </div>
             <div class="ov3d-cam-meta">
               <span>${esc(r.brand || '未登记')} · ${esc(detail)}</span>
@@ -468,16 +463,16 @@
       renderStackBar($('ov3d-detail-stack'), s, s.total);
       $('ov3d-detail-stats').innerHTML = `
         <div class="ov3d-dstat"><b class="ov3d-t-healthy">${s.healthy}</b><span>在线</span></div>
-        <div class="ov3d-dstat"><b class="ov3d-t-offline">${s.offline_total}</b><span>离线</span></div>
-        <div class="ov3d-dstat"><b class="ov3d-t-incomplete">${s.incomplete}</b><span>其中缺失</span></div>
-        <div class="ov3d-dstat"><b class="ov3d-t-unlaunched">${s.unknown || 0}</b><span>待确认</span></div>
+        <div class="ov3d-dstat"><b class="ov3d-t-offline">${s.offline_total}</b><span>掉线</span></div>
+        <div class="ov3d-dstat"><b class="ov3d-t-incomplete">${s.incomplete}</b><span>资料缺失</span></div>
+        <div class="ov3d-dstat"><b class="ov3d-t-unlaunched">${s.never_online || 0}</b><span>未上线</span></div>
       `;
 
       const machines = s.machines || [];
       $('ov3d-detail-machines').innerHTML = machines.length
         ? machines.map(m => `
           <span class="ov3d-term-pill ${m.online ? 'on' : 'off'}">
-            <i></i>${esc(m.id)} · v${esc(m.version || '?')} · ${m.online ? '在线' : '离线'}
+            <i></i>${esc(m.id)} · v${esc(m.version || '?')} · ${m.online ? '在线' : m.heartbeat ? '掉线' : '未上线'}
           </span>
         `).join('')
         : '<span class="muted">尚未接入现场终端</span>';
@@ -543,7 +538,7 @@
         if(!$('ov3d-rail').classList.contains('collapsed')) $('ov3d-search').focus();
       };
       document.querySelectorAll('.ov3d-legend span').forEach((el,i)=>{
-        const key=['healthy','offline','incomplete','unlaunched','unknown'][i];
+        const key=['healthy','offline','incomplete','unlaunched'][i];
         el.tabIndex=0;el.setAttribute('role','button');
         el.onclick=()=>$('ov3d-chips').querySelector('[data-ov3d-filter="'+(state.statusFilter===key?'all':key)+'"]')?.click();
         el.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click()}};
