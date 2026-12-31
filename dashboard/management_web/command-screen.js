@@ -5,7 +5,7 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = new Intl.NumberFormat('zh-CN');
   const fmtCount = v => v == null ? '—' : num.format(v);
-  const fmtPct = (part, total) => total ? `${(part / total * 100).toFixed(1)}%` : '0.0%';
+  const fmtPct = (part, total) => total ? `${(part / total * 100).toFixed(1)}%` : '—';
   const fmtTime = v => v ? new Date(v).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : '暂无';
   const runtimeErrors = {
     stream_auth: '账号或密码校验失败',
@@ -89,7 +89,7 @@
     const s = snap.summary || {};
     const total = s.total || 0;
     $('scope-count').textContent = `${fmtCount(s.sites)} 地块 · ${fmtCount(total)} 台`;
-    $('overall-rate').textContent = fmtPct(s.healthy || 0, total);
+    $('overall-rate').textContent = fmtPct(s.healthy || 0, (s.healthy || 0) + (s.offline_total || 0));
     renderStackBar($('overall-stack'), s, total);
 
     const kpis = [
@@ -132,12 +132,11 @@
     $('term-donut').style.background = totalTerm
       ? `conic-gradient(#16e0b4 0deg ${onDeg}deg, #ff566b ${onDeg}deg ${offEnd}deg, #6892bc ${offEnd}deg 360deg)`
       : 'rgba(255,255,255,0.08)';
-    $('term-rate').textContent = fmtPct(onTerm, totalTerm);
-    $('terminal-ratio-sub').textContent = `${onTerm}/${totalTerm} 在线`;
+    $('term-rate').textContent = fmtPct(onTerm, onTerm + offTerm);
+    $('terminal-ratio-sub').textContent = `${onTerm}/${totalTerm} 地块在线`;
     $('term-stats').innerHTML = `
-      <div class="term-stat-line"><span>在线终端</span><b style="color:#16e0b4">${fmtCount(onTerm)} 台</b></div>
-      <div class="term-stat-line"><span>掉线终端</span><b style="color:${offTerm ? '#ff566b' : '#9ec0de'}">${fmtCount(offTerm)} 台</b></div>
-      <div class="term-stat-line"><span>未上线终端</span><b>${fmtCount(s.machines_unlaunched||0)} 台</b></div>
+      <div class="term-stat-line"><span>在线地块</span><b style="color:#16e0b4">${fmtCount(onTerm)} 个</b></div>
+      <div class="term-stat-line"><span>掉线地块</span><b style="color:${offTerm ? '#ff566b' : '#9ec0de'}">${fmtCount(offTerm)} 个</b></div>
       <div class="term-stat-line"><span>未上线地块</span><b style="color:#8cb5df">${fmtCount(s.unlaunched_plots || 0)} 个</b></div>
     `;
 
@@ -166,7 +165,7 @@
 
     // Offline terminals list
     const offTerminals = (snap.terminals || []).filter(t => t.heartbeat && !t.online);
-    $('offline-term-count').textContent = `${offTerminals.length} 台`;
+    $('offline-term-count').textContent = `${offTerminals.length} 个地块`;
     $('offline-term-list').innerHTML = offTerminals.length
       ? offTerminals.map(t => `
         <button type="button" class="term-alert-row" data-jump-plot="${esc(t.plot)}">
@@ -209,8 +208,8 @@
       if (state.sort === 'total') return (b.total - a.total) || (b.offline_total - a.offline_total);
       if (state.sort === 'incomplete') return (b.incomplete - a.incomplete) || (b.total - a.total);
       if (state.sort === 'rate_asc') {
-        const ra = a.total ? a.healthy / a.total : 1;
-        const rb = b.total ? b.healthy / b.total : 1;
+        const ra = a.healthy + a.offline_total ? a.healthy / (a.healthy + a.offline_total) : 1;
+        const rb = b.healthy + b.offline_total ? b.healthy / (b.healthy + b.offline_total) : 1;
         return (ra - rb) || (b.total - a.total);
       }
       return (b.offline_total - a.offline_total) || (b.incomplete - a.incomplete) || (b.total - a.total);
@@ -220,19 +219,20 @@
     $('plot-list').innerHTML = list.length
       ? list.map(s => {
         const meta = state.coords[s.plot] || {};
-        const rate = fmtPct(s.healthy, s.total);
-        const onM = (s.machines || []).filter(m => m.online).length;
-        const totM = (s.machines || []).length;
+        const rate = fmtPct(s.healthy, s.healthy + s.offline_total);
+        const plots = s.members || [s];
+        const onM = plots.filter(p => p.machines?.some(m => m.online)).length;
+        const totM = plots.length;
         const total = Math.max(1, s.total);
         const active = s.plot === state.selectedPlot ? ' active' : '';
         return `
           <button type="button" class="plot-row${active}" data-plot-item="${esc(s.plot)}">
             <div class="plot-row-top">
               <span class="plot-name">${esc(s.plot)}</span>
-              <span class="plot-nums"><b style="color:#16e0b4">${s.healthy}</b>/${s.total} (${rate})</span>
+              <span class="plot-nums"><b style="color:#16e0b4">${s.healthy}</b>/${s.healthy + s.offline_total} (${rate})</span>
             </div>
             <div class="plot-row-sub">
-              <span>${esc(meta.district || '昆明主城')} · 终端 ${onM}/${totM}</span>
+              <span>${esc(meta.district || '昆明主城')} · 终端在线地块 ${onM}/${totM}</span>
               <span>${s.offline_total ? `<b style="color:#ff566b">掉线 ${s.offline_total}</b>` : s.incomplete ? `<b style="color:#f7b742">缺失 ${s.incomplete}</b>` : s.never_online ? '未上线' : '<b style="color:#16e0b4">正常</b>'}</span>
             </div>
             <div class="plot-mini-bar">
@@ -260,18 +260,19 @@
     const s = (state.snapshot.sites || []).find(x => x.plot === plotName);
     if (!s) { tip.hidden = true; return; }
     const meta = state.coords[plotName] || {};
-    const onM = (s.machines || []).filter(m => m.online).length;
-    const totM = (s.machines || []).length;
+    const plots = s.members || [s];
+    const onM = plots.filter(p => p.machines?.some(m => m.online)).length;
+    const totM = plots.length;
     tip.innerHTML = `
       <div class="tip-title">${esc(s.plot)}</div>
-      <div class="tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')} · 终端 ${onM}/${totM} 在线</div>
+      <div class="tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')} · 终端在线地块 ${onM}/${totM}</div>
       <div class="tip-grid">
         <div><span>在线</span><b style="color:#16e0b4">${fmtCount(s.healthy)}</b></div>
         <div><span>掉线</span><b style="color:#ff566b">${fmtCount(s.offline_total)}</b></div>
         <div><span>资料缺失</span><b style="color:#f7b742">${fmtCount(s.incomplete)}</b></div>
         <div><span>未上线</span><b style="color:#8cb5df">${fmtCount(s.never_online || 0)}</b></div>
       </div>
-      <div class="tip-foot">在线率 ${fmtPct(s.healthy, s.total)} · 点击飞镜查看明细</div>
+      <div class="tip-foot">在线率 ${fmtPct(s.healthy, s.healthy + s.offline_total)} · 点击飞镜查看明细</div>
     `;
     tip.hidden = false;
     const pad = 16;
@@ -309,7 +310,7 @@
     const meta = state.coords[s.plot] || {};
     $('detail-plot-name').textContent = s.plot;
     $('detail-plot-sub').textContent = [meta.district, meta.project, `${(s.sub_plots || []).length} 个子地块`].filter(Boolean).join(' · ');
-    $('detail-rate').textContent = fmtPct(s.healthy, s.total);
+    $('detail-rate').textContent = fmtPct(s.healthy, s.healthy + s.offline_total);
     renderStackBar($('detail-stack'), s, s.total);
     $('detail-4stats').innerHTML = `
       <div class="d-stat"><b style="color:#16e0b4">${s.healthy}</b><span>在线</span></div>

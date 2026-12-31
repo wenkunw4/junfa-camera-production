@@ -16,8 +16,8 @@ def main():
     parser.add_argument("--live-point-test", action="store_true", help="Allow real point changes in production MySQL")
     parser.add_argument("--registered-local-callback", action="store_true", help="Use the registered localhost:8765/callback URL")
     args=parser.parse_args()
-    if args.registered_local_callback and (not args.live_point_test or args.port != 8765):
-        parser.error("registered callback requires --live-point-test --port 8765")
+    if args.registered_local_callback and args.port != 8765:
+        parser.error("registered callback requires --port 8765")
     if not Path(args.env_file).is_file():
         parser.error('环境文件不存在；请先准备生产数据库和数据密钥配置')
     from dotenv import load_dotenv
@@ -30,7 +30,7 @@ def main():
         if not os.environ.get('DASH_DB_'+suffix) and os.environ.get('AI_INSPECTION_DB_'+suffix):
             value=os.environ['AI_INSPECTION_DB_'+suffix]
             setattr(cfg.db,attr,int(value) if suffix=='PORT' else value)
-    if args.live_point_test:
+    if args.live_point_test or not args.registered_local_callback:
         cfg.api.feishu_redirect = "http://127.0.0.1:" + str(args.port) + "/api/auth/feishu/callback"
     if args.registered_local_callback:
         cfg.api.feishu_redirect = "http://localhost:8765/callback"

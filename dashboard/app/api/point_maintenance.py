@@ -51,7 +51,7 @@ MAX_IMPORT_ROWS = 500
 
 
 def enabled(request=None):
-    if request is not None and getattr(request.app.state, "point_live_test", False):
+    if request is not None and (getattr(request.app.state, "point_live_test", False) or getattr(request.app.state, "point_preview", False)):
         return True
     if os.getenv("DASH_POINT_MAINTENANCE") == "1":
         return True

@@ -246,41 +246,34 @@ def test_confirmed_tianwen_categories_reference_the_dispatch(client, machine, co
 
 
 
-def test_terminal_rollout_separates_never_reported_sites_from_offline_terminals(client, conn):
+def test_terminal_rollout_counts_each_camera_plot_once(client, conn, synced):
     from app import clock, db
+    from conftest import PLOT_B
 
     now = clock.now()
-    for plot, sub in (("万宏国际", "A"), ("已上线地块", "A"), ("已上线地块", "B"), ("已撤销地块", "A")):
-        db.insert(conn, "ai_inspection_site", dict(plot=plot, sub_plot=sub, created_at=now, updated_at=now))
-    for machine, plot, heartbeat, revoked in (
-        ("online-1", "已上线地块", now, None),
-        ("offline-1", "已上线地块", now - dt.timedelta(days=1), None),
-        ("pending-1", "万宏国际", None, None),
-        ("revoked-1", "已撤销地块", now - dt.timedelta(days=1), now),
-    ):
+    def register(machine, plot, heartbeat, revoked=None):
         db.insert(conn, "ai_inspection_machine", dict(
-            machine_id=machine, plot=plot, sub_plot="A", token_hash=machine, created_at=now,
-            last_heartbeat_at=heartbeat, revoked_at=revoked))
+            machine_id=machine, plot=plot, sub_plot=machine, token_hash=machine,
+            created_at=now, last_heartbeat_at=heartbeat, revoked_at=revoked))
 
+    register("no-camera", "无点位", now)
+    register("online", PLOT_A, now)
+    register("offline", PLOT_A, now - dt.timedelta(days=1))
     result = client.get(API, headers=ADMIN).json()
+    assert result["summary"]["machines"] == 2
     assert result["summary"]["machines_online"] == 1
-    assert result["summary"]["machines_offline"] == 1
-    assert result["summary"]["machines_unlaunched"] == 1
-    assert result["summary"]["machines"] == 3
-    assert "万宏国际" in result["unlaunched_plots"]
-    assert "已撤销地块" not in result["unlaunched_plots"]
-    assert "已上线地块" not in result["unlaunched_plots"]
-    assert "万宏国际" in result["options"]["plots"]
-
-    scoped = client.get(API, headers=ADMIN, params={"plot":"万宏国际"}).json()
-    assert scoped["summary"]["unlaunched_plots"] == 1
-    assert scoped["summary"]["machines_online"] == scoped["summary"]["machines_offline"] == 0
-    assert scoped["unlaunched_plots"] == ["万宏国际"]
-    assert scoped["summary"]["machines_unlaunched"] == 1
-
-    scoped = client.get(API, headers=ADMIN, params={"plot":"已上线地块","sub_plot":"B"}).json()
-    assert scoped["unlaunched_plots"] == ["已上线地块"]
-
+    assert result["summary"]["machines_offline"] == 0
+    assert result["summary"]["machines_unlaunched"] == result["summary"]["unlaunched_plots"] == 1
+    assert result["unlaunched_plots"] == [PLOT_B]
+    assert {t["plot"]: t["machine_count"] for t in result["terminals"]} == {PLOT_A: 2, PLOT_B: 0}
+    register("revoked", PLOT_B, now, now)
+    register("pending", PLOT_B, None)
+    scoped = client.get(API, headers=ADMIN, params={"plot": PLOT_B}).json()
+    assert scoped["unlaunched_plots"] == [PLOT_B]
+    register("old", PLOT_B, now - dt.timedelta(days=1))
+    scoped = client.get(API, headers=ADMIN, params={"sub_plot": "逸天峰2地块"}).json()
+    assert scoped["summary"]["machines"] == scoped["summary"]["machines_offline"] == 1
+    assert scoped["unlaunched_plots"] == []
 
 
 def test_digital_scope_limits_sites_and_marks_all_unlaunched_cameras(client, conn, synced):

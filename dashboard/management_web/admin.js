@@ -145,7 +145,9 @@ if (typeof document !== 'undefined') (() => {
       cumulative += segment.count;
       return `${segment.color} ${start}% ${cumulative / total * 100}%`;
     }).join(',')})` : '#e5eceb';
-    $(center).textContent = percent(segments[0].count);
+    const connected = segments[0].count + segments[1].count;
+    $(center).textContent = connected ? (100 * segments[0].count / connected).toFixed(2) + '%' : '—';
+    $(donut).title = '在线率 = 在线 ÷（在线 + 掉线），环形分布按总数统计';
     $(legend).innerHTML = segments.map(({label,count,color,cameraStatus,terminalStatus}) => {
       const content = `<span style="color:${color}" aria-hidden="true">●</span><span>${label}</span><strong>${formatCount.format(count)}</strong><span class="distribution-percent">${percent(count)}</span>`;
       if (terminalStatus) return `<button class="legend-item distribution-row" data-terminal-status="${terminalStatus}" aria-haspopup="dialog">${content}</button>`;
@@ -223,8 +225,8 @@ if (typeof document !== 'undefined') (() => {
 
     const orders=s.dispatched_orders||0, recorded=(s.completed_orders||0)+(s.ai_misjudged||0);
     const distribution=(title,ring,legend,total)=>`<article>
-      <header>${title}<small>${count(total)} 台</small></header>
-      <div class="ts-distribution"><div class="ts-ring" id="ts-${ring}"><b>${$(ring).querySelector('strong').textContent}</b></div>
+      <header>${title}<small>${count(total)} ${ring==='terminal-donut'?'个地块':'台'}</small></header>
+      <div class="ts-distribution"><div class="ts-ring" title="在线率 = 在线 ÷（在线 + 掉线），环形分布按总数统计" id="ts-${ring}"><b><small>在线率</small>${$(ring).querySelector('strong').textContent}</b></div>
       <div id="ts-${legend}"></div></div></article>`;
     root.innerHTML=`<article><header>工单质量<small>累计派单 <b>${count(orders)}</b></small></header>
       <div id="ts-orders"></div>
@@ -232,7 +234,7 @@ if (typeof document !== 'undefined') (() => {
       <span>已记录处理结果 <b>${count(recorded)}</b> · ${pct(recorded,orders)}</span></div>
     </article>
     ${distribution('设备状态分布','health-donut','status-legend',s.total)}
-    ${distribution('终端状态分布','terminal-donut','terminal-legend',s.machines)}`;
+    ${distribution('地块终端状态','terminal-donut','terminal-legend',s.machines)}`;
     // Reuse the original chart labels and drilldowns without duplicating element IDs.
     function mirror(source,target){
       const copy=source.cloneNode(true);
@@ -249,12 +251,6 @@ if (typeof document !== 'undefined') (() => {
     }
     for(const ring of ['health-donut','terminal-donut']) $('ts-'+ring).style.background=$(ring).style.background;
     for(const legend of ['status-legend','terminal-legend']) mirror($(legend),$('ts-'+legend));
-    const unlaunched=document.createElement('button');
-    unlaunched.className='ts-unlaunched';
-    unlaunched.disabled=$('unlaunched-link').disabled;
-    unlaunched.textContent='未上线地块  '+$('unlaunched-count').textContent+'  ›';
-    unlaunched.onclick=()=>$('unlaunched-link').click();
-    $('ts-terminal-legend').append(unlaunched);
     for(const el of $('metrics').querySelectorAll('.order-stack,.order-stages,.order-categories')) mirror(el,$('ts-orders'));
     $('twin-tags').replaceChildren();
     mirror($('runtime-tags'),$('twin-tags'));
@@ -634,17 +630,10 @@ if (typeof document !== 'undefined') (() => {
     };
   }
   function reset() { for(const id of ['search','project','plot','sub-plot','brand','scene','status-filter']) $(id).value=''; page=1; load(); }
-  function selectAdminLogin(isAdmin) {
-    $('admin-sign-in').hidden=!isAdmin;
-    $('point-sign-in').hidden=isAdmin;
-    $('auth-switch').textContent=isAdmin?'返回飞书登录':'管理端登录';
-    $('login-error').textContent='';
-  }
-  $('auth-switch').onclick=()=>selectAdminLogin($('admin-sign-in').hidden);
-  if(new URLSearchParams(location.search).get('login')==='admin') selectAdminLogin(true);
   function showAuth(error='') { statsRequest?.abort();detailRequest?.abort();$('loading').hidden=true;statsKey=null; statsPromise=null; closeModule(); if (typeof Overview3D !== 'undefined') Overview3D.setVisible(false); view='overview'; ++sequence; closeDetail(); $('terminal-dialog').close(); $('plot-status-dialog').close(); $('unlaunched-dialog').close(); data=null; $('shell').hidden=true; $('startup').hidden=true; $('auth').hidden=false; $('login-error').textContent=error; }
   function showWorkspace(user) {
-    if(!user.can_manage && !user.can_overview) return showAuth();
+    if(!user.can_manage && !user.can_overview) return location.replace('/manage/point-maintenance.html');
+    try { sessionStorage.removeItem('camera-feishu-start'); } catch {}
     overviewOnly=!!user.can_overview;
     const execution = $('execution-open');
     if (execution) {
@@ -660,7 +649,6 @@ if (typeof document !== 'undefined') (() => {
     $('maintenance-menu').hidden=!user.can_manage;
     $('hub-menu').hidden=!user.can_manage;
     $('shell').classList.toggle('overview-only',overviewOnly);
-    $('change-password').hidden=!user.can_change_password;
     $('username').textContent=user.display_name || user.username;
     $('auth').hidden=true;
     $('startup').hidden=true;
@@ -689,7 +677,19 @@ if (typeof document !== 'undefined') (() => {
     try {
       showWorkspace(await sessionApi('/api/manage/me'));
     } catch(err) {
-      if(err.status===401 || err.status===403) return showAuth(err.status===403?err.message:'');
+      if(err.status===403) return showAuth(err.message);
+      if(err.status===401) {
+        if(new URLSearchParams(location.search).has('signed_out')) return showAuth();
+        if(!await feishuEnabled) return showAuth();
+        try {
+          const key='camera-feishu-start';
+          if(Date.now()-Number(sessionStorage.getItem(key)) < 120000)
+            return showAuth('飞书登录未完成，请重试。');
+          sessionStorage.setItem(key,String(Date.now()));
+        } catch { return showAuth(); }
+        $('startup-status').textContent='正在跳转飞书登录…';
+        return location.replace($('feishu-login').href);
+      }
       $('startup-status').textContent=err.message;
       $('startup-retry').hidden=false;
     }
@@ -781,7 +781,7 @@ if (typeof document !== 'undefined') (() => {
   terminalDialog.addEventListener('close', () => $('terminal-rows').replaceChildren());
   $('close-unlaunched').onclick = () => $('unlaunched-dialog').close();
   $('unlaunched-link').onclick = () => {
-    $('unlaunched-scope').textContent = $('analysis-scope').textContent.replace(' · 累计统计', '');
+    $('unlaunched-scope').textContent = '无有效终端或有效终端从未上报心跳 · ' + $('analysis-scope').textContent.replace(' · 累计统计', '');
     $('unlaunched-rows').innerHTML = data.unlaunched_plots.map(plot=>'<li>'+e(plot)+'</li>').join('');
     $('unlaunched-dialog').showModal();
   };
@@ -790,10 +790,10 @@ if (typeof document !== 'undefined') (() => {
     if (!button) return;
     const kind = button.dataset.terminalStatus;
     const terminals = (data.terminals || []).filter(t => (t.online?'online':t.heartbeat?'offline':'unlaunched')===kind);
-    $('terminal-title').textContent = `${({online:'在线',offline:'掉线',unlaunched:'未上线'})[kind]}终端 · ${formatCount.format(terminals.length)} 台`;
-    $('terminal-scope').textContent = $('analysis-scope').textContent.replace(' · 累计统计', '');
+    $('terminal-title').textContent = `${({online:'在线',offline:'掉线',unlaunched:'未上线'})[kind]}终端 · ${formatCount.format(terminals.length)} 个标准地块`;
+    $('terminal-scope').textContent = '按有点位的标准地块去重，多台终端优先展示在线且心跳最新的一台 · ' + $('analysis-scope').textContent.replace(' · 累计统计', '');
     $('terminal-rows').innerHTML = terminals.map(terminal =>
-      `<tr><td>${e(terminal.id)}</td><td>${e(terminal.plot || '未登记')}</td><td>${e(terminal.sub_plot || '未登记')}</td><td>${e(terminal.version || '未知')}</td><td>${terminal.heartbeat?e(time(terminal.heartbeat)):'从未上报'}</td></tr>`
+      `<tr><td>${e(terminal.id || "无接入记录")}</td><td>${e(terminal.plot || '未登记')}</td><td>${e(terminal.sub_plot || "—")}</td><td>${e(terminal.version || "—")}</td><td>${terminal.heartbeat?e(time(terminal.heartbeat)):'从未上报'}</td></tr>`
     ).join('') || '<tr><td colspan="5">当前地块范围内没有符合条件的终端</td></tr>';
     terminalDialog.showModal();
   });
@@ -801,56 +801,7 @@ if (typeof document !== 'undefined') (() => {
   $('prev').onclick=()=>{page--;load();}; $('next').onclick=()=>{page++;load();};
   $('close-detail').onclick=closeDetail; $('detail').addEventListener('cancel',ev=>{ev.preventDefault();closeDetail();});
   document.addEventListener('visibilitychange',()=>{if(document.hidden) clearSecret();});
-  const passwordDialog = $('password-dialog');
-  const passwordForm = $('password-form');
-  $('change-password').onclick = () => passwordDialog.showModal();
-  $('password-cancel').onclick = () => passwordDialog.close();
-  passwordDialog.addEventListener('close', () => {
-    passwordForm.reset();
-    $('password-error').textContent = '';
-  });
-  passwordForm.onsubmit = async event => {
-    event.preventDefault();
-    const {current_password, new_password, confirm_password} = Object.fromEntries(new FormData(passwordForm));
-    const error = $('password-error');
-    error.textContent = '';
-    if (new_password !== confirm_password) {
-      error.textContent = '两次输入的新密码不一致';
-      return;
-    }
-    const submit = passwordForm.querySelector('[type="submit"]');
-    submit.disabled = true;
-    try {
-      await api('/api/manage/password', {method:'POST', headers:{'Content-Type':'application/json','X-Admin-Intent':'change-password'}, body:JSON.stringify({current_password,new_password})});
-      passwordDialog.close();
-      showAuth('密码已更新，请使用新密码登录');
-    } catch (err) {
-      error.textContent = err.message;
-    } finally {
-      submit.disabled = false;
-    }
-  };
   $('logout').onclick=async()=>{try {await api('/api/manage/logout',{method:'POST'});showAuth();}catch(err){toast(err.message);}};
-  $('login-form').onsubmit=async ev=>{
-    ev.preventDefault();
-    const form=ev.currentTarget;
-    const button=form.querySelector('button');
-    button.disabled=true;
-    $('login-label').textContent='正在登录…';
-    $('login-error').textContent='';
-    try {
-      const user=await sessionApi('/api/manage/login',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(Object.fromEntries(new FormData(form)))});
-      form.reset();
-      if(user.can_manage) showWorkspace(user);
-      else await start();
-    } catch(err) {
-      $('login-error').textContent=err.message;
-    } finally {
-      button.disabled=false;
-      $('login-label').textContent='登录';
-    }
-  };
   $('export').onclick=async()=>{
     const query=params(100,1), current=sequence; $('export').disabled=true;
     try {
@@ -863,10 +814,11 @@ if (typeof document !== 'undefined') (() => {
   };
   $('today').textContent=new Date().toLocaleDateString('zh-CN',{timeZone:'Asia/Shanghai'});
   $('feishu-login').onclick=event=>{if($('feishu-login').getAttribute('aria-disabled')==='true') event.preventDefault();};
-  api('/api/auth/options').then(o=>{
+  const feishuEnabled=sessionApi('/api/auth/options').then(o=>{
     $('feishu-login').setAttribute('aria-disabled', String(!o.point_feishu));
     $('feishu-unavailable').hidden=!!o.point_feishu;
-  }).catch(()=>$('feishu-unavailable').hidden=false);
+    return !!o.point_feishu;
+  }).catch(()=>{ $('feishu-unavailable').hidden=false; return false; });
   if (typeof Overview3D !== 'undefined') {
     Overview3D.init({ onProject: name=>{
       const project=$('project');

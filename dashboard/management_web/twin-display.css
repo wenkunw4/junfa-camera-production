@@ -140,7 +140,8 @@
 #twin-stats .ts-notes span:first-child b{color:#ff91a0}
 .ts-distribution{display:flex;align-items:center;gap:1cqw;flex:1}
 .ts-ring{width:clamp(76px,6cqw,110px);flex:none;aspect-ratio:1;display:grid;place-items:center;border-radius:50%}
-.ts-ring b{display:grid;place-items:center;border-radius:50%;background:#0b202f;width:83%;height:83%;font-size:clamp(13px,1cqw,19px)}
+.ts-ring b small{font-size:10px;font-weight:400;opacity:.85}
+.ts-ring b{display:grid;align-content:center;place-items:center;border-radius:50%;background:#0b202f;width:83%;height:83%;font-size:clamp(13px,1cqw,19px)}
 .ts-distribution>div:last-child{flex:1;min-width:0}
 #twin-stats .status-legend{gap:7px;max-width:none}
 #twin-stats .distribution-row{color:#bbd2df;gap:5px;font-size:12px;background:none;padding:2px 0}

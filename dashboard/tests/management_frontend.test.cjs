@@ -10,7 +10,7 @@ test('CSV stops spreadsheet formulas and preserves quoted cells',()=>{
   assert.equal(csvCell(null), '""');
 });
 
-function openManagementPage(fetch, { search = '' } = {}) {
+function openManagementPage(fetch, { search = '', sessionStorage, replace } = {}) {
   const elements = new Map();
   const docListeners = new Map();
   const winListeners = new Map();
@@ -47,7 +47,7 @@ function openManagementPage(fetch, { search = '' } = {}) {
       querySelector:element,
       querySelectorAll:()=>[],
     },
-    location:{search, origin:'http://localhost:8000'}, fetch, AbortController, URLSearchParams,
+    sessionStorage, location:{search, replace, origin:'http://localhost:8000'}, fetch, AbortController, URLSearchParams,
     setTimeout(fn){const key=Symbol();timers.set(key,fn);return key;},
     clearTimeout(key){timers.delete(key);},
   });
@@ -248,7 +248,7 @@ test('twin display hides online rate and health metrics by default and restores 
   assert.equal(visibleMode.win.TwinDisplay.hideHealthMetrics, false);
   assert.equal(visibleMode.element('overview-3d-panel').classList.contains('twin-hide-health'), false);
   assert.equal(visibleMode.element('twin-health').hidden, false);
-  assert.match(visibleMode.element('twin-kpi').innerHTML, /在线率/);
+  assert.match(visibleMode.element('twin-kpi').innerHTML, /在线率.*54\.02/);
   assert.match(visibleMode.element('ov3d-kpis').innerHTML, /在线率/);
   assert.match(visibleMode.element('ov3d-kpis').innerHTML, /掉线告警/);
   assert.equal((visibleMode.element('twin-live').innerHTML.match(/class="twin-incident"/g) || []).length, 3);
@@ -344,4 +344,24 @@ test('clicking the saved count opens only the selected plot and renders both sho
   assert.match(pair.children[1].children[1].src,/cam1\/rounds\/13\/image\?at=300/);
   back.onclick();
   assert.equal(panel.hidden,false);
+});
+
+test('only start Feishu once for an expired session, never on denied access', async()=>{
+  const redirects=[], memory=new Map();
+  const opts={replace:url=>redirects.push(url), sessionStorage:{
+    getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v)
+  }};
+  function visit(status) {
+    const page=openManagementPage(async url=>url==='/api/auth/options'
+      ?ajax(200,{point_feishu:true}):ajax(status,{}), opts);
+    page.element('feishu-login').href='/api/auth/feishu/login';
+    return page;
+  }
+  visit(403); await turn();
+  assert.equal(redirects.length,0);
+  visit(401); await turn();
+  assert.deepEqual(redirects,['/api/auth/feishu/login']);
+  const page=visit(401); await turn();
+  assert.equal(redirects.length,1);
+  assert.equal(page.element('auth').hidden,false);
 });

@@ -10,14 +10,13 @@ import logging
 import secrets
 from types import SimpleNamespace
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import db
 from ..config import ROOT
-from . import auth
 from .hub_maintenance import router as hub_maintenance_router
 from .management_session import install_management_session
 from .management import router
@@ -54,7 +53,7 @@ def create_app(cfg, data_key, *, point_live_test=False):
     app.state.point_preview = not point_live_test
     app.state.point_live_test = point_live_test
     cfg.api.secret_key = session_key
-    if point_live_test:
+    if cfg.feishu.app_id and cfg.feishu.app_secret:
         from ..feishu import Feishu
         from .feishu_auth import feishu_callback, router as feishu_router
         app.state.feishu = Feishu(cfg.feishu)
@@ -65,6 +64,12 @@ def create_app(cfg, data_key, *, point_live_test=False):
 
     @app.middleware('http')
     async def no_cache(request, call_next):
+        if (not point_live_test and request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.url.path not in ("/api/manage/logout", "/api/logout", "/api/point-maintenance/logout")
+                and not (request.url.path.startswith("/api/manage/cameras/")
+                         and request.url.path.endswith("/credentials"))
+                and request.url.path not in ("/api/login", "/api/manage/login", "/api/manage/password")):
+            return Response(status_code=403)
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
@@ -75,7 +80,10 @@ def create_app(cfg, data_key, *, point_live_test=False):
             with readonly_connection(cfg.db) as conn:
                 if path == 'cameras' and method == 'GET':
                     params = params or {}
-                    if params.get('status') and params['status'] not in camera_inventory.LABELS:
+                    status = params.get('status')
+                    if (status and status not in ('offline_total', 'never_online')
+                            and status not in camera_inventory.LABELS
+                            and not any(status in labels for labels in camera_inventory.RUNTIME_DETAILS.values())):
                         raise HTTPException(422, '状态筛选无效')
                     result = camera_inventory.snapshot(conn, ctx, **params)
                     result['source'] = 'production_mysql_readonly'
@@ -95,12 +103,6 @@ def create_app(cfg, data_key, *, point_live_test=False):
 
     app.state.management_reader = read_inventory
 
-    def session_user(request: Request):
-        if point_live_test and request.cookies.get(auth.POINT_COOKIE) and auth.camera_session_path(request.url.path):
-            return auth.load_user(request)
-        return auth.load_management_user(request)
-
-    app.dependency_overrides[auth.load_user] = session_user
     install_management_session(app, local=True)
     app.include_router(router)
     app.include_router(hub_maintenance_router)
@@ -110,7 +112,7 @@ def create_app(cfg, data_key, *, point_live_test=False):
 
     @app.get('/api/auth/options')
     def auth_options():
-        return {'feishu':False, 'point_feishu':bool(point_live_test and cfg.api.feishu_login and cfg.feishu.app_id and cfg.feishu.app_secret)}
+        return {'feishu':False, 'point_feishu':bool(cfg.api.feishu_login and cfg.feishu.app_id and cfg.feishu.app_secret)}
 
     @app.get('/')
     def root():

@@ -693,7 +693,7 @@
   $('point-logout').onclick=async()=>{
     try {
       await api('/logout',{method:'POST'});
-      location.replace('./');
+      location.replace('./?signed_out=1');
     } catch(err) {
       message(err.message);
     }

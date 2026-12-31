@@ -77,6 +77,11 @@ window.TwinDisplay=(()=>{
       draw(0);
     }catch{status.textContent='读取失败，请返回重试。'}
   }
+  function onlineRate(row) {
+    const count = row.healthy + row.offline_total;
+    return count ? 100 * row.healthy / count : null;
+  }
+
   function plotDetail(data,kind,display) {
     const saving=kind==='skip'||kind==='saved';
     const online=kind==='online';
@@ -86,10 +91,10 @@ window.TwinDisplay=(()=>{
       online?['接入总数','在线','掉线','未上线','在线率']:cameras?['在线','掉线','未上线','接入总数']:
       closure?['今日识别','待确认','处理中','已闭环','闭环率']:['待确认','处理中','已闭环','今日识别'];
     const note=saving?'画面未变每跳过一轮，按节省一次 AI 初检估算。跳过率 = 跳过轮次 ÷（进入分析轮次 + 跳过轮次），不含截图失败。':analysis?'今日明确结论 ÷ 已结束分析轮次，含无法判断和分析失败，不含截图失败和画面未变。':
-      cameras?'在线率按接入总数计算。曾上线但当前未确认在线计为掉线，无上线记录计为未上线。':'按今日首次报警统计，排除误判。闭环率为已闭环数 ÷ 今日识别数。';
+      cameras?'在线率 = 在线 ÷（在线 + 掉线），未上线不计入分母。曾上线但当前未确认在线计为掉线，无上线记录计为未上线。':'按今日首次报警统计，排除误判。闭环率为已闭环数 ÷ 今日识别数。';
     const values=r=>{
       if(saving) return savings(r.daily_analysis);
-      if(online) return [r.total,r.healthy,r.offline_total,r.never_online,r.total?100*r.healthy/r.total:null];
+      if(online) return [r.total,r.healthy,r.offline_total,r.never_online,onlineRate(r)];
       if(cameras) return [r.healthy,r.offline_total,r.never_online,r.total];
       const stats=analysis?r.daily_analysis:r.inspection_day;
       if(!stats) return columns.map(()=>null);
@@ -146,8 +151,8 @@ window.TwinDisplay=(()=>{
     const sites=data.sites.filter(s=>s.plot),s=data.summary,info={n:s.total,values:[s.healthy,s.offline_total,s.never_online],events:sites.reduce((n,p)=>n+(p.pending_events||0),0)};
     const day=s.inspection_day||{}, alerts=day.alerts||[];
     const count=new Set(sites.map(p=>coords[p.plot]?.district).filter(Boolean)).size;
-    const health=[0,1,2].map(i=>sites.filter(p=>(p.peak_alarms>=5||p.healthy<p.total*.6?2:p.pending_events||p.healthy<p.total*.9?1:0)===i).length);
-    const score=info.n?100*info.values[0]/info.n:null;
+    const health=[0,1,2].map(i=>sites.filter(p=>(p.peak_alarms>=5||onlineRate(p)!=null&&onlineRate(p)<60?2:p.pending_events||(onlineRate(p)??0)<90?1:0)===i).length);
+    const score=onlineRate(s);
     const closed=day.detected?(100*day.closed/day.detected).toFixed(1):null;
     const a=s.daily_analysis;
     const [eligible,,saved,skipRate]=savings(a);
@@ -161,9 +166,9 @@ window.TwinDisplay=(()=>{
       ['事件闭环率',closed??'—',closed?'%':'','按今日识别事件统计']];
     $('kpi').innerHTML=panels.map(([title,value,unit,note],i)=>'<button class="twin-panel" style="--accent:'+['#4ca9ff','#22d1d1','#43d4aa','#b79aff','#41d7f1','#57dbac','#ffbe45','#43d4aa'][i]+'"><span>'+title+'</span><div><b>'+value+'</b> '+unit+(note?'<small>'+note+'</small>':'')+'</div></button>').join('');
     $('health').hidden=hideHealthMetrics;
-    $('health').innerHTML='<h3>项目群运行健康度</h3><div class="twin-score"><div title="在线设备数 ÷ 全部设备数 × 100" style="--score:'+(score||0)+'%"><b>'+(score?.toFixed(1)??'—')+'</b><small>设备健康分</small></div><section><small>共 '+sites.length+' 个小区</small>'+
+    $('health').innerHTML='<h3>项目群运行健康度</h3><div class="twin-score"><div title="在线 ÷（在线 + 掉线） × 100" style="--score:'+(score||0)+'%"><b>'+(score?.toFixed(1)??'—')+'</b><small>设备健康分</small></div><section><small>共 '+sites.length+' 个小区</small>'+
       health.map((v,i)=>'<p style="--accent:'+['#20d2ab','#ffbc42','#fe627a'][i]+'">'+['健康','关注','异常'][i]+'小区<b>'+v+'</b></p>').join('')+'</section></div>';
-    $('health').title='在线占全部设备低于60%或同一事件报警至少5次为异常；低于90%或有待处置事件为关注。';
+    $('health').title='在线率低于60%或同一事件报警至少5次为异常；低于90%或有待处置事件为关注。';
     const incident=r=>'<button class="twin-incident" data-site-name="'+e(r.plot)+'" style="--accent:'+ranks[r.alarms>=5?0:r.alarms>=2?1:3]+'"><time>'+e(String(r.at||'').slice(11,16))+'</time><b>'+e(r.name||'巡检异常')+'</b><small><em>待处置</em>'+e(r.plot)+' · '+e(r.point)+'</small></button>';
     const empty='<small>暂无待处置事件</small>';
     const liveLimit=3;
@@ -195,7 +200,7 @@ window.TwinDisplay=(()=>{
       return '<button data-site-name="'+e(p.plot)+'" title="'+e(p.plot)+' · 明确结论 '+number(success)+' / '+number(total)+' 轮"><span>'+e(p.plot)+'</span><small>'+number(total)+' 轮</small><b>'+(100*success/total).toFixed(2)+'%</b></button>';
     }).join('')||'<small>暂无分析轮次</small>');
     const time=new Date().toLocaleTimeString('zh-CN',{hour12:false});
-    $('stamp').innerHTML='<div><b>'+s.machines_online+' / '+s.machines+' 终端在线</b><small>最近读取 '+time+'</small></div><button>巡检报告</button>';
+    $('stamp').innerHTML='<div><b>'+s.machines_online+' / '+s.machines+' 终端在线地块</b><small>最近读取 '+time+'</small></div><button>巡检报告</button>';
     $('refresh').textContent=(data.demo?'本地演示 · ':'')+'刷新数据';
     const modal=$('modal');
     const display=(name,body)=>{

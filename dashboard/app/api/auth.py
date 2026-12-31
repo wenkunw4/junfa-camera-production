@@ -192,35 +192,11 @@ def camera_session_path(path):
 MANAGEMENT_COOKIE = "camera_management_session"
 
 
-def credential_version(account):
-    return hashlib.sha256(account["password_hash"].encode()).hexdigest()
-
-
-def management_account(cfg, field, value):
-    with db.session(cfg, autocommit=True) as conn:
-        return db.one(conn, "SELECT id,username,password_hash,display_name,role,is_active "
-                            f"FROM camera_management_user WHERE {field}=%s", (value,))
-
-
-def load_management_user(request: Request):
-    cfg = request.app.state.cfg
-    token = request.cookies.get(MANAGEMENT_COOKIE)
-    session = _unsign(token, cfg.api.secret_key) if token else None
-    if not session or session.get("aud") != "camera-management":
-        raise HTTPException(401, "请使用独立管理后台账号登录")
-    account = management_account(cfg.db, "id", session.get("uid"))
-    if not account or not account["is_active"] or session.get("credential_version") != credential_version(account):
-        raise HTTPException(401, "登录会话无效")
-    if account["role"] != "admin":
-        raise HTTPException(403, "需要管理员权限")
-    return CurrentUser(account["id"], account["username"], "admin", True, [], display_name=account["display_name"])
-
-
 def load_user(request: Request) -> CurrentUser:
     app = request.app
     point_token = request.cookies.get(POINT_COOKIE) if camera_session_path(request.url.path) else None
     if camera_session_path(request.url.path) and request.url.path != "/api/me" and not point_token:
-        return load_management_user(request)
+        raise HTTPException(401, "请使用飞书登录设备管理中心")
     token = point_token or request.cookies.get(COOKIE) or ""
     auth = request.headers.get("Authorization", "")
     if not token and auth.startswith("Bearer "):

@@ -65,27 +65,17 @@ def test_static_entry_keeps_existing_dashboard():
     assert root.status_code == 200 and 'id="health-donut"' not in root.text
 
 
-def test_admin_login_returns_identity_and_establishes_session(monkeypatch):
+def test_management_rejects_password_login_and_legacy_session():
     from app.api import auth
     from app.api.management_session import install_management_session
-
     app = FastAPI()
     app.state.cfg = SimpleNamespace(db=None, api=SimpleNamespace(secret_key="test-session-key"))
     install_management_session(app)
-    account = dict(id=1, username="admin", role="admin", display_name="管理员",
-                   is_active=True, password_hash=auth.hash_password("test-password"))
-    lookup = Mock(return_value=account)
-    monkeypatch.setattr(auth, "management_account", lookup)
     client = TestClient(app)
-    assert client.get("/api/manage/me").status_code == 401
-    login = client.post("/api/manage/login", json={"username": "admin", "password": "test-password"})
-    assert login.status_code == 200
-    lookup.assert_called_once_with(None, "username", "admin")
-    identity = client.get("/api/manage/me").json()
-    assert login.json() == {"ok": True, **identity}
-    assert identity["can_manage"] and identity["can_change_password"]
-    assert "password_hash" not in login.json()
-    account["is_active"] = False
+    for path in ("/api/manage/login", "/api/manage/password"):
+        assert client.post(path, json={}).status_code == 404
+    client.cookies.set(auth.MANAGEMENT_COOKIE, auth._sign(
+        dict(uid=1, aud="camera-management", exp=4102444800), app.state.cfg.api.secret_key))
     assert client.get("/api/manage/me").status_code == 401
 
 

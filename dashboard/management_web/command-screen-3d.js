@@ -656,7 +656,7 @@
     else if (incomplete > healthy) primary = 'incomplete';
 
     if (unknown > healthy && primary === 'healthy') primary = 'unknown';
-    const onlineRate = total > 0 ? healthy / total : 0;
+    const onlineRate = healthy + offline ? healthy / (healthy + offline) : 0;
     return { height, radius, segments, primary, hasOfflineTerminal, onlineRate };
   }
 
@@ -1652,9 +1652,10 @@
         if (!item.isSel && !item.isHov && placed.length >= maxLabels) break;
         const { p, topCenter, isSel, isHov, primaryPal } = item;
         const name = p.plot.length > 10 ? p.plot.slice(0, 9) + '…' : p.plot;
-        const rate = p.total ? Math.round((p.healthy / p.total) * 100) + '%' : '0%';
+        const connected = p.healthy + p.offline_total;
+        const rate = connected ? Math.round((p.healthy / connected) * 100) + '%' : '—';
         const text = p.members ? `${name} · ${p.total ? rate : '—'}`
-          : isSel || isHov ? `${p.plot}  ${p.healthy}/${p.total} (${rate})` : name;
+          : isSel || isHov ? `${p.plot}  ${p.healthy}/${connected} (${rate})` : name;
         ctx.font = (isSel || isHov)
           ? '600 12px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
           : '500 12px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';

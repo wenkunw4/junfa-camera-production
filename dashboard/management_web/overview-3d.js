@@ -12,7 +12,7 @@
   const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const num = new Intl.NumberFormat('zh-CN');
   const fmtCount = v => v == null ? '—' : num.format(v);
-  const fmtPct = (part, total, digits=1) => total ? `${(part / total * 100).toFixed(digits)}%` : '0.0%';
+  const fmtPct = (part, total, digits=1) => total ? `${(part / total * 100).toFixed(digits)}%` : '—';
 
   const runtimeErrors = {
     stream_auth: '账号或密码校验失败',
@@ -38,6 +38,7 @@
         lng:0, lat:0, mapped:0, success:0, rounds:0, districts:new Map()});
       const group = groups.get(key);
       group.members.push(site.plot);
+      group.onlinePlots = (group.onlinePlots || 0) + Number(!!site.machines?.some(m => m.online));
       for (const field of ['total','healthy','offline','unknown','incomplete','unlaunched','never_online','offline_total','pending_events','missing']) {
         group[field] = (group[field] || 0) + Number(site[field] || 0);
       }
@@ -168,13 +169,13 @@
         kpis.innerHTML = isHideHealth()
           ? `
             <button type="button" class="ov3d-kpi" data-map-metric="total"><span>设备总数</span><b>${fmtCount(total)}</b></button>
-            <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
+            <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线地块</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
           `
           : `
             <button type="button" class="ov3d-kpi" data-map-metric="total"><span>设备总数</span><b>${fmtCount(total)}</b></button>
-            <button type="button" class="ov3d-kpi" data-map-metric="healthy"><span>在线率</span><b class="ov3d-t-healthy">${fmtPct(healthy, total,2)}</b></button>
+            <button type="button" class="ov3d-kpi" data-map-metric="healthy"><span>在线率</span><b class="ov3d-t-healthy">${fmtPct(healthy, healthy + offline,2)}</b></button>
             <button type="button" class="ov3d-kpi" data-map-metric="offline_total"><span>掉线告警</span><b class="ov3d-t-offline">${fmtCount(offline)}</b></button>
-            <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
+            <button type="button" class="ov3d-kpi" data-map-metric="terminals"><span>终端在线地块</span><b class="ov3d-t-healthy">${onTerm}/${totTerm}</b></button>
           `;
       }
     }
@@ -200,8 +201,8 @@
         if (state.sort === 'events') return ((b.pending_events || 0) - (a.pending_events || 0)) || (b.total - a.total);
         if (state.sort === 'incomplete') return (b.incomplete - a.incomplete) || (b.total - a.total);
         if (state.sort === 'rate_asc') {
-          const ra = a.total ? a.healthy / a.total : 1;
-          const rb = b.total ? b.healthy / b.total : 1;
+          const ra = a.healthy + a.offline_total ? a.healthy / (a.healthy + a.offline_total) : 1;
+          const rb = b.healthy + b.offline_total ? b.healthy / (b.healthy + b.offline_total) : 1;
           return (ra - rb) || (b.total - a.total);
         }
         return (b.offline_total - a.offline_total) || (b.incomplete - a.incomplete) || (b.total - a.total);
@@ -212,9 +213,10 @@
       listEl.innerHTML = list.length
         ? list.map(s => {
           const meta = layer.coords[s.plot] || {};
-          const rate = fmtPct(s.healthy, s.total);
-          const onM = (s.machines || []).filter(m => m.online).length;
-          const totM = (s.machines || []).length;
+          const rate = fmtPct(s.healthy, s.healthy + s.offline_total);
+          const plots = s.members || [s];
+          const onM = s.onlinePlots ?? Number(!!s.machines?.some(m => m.online));
+          const totM = plots.length;
           const total = Math.max(1, s.total);
           const active = s.plot === state.selectedPlot ? ' active' : '';
           if (s.members) {
@@ -256,10 +258,10 @@
             <button type="button" class="ov3d-plot-row${active}" data-ov3d-plot="${esc(s.plot)}">
               <div class="ov3d-plot-top">
                 <span class="ov3d-plot-name">${esc(s.plot)}</span>
-                <span class="ov3d-plot-nums"><b class="ov3d-t-healthy">${s.healthy}</b>/${s.total} (${rate})</span>
+                <span class="ov3d-plot-nums"><b class="ov3d-t-healthy">${s.healthy}</b>/${s.healthy + s.offline_total} (${rate})</span>
               </div>
               <div class="ov3d-plot-sub">
-                <span>${esc(meta.district || '昆明主城')} · 终端 ${onM}/${totM}</span>
+                <span>${esc(meta.district || '昆明主城')} · 终端在线地块 ${onM}/${totM}</span>
                 <span>${statusTag}</span>
               </div>
               <div class="ov3d-mini-bar" aria-hidden="true">
@@ -306,8 +308,9 @@
     }
 
     function showSiteStats(tip,s,meta){
-      const onM = (s.machines || []).filter(m => m.online).length;
-      const totM = (s.machines || []).length;
+      const plots = s.members || [s];
+      const onM = s.onlinePlots ?? Number(!!s.machines?.some(m => m.online));
+      const totM = plots.length;
       if (s.members) {
         tip.innerHTML = `<div class="ov3d-tip-title">${esc(s.plot)}</div>
           <div class="ov3d-tip-sub">${esc(meta.district)} · 摄像头 ${fmtCount(s.total)} 路</div>
@@ -322,14 +325,14 @@
         `
         : `
           <div class="ov3d-tip-title">${esc(s.plot)}</div>
-          <div class="ov3d-tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')} · 终端 ${onM}/${totM} 在线</div>
+          <div class="ov3d-tip-sub">${esc([meta.district, meta.project].filter(Boolean).join(' · ') || '昆明')} · 终端在线地块 ${onM}/${totM}</div>
           <div class="ov3d-tip-grid">
             <div><span>在线</span><b class="ov3d-t-healthy">${fmtCount(s.healthy)}</b></div>
             <div><span>掉线</span><b class="ov3d-t-offline">${fmtCount(s.offline_total)}</b></div>
             <div><span>资料缺失</span><b class="ov3d-t-incomplete">${fmtCount(s.incomplete)}</b></div>
             <div><span>未上线</span><b class="ov3d-t-unlaunched">${fmtCount(s.never_online || 0)}</b></div>
           </div>
-          <div class="ov3d-tip-foot">在线率 ${fmtPct(s.healthy, s.total)} · 点击查看点位明细</div>
+          <div class="ov3d-tip-foot">在线率 ${fmtPct(s.healthy, s.healthy + s.offline_total)} · 点击查看点位明细</div>
         `;
     }
 
@@ -459,7 +462,7 @@
       const meta = state.coords[s.plot] || {};
       $('ov3d-detail-name').textContent = s.plot;
       $('ov3d-detail-sub').textContent = [meta.district, meta.project, `${(s.sub_plots || []).length} 个子地块`].filter(Boolean).join(' · ');
-      $('ov3d-detail-rate').textContent = fmtPct(s.healthy, s.total);
+      $('ov3d-detail-rate').textContent = fmtPct(s.healthy, s.healthy + s.offline_total);
       renderStackBar($('ov3d-detail-stack'), s, s.total);
       $('ov3d-detail-stats').innerHTML = `
         <div class="ov3d-dstat"><b class="ov3d-t-healthy">${s.healthy}</b><span>在线</span></div>

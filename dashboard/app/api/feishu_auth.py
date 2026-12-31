@@ -54,7 +54,7 @@ def feishu_login(request: Request, next: str = "/"):
     cfg = request.app.state.cfg
     if not cfg.feishu.app_id:
         raise HTTPException(503, "未配置飞书应用")
-    if getattr(request.app.state, "point_live_test", False) and next != PAGE:
+    if hasattr(request.app.state, "point_preview") and next != PAGE:
         raise HTTPException(403, "此入口只支持点位维护登录")
     if next == PAGE and not (cfg.api.feishu_login and maintenance_enabled(request)):
         raise HTTPException(503, "此环境尚未启用点位维护飞书登录")
@@ -102,7 +102,7 @@ def feishu_callback(request: Request, code: str = Query(None),
     maintenance = entry.get("next") == PAGE
     if maintenance and not (cfg.api.feishu_login and maintenance_enabled(request)):
         raise HTTPException(503, "此环境尚未启用点位维护飞书登录")
-    if getattr(request.app.state, "point_live_test", False) and not maintenance:
+    if hasattr(request.app.state, "point_preview") and not maintenance:
         raise HTTPException(403, "此入口只支持点位维护登录")
 
     r = requests.post(TOKEN_URL, json={
@@ -131,7 +131,10 @@ def feishu_callback(request: Request, code: str = Query(None),
         u = db.one(conn, "SELECT * FROM dash_user WHERE open_id=%s", (open_id,))
         if u and not u["is_active"]:
             return _page("账号已停用", "<p>请联系管理员。</p>", 403)
-        if not u:
+        if getattr(request.app.state, "point_preview", False):
+            if not u:
+                return _page("本地只读预览", "<p>请使用已在生产登录过的飞书账号。</p>", 403)
+        elif not u:
             uname = f"fs_{open_id[-12:]}"
             db.execute(conn, "INSERT INTO dash_user (username, open_id, display_name, "
                              "pwd_hash, role, source, all_sites) "

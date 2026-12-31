@@ -220,7 +220,8 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         digital_plots = project_plots if digital_plots is None else digital_plots & project_plots
     machines = digital_scope.filter_plots(machines, digital_plots)
     registered_sites = digital_scope.filter_plots(registered_sites, digital_plots)
-    reported_pairs = {(m["plot"],m["sub_plot"]) for m in machines if m["last_heartbeat_at"]}
+    reported_pairs = {(m["plot"],m["sub_plot"]) for m in machines
+                      if m["is_enabled"] and not m["revoked_at"] and m["last_heartbeat_at"]}
     by_site = {}
     offline_minutes = runtime_settings.offline_minutes(conn, ctx.cfg.api.heartbeat_offline_min)
     for m in machines:
@@ -325,8 +326,6 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             group = groups.setdefault(key, {"plot": key, "project": projects.get(key, ""), "sub_plot": "", "total": 0,
                 "unknown": 0, "healthy": 0, "offline": 0, "incomplete": 0, "unlaunched": 0,
                 "offline_total": 0, "never_online": 0, "missing": 0, "machines": [], "sub_plots": []})
-            ids = {m["id"] for m in group["machines"]}
-            group["machines"].extend(m for m in r["machines"] if m["id"] not in ids)
             if r["sub_plot"] and r["sub_plot"] not in group["sub_plots"]:
                 group["sub_plots"].append(r["sub_plot"])
             group["total"] += 1
@@ -378,18 +377,19 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
             group["pending_events"] = int(event.get("pending_events") or 0)
             group["peak_alarms"] = int(event.get("peak_alarms") or 0)
         sites = sorted(groups.values(), key=lambda g: (-g["offline_total"], -g["total"], g["plot"], g["sub_plot"]))
-        distinct_hosts = {
-            m["id"]: dict(m, plot=site_plot, sub_plot=site_sub_plot)
-            for (site_plot, site_sub_plot), hosts in by_site.items()
-            if (not plot or site_plot == plot) and (sub_plot is None or site_sub_plot == sub_plot)
-            for m in hosts
-        }
-        terminals = sorted(distinct_hosts.values(), key=lambda m: (m["plot"], m["sub_plot"], m["id"]))
-        rollout_sites = {site_plot for site_plot, site_sub in site_pairs
-                         if (not plot or site_plot == plot) and (sub_plot is None or site_sub == sub_plot)}
-        reported_sites = {m["plot"] for m in machines if m["last_heartbeat_at"]
-                          and (sub_plot is None or m["sub_plot"] == sub_plot)}
-        unlaunched_plots = sorted(rollout_sites - reported_sites)
+        # Scope by camera plots, then evaluate all sub-plots of each standard plot.
+        # Keep one representative (online first, then latest heartbeat) for drill-down.
+        plot_hosts = {name: [] for name in groups if name}
+        for (name, sub), hosts in by_site.items():
+            if name in plot_hosts:
+                plot_hosts[name].extend(dict(m, sub_plot=sub) for m in hosts)
+        for name, hosts in sorted(plot_hosts.items()):
+            groups[name]["machines"] = hosts
+            best = max(hosts, key=lambda m: (m["online"], m["heartbeat"] or "", m["id"]),
+                       default=dict(id="", sub_plot="", version="", online=False, heartbeat=None))
+            terminals.append(dict(best, plot=name, machine_count=len(hosts)))
+            if not best["heartbeat"]:
+                unlaunched_plots.append(name)
         offline_count = sum(bool(m["heartbeat"]) and not m["online"] for m in terminals)
         selected = {k: counts.get(k, 0) for k in LABELS}
         detail_counts = Counter(r["runtime_detail"] for r in scope_rows)
@@ -401,14 +401,14 @@ def snapshot(conn, ctx, *, plot="", project="", sub_plot=None, brand="", scene="
         selected["inspection_day"] = day
         selected["runtime_details"] = {parent: {label: detail_counts[label] for label in labels}
                                        for parent, labels in RUNTIME_DETAILS.items()}
-        selected.update(total=len(scope_rows), sites=len(rollout_sites) if track_rollout else sum(bool(g['plot']) for g in sites),
+        selected.update(total=len(scope_rows), sites=len(plot_hosts),
                         eligible=counts['healthy']+counts['offline']+counts['unknown'],
                         offline_total=links['offline'], never_online=links['unlaunched'],
                         dropped_reasons=dict(Counter(r['runtime_detail'] for r in scope_rows
                                                      if r['connection_status']=='offline')),
                         runtime_reported=sum(bool(r['runtime_at']) for r in scope_rows),
-                        missing_plot=sum(not r["plot"] for r in scope_rows), machines=len(distinct_hosts), machines_online=sum(m["online"] for m in distinct_hosts.values()),
-                        machines_offline=offline_count, machines_unlaunched=sum(not m["heartbeat"] for m in terminals),
+                        missing_plot=sum(not r["plot"] for r in scope_rows), machines=len(terminals), machines_online=sum(m["online"] for m in terminals),
+                        machines_offline=offline_count, machines_unlaunched=len(unlaunched_plots),
                         unlaunched_plots=len(unlaunched_plots))
         conditions = ["o.state='created'", "o.sent_at IS NOT NULL"]
         args = []
