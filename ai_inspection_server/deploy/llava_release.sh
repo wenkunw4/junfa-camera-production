@@ -27,7 +27,7 @@ import base64,requests,json,concurrent.futures
 url="http://127.0.0.1:18139/v1/chat/completions"
 img="data:image/jpeg;base64,"+base64.b64encode(open("/root/llava4b-test/test.jpg","rb").read()).decode()
 def check(n):
-    parts=[dict(type="image_url",image_url=dict(url=img))]*n+[dict(type="text",text='请审核图中是否有火灾。只返回JSON，字段为火灾，值为正常或违规。')]
+    parts=[dict(type="image_url",image_url=dict(url=img))]*n+[dict(type="text",text='你是物业安全巡检员。检查地库画面是否有明显火焰或浓烟，车灯和地面反光不属于火灾。只返回JSON对象，格式为{"火灾":"正常或违规","依据":"一句中文描述画面证据"}，必须二选一，不要返回坐标。')]
     resp=requests.post(url,json=dict(model="LLaVA-OneVision-2.5-4B-Instruct",messages=[dict(role="user",content=parts)],response_format=dict(type="json_object")),timeout=60)
     resp.raise_for_status()
     ans=json.loads(resp.json()["choices"][0]["message"]["content"])
