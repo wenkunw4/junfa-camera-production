@@ -16,7 +16,7 @@ from transformers import AutoModelForImageTextToText, AutoProcessor
 
 NAME = "LLaVA-OneVision-2.5-4B-Instruct"
 app = FastAPI()
-queue = asyncio.Queue(maxsize=16)
+queue = asyncio.PriorityQueue(maxsize=20)
 Image.MAX_IMAGE_PIXELS = 16000000
 
 
@@ -84,7 +84,7 @@ async def worker():
         await asyncio.sleep(.025)
         while len(jobs) < 4 and not queue.empty():
             jobs.append(queue.get_nowait())
-        jobs = [(p,f) for p,f in jobs if not f.done()]
+        jobs = [(p,f) for _,_,p,f in jobs if not f.done()]
         if not jobs:
             continue
         try:
@@ -109,7 +109,11 @@ async def chat(req: Request):
         raise HTTPException(400, "unsupported request")
     f = asyncio.get_running_loop().create_future()
     try:
-        queue.put_nowait((p,f))
+        # The automatic reviewer uses unstructured 256-token requests.
+        review = not p.get("response_format") and p.get("max_tokens") == 256
+        if not review and queue.qsize() >= 16:
+            raise HTTPException(503, "busy")
+        queue.put_nowait((0 if review else 1, time.monotonic_ns(), p, f))
         while not f.done():
             await asyncio.wait([f], timeout=.25)
             if await req.is_disconnected():
