@@ -16,7 +16,7 @@ rollback(){
 trap rollback ERR
 systemctl stop $units
 docker stop patrol9b-prod
-docker run -d --name patrol-llava4b --restart unless-stopped --gpus all --read-only --tmpfs /tmp:rw,size=2g --shm-size=1g --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp -e HF_HOME=/tmp/hf -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 -p 127.0.0.1:18139:8000 -v /data/models/llava4b:/model:ro -v /root/llava-release/llava_service.py:/serve.py:ro --entrypoint python3 "$image" -u /serve.py
+docker run -d --name patrol-llava4b --restart unless-stopped --gpus all --read-only -v patrol4b-triton:/triton -e TRITON_CACHE_DIR=/triton --tmpfs /tmp:rw,size=2g --shm-size=1g --cap-drop ALL --security-opt no-new-privileges -e HOME=/tmp -e HF_HOME=/tmp/hf -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 -p 127.0.0.1:18139:8000 -v /data/models/llava4b:/model:ro -v /root/llava-release/llava_service.py:/serve.py:ro --entrypoint python3 "$image" -u /serve.py
 for i in {1..90}; do
   if curl -fs http://127.0.0.1:18139/v1/models; then break; fi
   sleep 2
