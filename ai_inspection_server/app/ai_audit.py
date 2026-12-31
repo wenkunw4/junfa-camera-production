@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import requests
 from PIL import Image, ImageEnhance
 
-from . import cells, clock, configpkg, db, events, inspection_tags, outbox, rule_prompts, runtime
+from . import cells, clock, configpkg, db, events, inspection_tags, outbox, parking_fixtures, rule_prompts, runtime
 from .config import AuditConfig
 
 log = logging.getLogger(__name__)
@@ -573,6 +573,10 @@ def find_recent_misjudge_dup(conn, ev: dict, boxes: List[dict], cooldown_min: in
     )
     for r in rows:
         prev_boxes = _parse_boxes(r.get("boxes_json")) or _parse_boxes(r.get("ev_boxes_json"))
+        if rule_code == inspection_tags.ENVIRONMENT_CODE and re.search(
+                "车位锁|地锁|挡车器|限位器|固定设施", (r.get("what_seen") or "") + (r.get("reason") or "")):
+            # 设施附近可能出现新垃圾，不能仅凭框接近跳过复核。
+            continue
         if _all_boxes_covered(boxes, prev_boxes):
             return r
     return None
@@ -778,6 +782,9 @@ def build_prompt(ev: dict, boxes: List[dict], image_count: int, *,
     else:
         image_hint = "未画框，请审视整张监控画面"
     rule_criteria = _rule_criteria_for_event(conn, ev)
+    codes = inspection_tags.decode_codes(ev.get("matched_rule_codes_json")) or [ev.get("rule_code")]
+    if inspection_tags.ENVIRONMENT_CODE in codes:
+        rule_criteria = parking_fixtures.AUDIT + "\n" + rule_criteria
     params = dict(
         image_hint=image_hint,
         site=site,
@@ -1296,6 +1303,8 @@ def run_block_step(conn, ctx: runtime.Ctx, store, breaker: Optional[CircuitBreak
 
     # 2. 同点位 + 同规则 + 邻近框误判冷却去重（零 GPU 消耗）
     dup = find_recent_misjudge_dup(conn, ev, boxes, cfg.dedup_cooldown_min)
+    if dup is None and cfg.dedup_cooldown_min > 0:
+        dup = parking_fixtures.feedback_match(conn, store, ev, boxes, first_img)
     if dup is not None:
         _upsert_audit(conn, event_id, {
             "mode": "block", "status": "dedup_blocked", "provider": cfg.provider, "model": cfg.model,
