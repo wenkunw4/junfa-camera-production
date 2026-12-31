@@ -253,12 +253,9 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
             if db.one(conn, "SELECT id FROM ai_inspection_enroll WHERE plot=%s AND sub_plot=%s AND "
                             "(used_at IS NOT NULL OR expire_at>%s) LIMIT 1", (*pair, clock.now())):
                 raise HTTPException(409, "此地块已有接入申请，请核对终端接入状态")
-            from . import cells
-            model = configpkg._config_row(conn, ctx, "models", *pair)
-            fields = model["fields"] if model else {}
-            if (cells.field(fields, "状态") not in ("", "有效")
-                    or any(not cells.field(fields, name) for name in ("厂商", "模型版本", "API KEY"))):
-                raise HTTPException(409, "请先在「模型与远程维护」为所选子地块配置厂商、模型版本和 API Key")
+            model = configpkg.inspection_model(conn, ctx, *pair)
+            if not configpkg.model_ready(model, installing=True):
+                raise HTTPException(409, "请在「模型与远程维护」检查模型状态及直连配置，远端模型需填写 API Key")
             machine = machines[0]["machine_id"] if machines else (body.sub_plot or body.plot) + "-01"
             try:
                 code = enroll.create(conn, machine, *pair)
@@ -372,12 +369,8 @@ def create_app(cfg: Optional[Config] = None, ctx: Optional[runtime.Ctx] = None,
         if os.getenv("JUNFA_FLEET_KEY") and not m.get("central_worker"):
             peers = db.query(conn,"SELECT id FROM ai_inspection_machine WHERE plot=%s AND sub_plot=%s "
                                   "AND is_enabled=1 AND revoked_at IS NULL",(m["plot"],m["sub_plot"]))
-            from . import cells
-            _,pkg=configpkg.get(conn,ctx,m["plot"],m["sub_plot"])
-            fields=(pkg.get("model") or {}).get("fields") or {}
-            model_ok = (cells.field(fields,"状态") in ("","有效")
-                        and cells.field(fields,"接口地址").startswith("https://")
-                        and all(cells.field(fields,k) for k in ("厂商","模型版本","API KEY")))
+            _, pkg = configpkg.get(conn, ctx, m["plot"], m["sub_plot"])
+            model_ok = configpkg.model_ready(pkg.get("model"))
             return {"ready":bool(central_frames.running() and len(peers)==1 and pkg["enabled"] and model_ok),
                     "model_ready":bool(model_ok)}
         if not central_frames.pilot(m) or m.get("central_worker"):

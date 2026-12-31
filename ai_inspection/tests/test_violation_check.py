@@ -349,3 +349,10 @@ def test_long_reason_keeps_both_notes(frame) -> None:
     ai = ScriptedAI("否", "否", "否", "是")
     got = check(ai, frame, viol(TRASH, CAN, reason="很长" * 300))
     assert got.unplaced and "（复核排除：垃圾）" in got.reason and got.reason.endswith("（框位置不准，未画框）")
+
+
+@pytest.mark.parametrize("label", ["垃圾", "废弃物", "散落垃圾", "乱扔垃圾"])
+def test_parking_lock_exclusion_applies_to_crop_and_whole(label):
+    for prompt in (question_for(label), whole_question_for(label)):
+        assert "车位锁" in prompt and "另有可辨认的散落垃圾" in prompt
+    assert "车位锁" not in question_for("垃圾桶满溢")

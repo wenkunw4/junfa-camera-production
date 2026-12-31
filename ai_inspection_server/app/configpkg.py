@@ -58,6 +58,34 @@ def roster_fields(conn, ctx: Ctx, plot: str) -> dict:
     return row["fields"] if row else {}
 
 
+def inspection_model(conn, ctx: Ctx, plot: str, sub: str) -> Optional[dict]:
+    """安装和配置下发共用模型库的直连判定，不能只凭厂商名称免 Key。"""
+    model = _config_row(conn, ctx, "models", plot, sub)
+    if model:
+        catalog = json.loads(kv_get(conn, model_thinking.KEY) or "{}")
+        model["inspection_options"] = model_thinking.resolve(model["fields"], catalog)
+        if model_thinking.direct(model["fields"], catalog):
+            model["direct_ollama"] = True
+            model["fields"].pop("API KEY", None)
+            model["fields"]["接口地址"] = (model_thinking.VLLM_BASE if model["inspection_options"].get("vllm")
+                                         else model_thinking.LOCAL_BASE)
+    return model
+
+
+def model_ready(model: Optional[dict], *, installing: bool = False) -> bool:
+    fields = (model or {}).get("fields") or {}
+    provider = cells.field(fields, "厂商")
+    if not provider or not cells.field(fields, "模型版本") or cells.field(fields, "状态") not in ("", "有效"):
+        return False
+    address = cells.field(fields, "接口地址")
+    if model.get("direct_ollama") is True:
+        vllm = model.get("inspection_options", {}).get("vllm") is True
+        expected = model_thinking.VLLM_BASE if vllm else model_thinking.LOCAL_BASE
+        return provider.lower() == "本地qwen" and address == expected
+    # 兼容旧版接入，远端 HTTPS 地址仍在终端自检时校验。
+    return bool(cells.field(fields, "API KEY")) and (installing or address.startswith("https://"))
+
+
 def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
     plot, sub = site["plot"], site["sub_plot"]
     points, codes = [], set()
@@ -91,15 +119,7 @@ def build(conn, ctx: Ctx, site: dict) -> Tuple[str, dict]:
         point["rule_codes"] = active
         point["rule_code"] = active[0] if active else ""
         point["fields"]["巡检规则"] = point["rule_code"]
-    model = _config_row(conn, ctx, "models", plot, sub)
-    if model:
-        catalog = json.loads(kv_get(conn, model_thinking.KEY) or "{}")
-        model["inspection_options"] = model_thinking.resolve(model["fields"], catalog)
-        if model_thinking.direct(model["fields"], catalog):
-            model["direct_ollama"] = True
-            model["fields"].pop("API KEY", None)
-            model["fields"]["接口地址"] = (model_thinking.VLLM_BASE if model["inspection_options"].get("vllm")
-                                         else model_thinking.LOCAL_BASE)
+    model = inspection_model(conn, ctx, plot, sub)
     push_group = cells.ids(json.loads(site["push_group_json"])) if site["push_group_json"] else []
     if model and ("推送群" in model["fields"] or push_group):
         model["fields"]["推送群"] = push_group
